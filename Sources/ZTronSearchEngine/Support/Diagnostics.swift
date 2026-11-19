@@ -51,6 +51,8 @@ struct DiagnosticReporter: Sendable {
             return "SearchableID \(id.rawValue) is not unique inside its context."
         case .unresolvedLocalizationKey(let key, let table, let language):
             return "Localization key '\(key)' (table \(table ?? "nil"), language \(language)) resolved to nothing; the field indexes nothing."
+        case .missingLocalizedStringResolver(let table):
+            return "Table '\(table)' declares localized keys but the context has no localizedStrings resolver; its keyed fields index nothing."
         case .indexDiscarded(let reason):
             return "Persisted index discarded: \(reason)."
         case .channelDegraded(let channel, let reason):

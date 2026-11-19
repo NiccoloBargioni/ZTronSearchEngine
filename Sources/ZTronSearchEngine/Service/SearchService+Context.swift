@@ -512,6 +512,10 @@ extension SearchService {
     ) async throws -> [ReadRow] {
         let rowProjector = SearchRowProjector<Schema>(source: table, languages: languages, resolver: localizedStrings, reporter: reporter)
         let reporter = reporter
+        if localizedStrings == nil, table.fields.contains(where: \.isKeyed) {
+            // Section 9.2: `localizedStrings` is required when any field is a localized key.
+            reporter.report(.missingLocalizedStringResolver(table: table.name))
+        }
         var result: [ReadRow] = []
         try await SearchRowReader.forEachPage(of: table, on: connection, pageSize: configuration.databasePageSize, rowIDs: rowIDs) { rows, layout in
             var session = SearchRowProjector<Schema>.Session()

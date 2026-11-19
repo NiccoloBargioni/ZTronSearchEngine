@@ -84,6 +84,10 @@ public enum SearchDiagnostic: Sendable, Hashable {
     case duplicateID(id: SearchableID)
     /// A localization key resolved to nothing; the field indexed nothing.
     case unresolvedLocalizationKey(key: String, table: String?, language: String)
+    /// Programmer error: a table declares a field as a localization key but the context has no
+    /// `localizedStrings` resolver (section 9.2: required when any field is a localized key).
+    /// Its keyed fields index nothing; its literal fields are indexed.
+    case missingLocalizedStringResolver(table: String)
     /// A persisted index was discarded and will be rebuilt.
     case indexDiscarded(reason: String)
     /// A channel was skipped for one snapshot.
@@ -108,7 +112,7 @@ public enum SearchDiagnostic: Sendable, Hashable {
     /// `true` for the conditions the specification calls programmer errors (debug assertions).
     public var isProgrammerError: Bool {
         switch self {
-        case .filterTypeMismatch, .duplicateID: return true
+        case .filterTypeMismatch, .duplicateID, .missingLocalizedStringResolver: return true
         default: return false
         }
     }

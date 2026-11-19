@@ -404,6 +404,225 @@ final class Findings_ServiceContextTests: XCTestCase {
         let value = ScanIndex<CatalogSchema>(items: TestSupport.catalog, locale: Locale(identifier: "en"), configuration: TestSupport.configuration())
         XCTAssertNil(value.snapshot(for: query).nextCursor)
     }
+
+    // MARK: Row projection fixtures
+
+    /// A table whose title is a key in a strings catalog and whose body is an English literal.
+    private func keyedSource(table: String, kind: CatalogKind = .map, catalog: String) -> SearchTableSource<CatalogSchema> {
+        SearchTableSource(
+            table: .identifier(table), id: .column("id"), kind: kind,
+            fields: [
+                SearchStringField(role: .title, expression: .column("title_key"), encoding: .localizedKey(table: catalog, bundle: .main)),
+                SearchStringField(role: .text, expression: .column("body"), encoding: .literal(language: "en")),
+            ]
+        )
+    }
+
+    private func databaseService(
+        _ connection: FakeSearchDatabaseConnection, _ source: SearchTableSource<CatalogSchema>, resolver: (any LocalizedStringResolving)?,
+        configuration: SearchEngineConfiguration = TestSupport.configuration()
+    ) async -> CatalogService {
+        let service = CatalogService(
+            context: SearchContext(id: "rows", sources: [.database(connection, [source])], localizedStrings: resolver, indexStorage: .inMemory),
+            configuration: configuration
+        )
+        await service.waitUntilReady()
+        return service
+    }
+
+    // MARK: C1-s01-contracts-02 / C1-s03-engine-api-02 — a key whose string equals the key is resolved
+
+    func test_C1_s01_contracts_02_aKeyEqualToItsResolvedValueIsAResolvedString() async {
+        // A key-as-source-text catalog: the development language's entries are identity entries.
+        let resolver = FakeLocalizedStringResolver(
+            languageOrder: ["en", "it"],
+            strings: ["en": ["Settings": "Settings", "Bluetooth": "Bluetooth"], "it": ["Settings": "Impostazioni"]],
+            table: "Screens"
+        )
+        let connection = FakeSearchDatabaseConnection()
+        await connection.createTable("screens", columns: ["id", "title_key", "body"])
+        await connection.insert(into: "screens", rows: [
+            ["id": .int(1), "title_key": .text("Settings"), "body": .text("Every switch.")],
+            ["id": .int(2), "title_key": .text("Bluetooth"), "body": .text("Pairing.")],
+            ["id": .int(3), "title_key": .text("Missing"), "body": .text("Nobody translates this one.")],
+        ])
+        let source = keyedSource(table: "screens", kind: .tool, catalog: "Screens")
+
+        let english = await databaseService(connection, source, resolver: resolver)
+        let settings = await english.document(for: "screens#1")
+        XCTAssertEqual(settings?.title, "Settings", "the base language's string stands although it equals the key")
+        XCTAssertEqual(settings?.languages.title, "en")
+        XCTAssertEqual(settings?.localizedAlt, [], "nothing is shadowed under the base language")
+        let bluetooth = await english.document(for: "screens#2")
+        XCTAssertEqual(bluetooth?.title, "Bluetooth", "a single-language identity entry is a resolved string, not an unresolved key")
+        await assertHits(english, "settings", ["screens#1"])
+        await assertHits(english, "bluetooth", ["screens#2"])
+        // A key no language resolves still indexes nothing: the raw key never enters the index.
+        let missing = await english.document(for: "screens#3")
+        XCTAssertNil(missing?.title)
+        await assertHits(english, "missing", [])
+
+        let italian = await databaseService(connection, source, resolver: resolver, configuration: TestSupport.configuration(locale: "it"))
+        let impostazioni = await italian.document(for: "screens#1")
+        XCTAssertEqual(impostazioni?.title, "Impostazioni")
+        XCTAssertEqual(impostazioni?.localizedAlt, ["Settings"], "the shadowed base surface stays reachable")
+        await assertHits(italian, "impostazioni", ["screens#1"])
+    }
+
+    // MARK: C2-m02-query-service-04 — a literal and a key in the same role
+
+    func test_C2_m02_query_service_04_aLiteralNextToAKeyInTheSameRoleStaysInItsField() async {
+        let resolver = FakeLocalizedStringResolver(
+            languageOrder: ["en", "it"],
+            strings: [
+                "en": ["note.harbor": "Frozen Harbor", "note.tags": "harbor, dock"],
+                "it": ["note.harbor": "Porto Ghiacciato", "note.tags": "porto, molo"],
+            ],
+            table: "Notes"
+        )
+        let connection = FakeSearchDatabaseConnection()
+        await connection.createTable("notes", columns: ["id", "body", "body_key", "tags", "tags_key"])
+        await connection.insert(into: "notes", ["id": .int(1), "body": .text("Lanterns light the frozen harbor."), "body_key": .text("note.harbor"),
+                                                "tags": .text("lantern,festival"), "tags_key": .text("note.tags")])
+        let source = SearchTableSource<CatalogSchema>(
+            table: .identifier("notes"), id: .column("id"), kind: .tool,
+            fields: [
+                SearchStringField(role: .text, expression: .column("body"), encoding: .literal(language: "en")),
+                SearchStringField(role: .text, expression: .column("body_key"), encoding: .localizedKey(table: "Notes", bundle: .main)),
+                SearchStringField(role: .keywords, expression: .column("tags"), encoding: .literal(language: "en"), separator: ","),
+                SearchStringField(role: .keywords, expression: .column("tags_key"), encoding: .localizedKey(table: "Notes", bundle: .main), separator: ","),
+            ]
+        )
+
+        // Under the base language the literals stay in their fields and nothing is demoted.
+        let english = await databaseService(connection, source, resolver: resolver)
+        let document = await english.document(for: "notes#1")
+        XCTAssertEqual(document?.text, "Lanterns light the frozen harbor.\nFrozen Harbor")
+        XCTAssertEqual(document?.keywords, ["lantern", "festival", "harbor", "dock"])
+        XCTAssertEqual(document?.localizedAlt, [], "no secondary language, base locale: localizedAlt is empty")
+        XCTAssertEqual(document?.languages.text, "en")
+        // The row ranks like the same item held in memory.
+        let twin = Tool(id: "notes#1", title: "", text: "Lanterns light the frozen harbor.\nFrozen Harbor", keywords: ["lantern", "festival", "harbor", "dock"])
+        let memory = TestSupport.scanService([AnySearchable(twin)])
+        for text in ["lanterns", "harbor", "dock", "frozen harbor"] {
+            let rows = RankingFingerprint(await TestSupport.final(english, text))
+            let items = RankingFingerprint(await TestSupport.final(memory, text))
+            XCTAssertEqual(rows, items, text)
+            XCTAssertFalse(rows.ids.isEmpty, text)
+        }
+
+        // Under Italian the keyed parts switch language; the literals stay where they are.
+        let italian = await databaseService(connection, source, resolver: resolver, configuration: TestSupport.configuration(locale: "it"))
+        let localized = await italian.document(for: "notes#1")
+        XCTAssertEqual(localized?.text, "Lanterns light the frozen harbor.\nPorto Ghiacciato")
+        XCTAssertEqual(localized?.keywords, ["lantern", "festival", "porto", "molo"])
+        await assertHits(italian, "lanterns porto", ["notes#1"])
+    }
+
+    // MARK: C2-m02-query-service-12 — literal fields keep their declared language
+
+    func test_C2_m02_query_service_12_literalFieldsKeepTheirDeclaredLanguageNextToAKeyedField() async {
+        let resolver = FakeLocalizedStringResolver(languageOrder: ["en", "it"], strings: ["en": ["hotel.title": "Harbor Hotel"]], table: "Places")
+        let connection = FakeSearchDatabaseConnection()
+        await connection.createTable("places", columns: ["id", "title_key", "body"])
+        await connection.insert(into: "places", ["id": .int(1), "title_key": .text("hotel.title"), "body": .text("Hôtel du port, près des lanternes.")])
+        let source = SearchTableSource<CatalogSchema>(
+            table: .identifier("places"), id: .column("id"), kind: .map,
+            fields: [
+                SearchStringField(role: .title, expression: .column("title_key"), encoding: .localizedKey(table: "Places", bundle: .main)),
+                SearchStringField(role: .text, expression: .column("body"), encoding: .literal(language: "fr")),
+            ]
+        )
+        let service = await databaseService(connection, source, resolver: resolver)
+        let document = await service.document(for: "places#1")
+        XCTAssertEqual(document?.languages.title, "en", "the key resolved in the catalog's base language")
+        XCTAssertEqual(document?.languages.text, "fr", "the literal keeps the language tag the host declared (section 9.2, rule 3)")
+        // A word only the French body holds ("hôtel" folds to the English title's "hotel", and
+        // the title outweighs the body): the hit names the body and its language.
+        let hit = await TestSupport.final(service, "lanternes")
+        XCTAssertEqual(hit?.hits.first?.id, "places#1")
+        XCTAssertEqual(hit?.hits.first?.matchedField, .text)
+        XCTAssertEqual(hit?.hits.first?.matchedLanguage, "fr")
+    }
+
+    // MARK: C2-m02-query-service-11 — keys are resolved only in the languages the projection uses
+
+    func test_C2_m02_query_service_11_keysAreResolvedOnlyInTheLanguagesTheProjectionUses() async {
+        let languages = ["en", "it", "ja", "de", "fr"]
+        let strings = Dictionary(uniqueKeysWithValues: languages.map { ($0, ["k.title": "Title in \($0)", "k.body": "Body in \($0)"]) })
+        let connection = FakeSearchDatabaseConnection()
+        await connection.createTable("rows", columns: ["id", "title_key", "body_key"])
+        await connection.insert(into: "rows", ["id": .int(1), "title_key": .text("k.title"), "body_key": .text("k.body")])
+        let source = SearchTableSource<CatalogSchema>(
+            table: .identifier("rows"), id: .column("id"), kind: .tip,
+            fields: [
+                SearchStringField(role: .title, expression: .column("title_key"), encoding: .localizedKey(table: "T", bundle: .main)),
+                SearchStringField(role: .text, expression: .column("body_key"), encoding: .localizedKey(table: "T", bundle: .main)),
+            ]
+        )
+        for (locale, secondary, expected) in [
+            ("en", SecondaryLanguages.none, Set(["en"])),
+            ("it", .explicit(["ja"]), Set(["en", "it", "ja"])),
+            ("de-CH", .none, Set(["en", "de"])),
+            ("fr", .all, Set(languages)),
+        ] {
+            let resolver = CountingResolver(languageOrder: languages, strings: strings)
+            let service = await databaseService(connection, source, resolver: resolver, configuration: TestSupport.configuration(locale: locale, secondary: secondary))
+            let document = await service.document(for: "rows#1")
+            XCTAssertEqual(document?.title, "Title in \(LanguageTag.language(of: locale))", locale)
+            XCTAssertEqual(Set(resolver.requestedLanguages), expected, "\(locale): only the base, active, fallback and secondary languages are resolved")
+        }
+    }
+
+    // MARK: C2-m02-query-service-09 — text dates parse the same through the cached parser
+
+    func test_C2_m02_query_service_09_textDatesOfEveryShapeParseThroughTheRowProjector() async {
+        let connection = FakeSearchDatabaseConnection()
+        await connection.createTable("dated", columns: ["id", "title", "updated"])
+        let shapes: [(String, TimeInterval)] = [
+            ("2026-11-05T10:00:00Z", 1_793_872_800),                 // ISO 8601 with a zone
+            ("2026-11-05T10:00:00.250", 1_793_872_800.25),           // SQLite.swift's text date
+            ("2026-11-05 10:00:00", 1_793_872_800),                  // CURRENT_TIMESTAMP
+            ("2026-11-05", 1_793_836_800),                           // a bare date
+            ("1793872800", 1_793_872_800),                           // seconds as text
+        ]
+        await connection.insert(into: "dated", rows: shapes.enumerated().map { index, shape in
+            ["id": .int(Int64(index + 1)), "title": .text("Row \(index + 1)"), "updated": .text(shape.0)]
+        })
+        let source = SearchTableSource<CatalogSchema>(
+            table: .identifier("dated"), id: .column("id"), kind: .tip,
+            fields: [SearchStringField(role: .title, expression: .column("title"), encoding: .literal(language: "en"))],
+            updatedAt: .column("updated")
+        )
+        let service = await databaseService(connection, source, resolver: nil)
+        for (index, shape) in shapes.enumerated() {
+            let document = await service.document(for: SearchableID("dated#\(index + 1)"))
+            XCTAssertEqual(document?.updatedAt, Date(timeIntervalSince1970: shape.1), shape.0)
+        }
+        XCTAssertNil(SearchBindingValue.text("yesterday").dateValue)
+    }
+
+    // MARK: C2-m02-query-service-19 — a missing resolver is a programmer error, reported
+
+    func test_C2_m02_query_service_19_aMissingResolverForAKeyedFieldIsReported() async {
+        let recorder = DiagnosticsRecorder()
+        let connection = FakeSearchDatabaseConnection()
+        await connection.createTable("maps", columns: ["id", "title_key", "body"])
+        await connection.insert(into: "maps", ["id": .int(1), "title_key": .text("map.harbor"), "body": .text("Layout of the harbor.")])
+        let service = await databaseService(
+            connection, keyedSource(table: "maps", catalog: "Maps"), resolver: nil,
+            configuration: TestSupport.configuration(diagnostics: recorder.sink)
+        )
+        // The literal fields are indexed, the keyed field indexes nothing, and the host hears why.
+        let document = await service.document(for: "maps#1")
+        XCTAssertNil(document?.title)
+        XCTAssertEqual(document?.text, "Layout of the harbor.")
+        await assertHits(service, "map.harbor", [])
+        let diagnostics = await recorder.finish()
+        let missing = diagnostics.first { String(describing: $0).contains("missingLocalizedStringResolver") }
+        XCTAssertNotNil(missing, "the context violates 'localizedStrings is required when any field is a localized key' (section 9.2): \(diagnostics)")
+        XCTAssertEqual(missing?.isProgrammerError, true, "a debug assertion, like the other programmer errors")
+    }
 }
 
 // MARK: - Test doubles

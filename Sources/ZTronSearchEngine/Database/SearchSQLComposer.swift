@@ -178,33 +178,54 @@ extension SearchBindingValue {
     /// A date: seconds since 1970 for numbers; ISO 8601, with or without fractional seconds or a
     /// zone, for text.
     var dateValue: Date? {
+        var parser = SearchDateParser()
+        return dateValue(using: &parser)
+    }
+
+    /// The same, with the formatters of `parser`, so a projection pass builds them once.
+    func dateValue(using parser: inout SearchDateParser) -> Date? {
         switch self {
         case .int(let value): return Date(timeIntervalSince1970: TimeInterval(value))
         case .real(let value): return Date(timeIntervalSince1970: value)
-        case .text(let value): return SearchDateParser.date(from: value)
+        case .text(let value): return parser.date(from: value)
         case .null, .blob: return nil
         }
     }
 }
 
-enum SearchDateParser {
-    static func date(from text: String) -> Date? {
+/// Parses the text dates of rows. `ISO8601DateFormatter` costs hundreds of microseconds to
+/// build and is not `Sendable`, so a parser keeps the formatters it has needed and lives inside
+/// one projection pass (a `SearchRowProjector.Session`), never shared between tasks.
+struct SearchDateParser {
+    private var formatters: [ISO8601DateFormatter.Options.RawValue: ISO8601DateFormatter] = [:]
+
+    init() {}
+
+    mutating func date(from text: String) -> Date? {
+        let attempts: [ISO8601DateFormatter.Options] = [
+            [.withInternetDateTime, .withFractionalSeconds],
+            [.withInternetDateTime],
+            [.withFullDate],
+        ]
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if let seconds = Double(trimmed) { return Date(timeIntervalSince1970: seconds) }
         let hasZone = trimmed.hasSuffix("Z") || trimmed.dropFirst(10).contains(where: { $0 == "+" || $0 == "-" })
         let candidate = (hasZone ? trimmed : trimmed + "Z").replacingOccurrences(of: " ", with: "T")
-        for options: ISO8601DateFormatter.Options in [
-            [.withInternetDateTime, .withFractionalSeconds],
-            [.withInternetDateTime],
-            [.withFullDate],
-        ] {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = options
+        for options in attempts {
+            let formatter = self.formatter(options)
             if let date = formatter.date(from: options == [.withFullDate] ? String(trimmed.prefix(10)) : candidate) {
                 return date
             }
         }
         return nil
+    }
+
+    private mutating func formatter(_ options: ISO8601DateFormatter.Options) -> ISO8601DateFormatter {
+        if let existing = formatters[options.rawValue] { return existing }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = options
+        formatters[options.rawValue] = formatter
+        return formatter
     }
 }
