@@ -20,6 +20,9 @@ public enum ChatError: Error, Sendable, Hashable {
 /// fetched (Fetching, resumable), verified (On disk), loaded (Loading), and is Ready until
 /// 120 s of idleness or a memory warning unloads it back to On disk; Generating runs one
 /// generation at a time; Failed allows a retry.
+///
+/// Every fetch and load runs in one preparation task, whether `prepare(policy:)` or a lazy
+/// `send` asked for it, so callers that arrive meanwhile join it instead of starting another.
 public actor ChatService<Schema: SearchSchema> {
     public typealias Grounding = ChatGrounding<Schema.Kind>
 
@@ -52,16 +55,42 @@ public actor ChatService<Schema: SearchSchema> {
         var task: Task<Void, Never>?
     }
 
+    /// What one calibration run yielded.
+    private enum CalibrationOutcome {
+        /// Both numbers were measured; the verdict is persisted.
+        case verdict(Bool)
+        /// The run was cut short by a cancelled preparation or an unload: nothing is persisted,
+        /// and the next load measures again.
+        case interrupted
+        /// The runtime failed, or fewer than two tokens were decoded: nothing is persisted, and
+        /// a retry may measure.
+        case inconclusive
+    }
+
+    private struct GenerationWaiter {
+        let id: UUID
+        /// Resumed with `true` when the lock is handed over, `false` when the waiter gave up.
+        let continuation: CheckedContinuation<Bool, Never>
+    }
+
+    /// Tokens the calibration prefills and decodes (specification section 14.4).
+    static var calibrationPromptTokens: Int { 512 }
+    static var calibrationDecodeTokens: Int { 64 }
+
     private(set) var lifecycle: Lifecycle = .idle
     private var currentReadiness: ChatReadiness = .checking
     private var observers: [UUID: AsyncStream<ChatReadiness>.Continuation] = [:]
     private var preparation: Task<Void, Never>?
+    private var preparationWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var sessions: [ChatSessionID: Session] = [:]
-    private var generationLock = AsyncLock()
+    /// One generation at a time: held while a turn runs, the other turns queued in arrival order.
+    private var generationHeld = false
+    private var generationWaiters: [GenerationWaiter] = []
     private var use: UInt64 = 0
+    /// Turns past the lock, retrieving, assembling or generating: the idle timer waits for them.
+    private var activeTurns = 0
     private var idleTask: Task<Void, Never>?
     private var memoryObserver: Task<Void, Never>?
-    private var preparationWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(search: SearchService<Schema>, assets: any ModelAssetProviding, model: any LocalLanguageModel, configuration: ChatConfiguration) {
         self.search = search
@@ -124,8 +153,9 @@ public actor ChatService<Schema: SearchSchema> {
     ///
     /// `.available` loads, `.missing` fetches under the download policy, and a preparation that
     /// is already running is attached to instead of started again. The stream ends on `.ready`
-    /// or `.unavailable`; cancelling its consumer cancels a download in flight, which resumes on
-    /// the next call.
+    /// or `.unavailable`. Dropping the stream only stops observing: a download in flight
+    /// continues through the asset library's own session (specification section 14.4) and is
+    /// stopped by `cancelPreparation()` alone.
     public func prepare(policy: DownloadPolicy = .wifiOnly) -> AsyncStream<ChatReadiness> {
         startMemoryObserver()
         let (stream, continuation) = AsyncStream<ChatReadiness>.makeStream()
@@ -147,19 +177,25 @@ public actor ChatService<Schema: SearchSchema> {
             Task { await self?.removeObserver(id) }
         }
         if preparation == nil {
-            preparation = Task { await self.runPreparation(policy: policy) }
+            startPreparation(policy: policy)
         } else {
             continuation.yield(readiness)
         }
         return stream
     }
 
+    /// Stops the preparation in flight, if any. A download is interrupted and resumes on the
+    /// next `prepare(policy:)`; a load in flight ends and its weights are released; a
+    /// calibration in flight measured nothing and leaves no verdict. The streams of `prepare`
+    /// end.
+    public func cancelPreparation() {
+        preparation?.cancel()
+    }
+
     private func removeObserver(_ id: UUID) {
-        guard observers.removeValue(forKey: id) != nil else { return }
-        // Nobody is watching the download any more: stop it. It resumes on the next prepare.
-        if observers.isEmpty, case .fetching = lifecycle {
-            preparation?.cancel()
-        }
+        // Dropping a stream only stops observing. The engine never owns the download: it goes
+        // on through the asset library's own session until `cancelPreparation()`.
+        observers[id] = nil
     }
 
     private func publish(_ readiness: ChatReadiness) {
@@ -177,13 +213,17 @@ public actor ChatService<Schema: SearchSchema> {
         publish(readiness)
     }
 
+    private func startPreparation(policy: DownloadPolicy) {
+        preparation = Task { await self.runPreparation(policy: policy) }
+    }
+
     private func runPreparation(policy: DownloadPolicy) async {
         defer {
             preparation = nil
             finishObservers()
             let waiters = preparationWaiters
-            preparationWaiters = []
-            for waiter in waiters { waiter.resume() }
+            preparationWaiters = [:]
+            for waiter in waiters.values { waiter.resume() }
         }
         publish(.checking)
 
@@ -193,6 +233,12 @@ public actor ChatService<Schema: SearchSchema> {
             return
         }
         guard !Task.isCancelled else { return }
+
+        // Files verified earlier (by `gate()`, a preparation or an unload): only the weights.
+        if case .onDisk(let directory) = lifecycle {
+            await load(from: directory)
+            return
+        }
 
         let asset = model.descriptor.asset
         var directory: URL?
@@ -206,9 +252,12 @@ public actor ChatService<Schema: SearchSchema> {
                 return
             }
             // Free disk of at least twice the asset before a download starts.
-            if case .missing = availability, let free = device.freeDiskBytes, free < 2 * asset.totalBytes {
-                settle(.failed(.insufficientDisk), .unavailable(.insufficientDisk))
-                return
+            if case .missing = availability, let free = device.freeDiskBytes {
+                let (required, overflow) = asset.totalBytes.multipliedReportingOverflow(by: 2)
+                if overflow || free < required {
+                    settle(.failed(.insufficientDisk), .unavailable(.insufficientDisk))
+                    return
+                }
             }
             lifecycle = .fetching
             // Progress is only ever what the provider reports: a resumed download does not
@@ -245,11 +294,11 @@ public actor ChatService<Schema: SearchSchema> {
             return
         }
         lifecycle = .onDisk(directory)
-        _ = await load(from: directory)
+        await load(from: directory)
     }
 
     private var device: ChatDeviceProfile {
-        configuration.device ?? ChatDeviceProfile.current
+        configuration.device ?? ChatDeviceProfile.current(applicationVersion: configuration.applicationVersion())
     }
 
     private var calibrationKey: String {
@@ -278,75 +327,124 @@ public actor ChatService<Schema: SearchSchema> {
         }
     }
 
-    /// Loads the weights, then, once per app and OS version, calibrates.
-    private func load(from directory: URL) async -> Bool {
+    /// Loads the weights, then, once per app and OS version, calibrates. Runs inside the
+    /// preparation task: an `unload()` meanwhile cancels that task, and the load then releases
+    /// whatever it brought in instead of settling on `.ready`.
+    private func load(from directory: URL) async {
         settle(.loading(directory), .loading)
         do {
             try await model.load(from: directory)
+        } catch is CancellationError {
+            await releaseOvertakenLoad(directory)
+            return
         } catch {
-            settle(.failed(.loadFailed), .unavailable(.loadFailed))
-            return false
+            if Task.isCancelled {
+                await releaseOvertakenLoad(directory)
+            } else {
+                settle(.failed(.loadFailed), .unavailable(.loadFailed))
+            }
+            return
         }
-        if configuration.availability == .auto, !(await calibrationPasses()) {
-            await model.unload()
-            settle(.unavailable(.device), .unavailable(.device))
-            return false
+        guard !Task.isCancelled else {
+            await releaseOvertakenLoad(directory)
+            return
+        }
+        if configuration.availability == .auto {
+            switch await calibrate() {
+            case .verdict(true):
+                break
+            case .verdict(false):
+                await model.unload()
+                settle(.unavailable(.device), .unavailable(.device))
+                return
+            case .interrupted:
+                await releaseOvertakenLoad(directory)
+                return
+            case .inconclusive:
+                await model.unload()
+                settle(.failed(.loadFailed), .unavailable(.loadFailed))
+                return
+            }
+            guard !Task.isCancelled else {
+                await releaseOvertakenLoad(directory)
+                return
+            }
         }
         settle(.ready(directory), .ready)
-        noteUse()
-        return true
+        if activeTurns == 0 { armIdleTimer() }
     }
 
-    /// One-time calibration after the first load: prefill 512 tokens and decode 64; enabled only
-    /// when the first token arrives within the limit and decoding keeps the minimum rate. The
-    /// verdict is persisted and measured again after an app or OS update.
-    private func calibrationPasses() async -> Bool {
+    /// An unload or `cancelPreparation()` overtook the load: nothing stays resident, the files
+    /// stay on disk, and the next message or preparation loads again.
+    private func releaseOvertakenLoad(_ directory: URL) async {
+        await model.unload()
+        settle(.onDisk(directory), .ready)
+    }
+
+    /// One-time calibration after the first load (specification section 14.4): prefill 512
+    /// tokens and decode 64, and enable only when the first token arrives within the limit and
+    /// decoding keeps the minimum rate. The verdict is persisted and measured again after an app
+    /// or OS update.
+    ///
+    /// Only a complete run is a verdict. A run cut short by a cancelled preparation or an unload,
+    /// and a run that failed or decoded fewer than two tokens, measured nothing: neither leaves
+    /// a verdict behind, so an interrupted first send never disables chat on a capable device.
+    private func calibrate() async -> CalibrationOutcome {
         let store = calibrationStore
         let key = calibrationKey
-        if let verdict = await store.verdict(forKey: key) { return verdict }
+        if let verdict = await store.verdict(forKey: key) { return .verdict(verdict) }
+        guard !Task.isCancelled else { return .interrupted }
 
-        let sentence = "The quick brown fox jumps over the lazy dog near the quiet river bank. "
-        let perSentence = max(1, await model.countTokens(sentence))
-        let prompt = String(repeating: sentence, count: max(1, 512 / perSentence))
-        var options = configuration.options
-        options.maxNewTokens = 64
-        options.seed = 0
-        let request = GenerationRequest(messages: [ChatMessage(role: .user, content: prompt)], options: options)
-
+        let request = await calibrationRequest()
+        guard !Task.isCancelled else { return .interrupted }
         let started = DispatchTime.now().uptimeNanoseconds
         var first: UInt64?
-        var last = started
+        var finished: (reason: StopReason, at: UInt64)?
         var pieces = 0
         var reported: Int?
         do {
             for try await event in model.generate(request) {
                 switch event {
                 case .delta:
-                    let now = DispatchTime.now().uptimeNanoseconds
-                    if first == nil { first = now }
-                    last = now
+                    if first == nil { first = DispatchTime.now().uptimeNanoseconds }
                     pieces += 1
                 case .usage(_, let generated):
                     reported = generated
-                case .finished:
-                    break
+                case .finished(let reason):
+                    finished = (reason, DispatchTime.now().uptimeNanoseconds)
                 }
             }
+        } catch is CancellationError {
+            return .interrupted
         } catch {
-            return false
+            return .inconclusive
         }
-        guard let first else {
-            await store.setVerdict(false, forKey: key)
-            return false
-        }
-        let timeToFirstToken = Double(first - started) / 1_000_000_000
+        // No `.finished`: the consuming task was cancelled. `.cancelled`: the runtime's own
+        // unload ended the run. Neither measured anything.
+        guard let finished, finished.reason != .cancelled, !Task.isCancelled else { return .interrupted }
         let generated = max(reported ?? pieces, pieces)
-        let decodeSeconds = Double(last - first) / 1_000_000_000
-        // The first token belongs to the prefill; the rate is measured over the rest.
-        let rate = generated > 1 && decodeSeconds > 0 ? Double(generated - 1) / decodeSeconds : Double.infinity
+        // The first token is timed from the request; the rate needs at least one more token.
+        guard let first, generated >= 2 else { return .inconclusive }
+        let timeToFirstToken = Double(first - started) / 1_000_000_000
+        // The first token belongs to the prefill; the rate runs from it to the end of the turn.
+        let decodeSeconds = max(Double(finished.at - first) / 1_000_000_000, 1e-9)
+        let rate = Double(generated - 1) / decodeSeconds
         let verdict = timeToFirstToken <= configuration.maximumTimeToFirstToken && rate >= configuration.minimumTokensPerSecond
         await store.setVerdict(verdict, forKey: key)
-        return verdict
+        return .verdict(verdict)
+    }
+
+    /// The calibration request: a passage of at least 512 tokens followed by a request for a
+    /// long answer, decoded greedily (temperature 0, top-p 1, seed 0, thinking off) for 64
+    /// tokens, so the run is the same on every device and does not end its turn early.
+    private func calibrationRequest() async -> GenerationRequest {
+        let sentence = "The quick brown fox jumps over the lazy dog near the quiet river bank. "
+        let perSentence = max(1, await model.countTokens(sentence))
+        let repeats = (Self.calibrationPromptTokens + perSentence - 1) / perSentence
+        let prompt = String(repeating: sentence, count: max(1, repeats))
+            + "\n\nWrite a detailed summary of the text above in one long paragraph of at least two hundred words."
+        let options = GenerationOptions(temperature: 0, topP: 1, maxNewTokens: Self.calibrationDecodeTokens, seed: 0, thinking: false)
+        return GenerationRequest(messages: [ChatMessage(role: .user, content: prompt)], options: options)
     }
 
     // MARK: Sessions
@@ -405,25 +503,82 @@ public actor ChatService<Schema: SearchSchema> {
     }
 
     /// Releases the weights. The files and every session's history stay, so the next message
-    /// only reloads the weights.
+    /// only reloads the weights. A load in flight is overtaken: it releases what it brought in.
     public func unload() async {
         idleTask?.cancel()
         use &+= 1
         for session in sessions.values { session.task?.cancel() }
         switch lifecycle {
-        case .ready(let directory), .generating(let directory), .loading(let directory):
+        case .ready(let directory), .generating(let directory):
             await model.unload()
+            lifecycle = .onDisk(directory)
+        case .loading(let directory):
+            preparation?.cancel()
             lifecycle = .onDisk(directory)
         default:
             break
         }
     }
 
-    private func acquireGenerationLock() async {
-        if generationLock.tryAcquire() { return }
-        await withCheckedContinuation { continuation in
-            generationLock.enqueue(continuation)
+    // MARK: One generation at a time
+
+    /// Takes the generation lock, or throws `CancellationError` when the turn is cancelled while
+    /// it waits. Waiters are served in arrival order; a cancelled waiter leaves the queue.
+    private func acquireGenerationLock() async throws {
+        if !generationHeld {
+            generationHeld = true
+            return
         }
+        let id = UUID()
+        let granted = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                if Task.isCancelled {
+                    continuation.resume(returning: false)
+                } else {
+                    generationWaiters.append(GenerationWaiter(id: id, continuation: continuation))
+                }
+            }
+        } onCancel: {
+            Task { await self.abandonGenerationWait(id) }
+        }
+        guard granted else { throw CancellationError() }
+    }
+
+    private func abandonGenerationWait(_ id: UUID) {
+        guard let index = generationWaiters.firstIndex(where: { $0.id == id }) else { return }
+        generationWaiters.remove(at: index).continuation.resume(returning: false)
+    }
+
+    private func releaseGenerationLock() {
+        if generationWaiters.isEmpty {
+            generationHeld = false
+        } else {
+            generationWaiters.removeFirst().continuation.resume(returning: true)
+        }
+    }
+
+    /// Waits for the preparation in flight to end, or throws `CancellationError` when the turn
+    /// is cancelled while it waits.
+    private func awaitPreparation() async throws {
+        while preparation != nil {
+            let id = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    if Task.isCancelled || preparation == nil {
+                        continuation.resume()
+                    } else {
+                        preparationWaiters[id] = continuation
+                    }
+                }
+            } onCancel: {
+                Task { await self.resumePreparationWaiter(id) }
+            }
+            try Task.checkCancellation()
+        }
+    }
+
+    private func resumePreparationWaiter(_ id: UUID) {
+        preparationWaiters.removeValue(forKey: id)?.resume()
     }
 
     private func runTurn(
@@ -432,10 +587,12 @@ public actor ChatService<Schema: SearchSchema> {
         turn: UUID,
         emit: (ChatEvent<Schema.Kind>) -> Void
     ) async throws {
-        await acquireGenerationLock()
-        defer { generationLock.release() }
+        try await acquireGenerationLock()
+        defer { releaseGenerationLock() }
         try Task.checkCancellation()
         guard let session = sessions[id], session.turn == turn else { throw CancellationError() }
+        beginUse()
+        defer { endUse() }
 
         let directory = try await ensureLoaded()
         try Task.checkCancellation()
@@ -458,11 +615,12 @@ public actor ChatService<Schema: SearchSchema> {
             }
         }
 
-        // 2. Prompt assembly inside contextWindow - maxNewTokens - margin.
+        // 2. Prompt assembly inside contextWindow - maxNewTokens - margin, the chat template's
+        //    tokens counted with the contents.
         let window = min(configuration.contextWindow, model.descriptor.contextWindow)
         let budget = window - configuration.options.maxNewTokens - configuration.safetyMargin
         let model = model
-        let assembler = PromptAssembler(budget: budget) { await model.countTokens($0) }
+        let assembler = PromptAssembler(budget: budget, overhead: model.descriptor.templateOverhead) { await model.countTokens($0) }
         let assembly: PromptAssembler.Assembly
         do {
             assembly = try await assembler.assemble(
@@ -477,7 +635,6 @@ public actor ChatService<Schema: SearchSchema> {
         lifecycle = .generating(directory)
         defer {
             if case .generating(let directory) = lifecycle { lifecycle = .ready(directory) }
-            noteUse()
         }
         var parser = CitationParser(sources: Set(hits.map(\.id))) { Schema.Kind(rawValue: $0) != nil }
         var raw = ""
@@ -528,21 +685,17 @@ public actor ChatService<Schema: SearchSchema> {
         emit(.finished(ChatUsage(promptTokens: promptTokens, generatedTokens: generatedTokens, stopReason: stop)))
     }
 
-    /// The weights, loaded lazily. Nothing is downloaded from here: that needs `prepare(policy:)`.
+    /// The weights, loaded lazily through the preparation task, so a `prepare(policy:)` that
+    /// arrives meanwhile joins the load instead of starting another. Nothing is downloaded from
+    /// here: that needs `prepare(policy:)`.
     private func ensureLoaded() async throws -> URL {
         // A message sent while the model is being fetched or loaded waits for that to end.
-        if preparation != nil {
-            await withCheckedContinuation { continuation in
-                preparationWaiters.append(continuation)
-            }
-            try Task.checkCancellation()
-        }
+        try await awaitPreparation()
         switch lifecycle {
         case .ready(let directory), .generating(let directory):
             return directory
-        case .onDisk(let directory):
-            guard await load(from: directory) else { throw ChatError.notReady(readiness) }
-            return directory
+        case .onDisk:
+            break
         case .idle:
             if let reason = await gateFailure() {
                 lifecycle = .unavailable(reason)
@@ -551,16 +704,32 @@ public actor ChatService<Schema: SearchSchema> {
             guard case .available(let directory) = await assets.availability(of: model.descriptor.asset) else {
                 throw ChatError.notReady(.unavailable(.downloadNotAllowed))
             }
-            guard await load(from: directory) else { throw ChatError.notReady(readiness) }
-            return directory
+            try Task.checkCancellation()
+            if case .idle = lifecycle, preparation == nil { lifecycle = .onDisk(directory) }
         case .unavailable(let reason), .failed(let reason):
             throw ChatError.notReady(.unavailable(reason))
         case .fetching, .loading:
             throw ChatError.notReady(readiness)
         }
+        if preparation == nil, case .onDisk = lifecycle {
+            startPreparation(policy: .never)
+        }
+        try await awaitPreparation()
+        switch lifecycle {
+        case .ready(let directory), .generating(let directory):
+            return directory
+        case .onDisk:
+            // The load was overtaken by an unload or `cancelPreparation()`: this turn is over.
+            throw CancellationError()
+        case .unavailable(let reason), .failed(let reason):
+            throw ChatError.notReady(.unavailable(reason))
+        case .idle, .fetching, .loading:
+            throw ChatError.notReady(readiness)
+        }
     }
 
-    /// `[kind:id] title, caption` from the hit's localized surface, at most 80 tokens.
+    /// `[kind:id] title, caption` from the hit's localized surface, at most 80 tokens, cut on a
+    /// word boundary of the surface's language.
     private func render(_ hit: SearchHit<Schema.Kind>) async -> String {
         let marker = "[\(hit.kind.rawValue):\(hit.id.rawValue)]"
         guard let document = await search.document(for: hit.id) else { return marker }
@@ -574,18 +743,32 @@ public actor ChatService<Schema: SearchSchema> {
         let model = model
         return await PromptAssembler.truncate(
             marker + " " + parts.joined(separator: ", "),
-            toTokens: configuration.maximumSourceTokens
+            toTokens: configuration.maximumSourceTokens,
+            language: document.language
         ) { await model.countTokens($0) }
     }
 
     // MARK: Idle and memory
 
-    private func noteUse() {
+    /// A turn is using the model: the idle timer waits for it to end.
+    private func beginUse() {
+        activeTurns += 1
+        use &+= 1
+        idleTask?.cancel()
+    }
+
+    private func endUse() {
+        activeTurns -= 1
+        if activeTurns == 0 { armIdleTimer() }
+    }
+
+    /// Starts the idle countdown, when the weights are resident and no turn is using them.
+    private func armIdleTimer() {
         use &+= 1
         let current = use
         let idle = configuration.idleUnload
         idleTask?.cancel()
-        guard idle > 0 else { return }
+        guard idle > 0, case .ready = lifecycle else { return }
         idleTask = Task { [weak self] in
             do {
                 try await Task.sleep(nanoseconds: UInt64(idle * 1_000_000_000))
@@ -597,7 +780,7 @@ public actor ChatService<Schema: SearchSchema> {
     }
 
     private func unloadIfIdle(since current: UInt64) async {
-        guard current == use, case .ready = lifecycle else { return }
+        guard current == use, activeTurns == 0, case .ready = lifecycle else { return }
         await unload()
     }
 
@@ -615,19 +798,23 @@ public actor ChatService<Schema: SearchSchema> {
 }
 
 extension ChatDeviceProfile {
-    /// The device the process runs on.
+    /// The device the process runs on, keyed on the main bundle's version and build.
     public static var current: ChatDeviceProfile {
+        current(applicationVersion: ChatConfiguration.mainBundleApplicationVersion())
+    }
+
+    /// The device the process runs on. Its `buildFingerprint` is `applicationVersion` and the OS
+    /// version, which is what the calibration verdict is keyed on (specification section 14.4).
+    public static func current(applicationVersion: String) -> ChatDeviceProfile {
         let process = ProcessInfo.processInfo
         let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
         let free = (try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
             .volumeAvailableCapacityForImportantUsage
-        let info = Bundle.main.infoDictionary
-        let app = "\(info?["CFBundleShortVersionString"] as? String ?? "0")(\(info?["CFBundleVersion"] as? String ?? "0"))"
         return ChatDeviceProfile(
             operatingSystem: process.operatingSystemVersion,
             physicalMemory: Int64(clamping: process.physicalMemory),
             freeDiskBytes: free,
-            buildFingerprint: "\(app)|\(process.operatingSystemVersionString)"
+            buildFingerprint: "\(applicationVersion)|\(process.operatingSystemVersionString)"
         )
     }
 
@@ -663,6 +850,8 @@ public struct UserDefaultsCalibrationStore: ChatCalibrationStoring {
 ///
 /// The asset provider (the host's adapter over ZTronAssetKit) and the runtime (for example
 /// ZTronSearchEngineMLX) are injected here; `chat` is `nil` when either boundary is absent.
+/// Releasing the facade releases both services (section 9.1): nothing in the wiring retains
+/// the chat service from the search service.
 public final class ZTronSearch<Schema: SearchSchema>: Sendable {
     public let search: SearchService<Schema>
     /// `nil` when either boundary is absent.
@@ -678,9 +867,11 @@ public final class ZTronSearch<Schema: SearchSchema>: Sendable {
         if let assets, let languageModel {
             let service = ChatService(search: search, assets: assets, model: languageModel, configuration: configuration)
             chat = service
-            // On a memory warning the language model unloads before the embedding model.
-            Task {
-                await search.setMemoryWarningPredecessor { await service.unload() }
+            // On a memory warning the language model unloads before the embedding model. The
+            // search service holds this closure for its lifetime, so it must not hold the chat
+            // service, which holds the search service.
+            Task { [weak service] in
+                await search.setMemoryWarningPredecessor { [weak service] in await service?.unload() }
             }
         } else {
             chat = nil

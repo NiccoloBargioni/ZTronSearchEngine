@@ -247,9 +247,15 @@ final class ChatTests: XCTestCase {
         }
         let downloading = await eventually { await harness.assets.downloadedBytes() == 300 }
         XCTAssertTrue(downloading)
+        // Dropping the stream stops observing, not the download (section 14.4, C1-s05-chat-04):
+        // the download is cancelled explicitly.
         task.cancel()
         let states = await task.value
         XCTAssertFalse(states.contains(.ready))
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        let stillRunning = await harness.assets.cancelledFetches
+        XCTAssertEqual(stillRunning, 0, "an unobserved download continues")
+        await chat.cancelPreparation()
         // The provider's stream is cancelled, and nothing is loaded.
         let cancelled = await eventually { await harness.assets.cancelledFetches == 1 }
         XCTAssertTrue(cancelled)
@@ -511,7 +517,7 @@ final class ChatTests: XCTestCase {
     func testPromptAssemblerOrderAndTrimming() async throws {
         let count: (String) async -> Int = { FakeLanguageModel.tokens(in: $0) }
         let history = (0..<6).flatMap { [ChatMessage(role: .user, content: "question \($0) a b c"), ChatMessage(role: .assistant, content: "answer \($0) d e f")] }
-        let roomy = try await PromptAssembler(budget: 1_000, countTokens: count).assemble(
+        let roomy = try await PromptAssembler(budget: 1_000, overhead: .zero, countTokens: count).assemble(
             system: "Host prompt.", sources: ["[map:a] A", "[tip:b] B"], grounded: true, history: history, message: "now what"
         )
         XCTAssertEqual(roomy.droppedHistory, 0)
@@ -522,7 +528,7 @@ final class ChatTests: XCTestCase {
 
         let fixed = FakeLanguageModel.tokens(in: roomy.messages[0].content) + 2
         // Room for exactly the three most recent history messages (5 tokens each).
-        let tight = try await PromptAssembler(budget: fixed + 15, countTokens: count).assemble(
+        let tight = try await PromptAssembler(budget: fixed + 15, overhead: .zero, countTokens: count).assemble(
             system: "Host prompt.", sources: ["[map:a] A", "[tip:b] B"], grounded: true, history: history, message: "now what"
         )
         XCTAssertEqual(tight.droppedHistory, 9)
@@ -530,7 +536,7 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(tight.promptTokens, fixed + 15)
 
         do {
-            _ = try await PromptAssembler(budget: fixed - 1, countTokens: count).assemble(
+            _ = try await PromptAssembler(budget: fixed - 1, overhead: .zero, countTokens: count).assemble(
                 system: "Host prompt.", sources: ["[map:a] A", "[tip:b] B"], grounded: true, history: history, message: "now what"
             )
             XCTFail("the fixed part does not fit")
@@ -576,8 +582,12 @@ final class ChatTests: XCTestCase {
     func testUnknownIDsAreDroppedAndOrdinaryBracketsPassThrough() {
         // An id that is not among the sources: dropped, reported.
         XCTAssertEqual(parse(["Try [map:atlantis] or [game:nowhere]."]), [.text("Try "), .unknown("atlantis"), .text(" or "), .unknown("nowhere"), .text(".")])
-        // Not citations: the kind is not one of the schema's, or there is no kind at all.
-        XCTAssertEqual(parse(["Step [1] of [note:x], see [link](http://x) and [a b"]), [.text("Step [1] of [note:x], see [link](http://x) and [a b")])
+        // A kind that is not one of the schema's is still a citation attempt: dropped and reported
+        // as `kind:id` (report #9). Brackets without a colon are ordinary text.
+        XCTAssertEqual(
+            parse(["Step [1] of [note:x], see [link](http://x) and [a b"]),
+            [.text("Step [1] of "), .unknown("note:x"), .text(", see [link](http://x) and [a b")]
+        )
         XCTAssertEqual(parse(["[", "[map:map-harbor]", "]"]), [.text("["), .citation("map-harbor"), .text("]")])
         // An unterminated marker at the end of the stream is released as text.
         XCTAssertEqual(parse(["ends with [map:map-har"]), [.text("ends with [map:map-har")])
