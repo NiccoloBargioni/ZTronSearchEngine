@@ -209,14 +209,14 @@ public final class AssetKitModelAssetProvider: ModelAssetProviding {
     ///
     /// A file that is stored and verified is never requested again. Fetches of one asset under
     /// one policy share their work, and the last element reaches each of their streams.
-    /// Cancelling the task that reads a stream, or dropping the stream, detaches it; when no
-    /// stream is left, the fetch's waiters are withdrawn from ZTronAssetKit. With
-    /// `UnobservedTransfers.continued` (the default) the provider keeps holding the files that
-    /// are not stored yet, so the engine keeps the file in transit with its resume point,
-    /// continues it when it can, and a later fetch joins it instead of starting the file over;
-    /// the same holds after a `.policy`, `.diskFull` or device-offline failure. With
-    /// `.withdrawn`, ZTronAssetKit discards the part of a file that was in transit, so a later
-    /// fetch starts that file again; stored files are kept either way.
+    /// Cancelling the task that reads a stream, or dropping the stream, detaches it. When no
+    /// stream is left, with `UnobservedTransfers.continued` (the default) the fetch's requests
+    /// and its hold on the files that are not stored yet stay with ZTronAssetKit: the engine
+    /// keeps the file in transit with its resume point, continues it when it can, and a later
+    /// fetch joins it instead of starting the file over; the same holds after a `.policy`,
+    /// `.diskFull` or device-offline failure. With `.withdrawn`, every request is withdrawn and
+    /// ZTronAssetKit discards the part of a file that was in transit, so a later fetch starts
+    /// that file again; stored files are kept either way.
     ///
     /// A reader that falls more than 128 elements behind skips the oldest ones; the last element
     /// is never skipped.
@@ -236,8 +236,8 @@ public final class AssetKitModelAssetProvider: ModelAssetProviding {
             plan: plan, policy: policy, store: store, directories: directories, coordinator: coordinator, unobservedTransfers: unobservedTransfers
         )
         let attachment = Task {
-            await coordinator.attach(continuation, to: key) { report in
-                await operation.run(report: report)
+            await coordinator.attach(continuation, to: key) { report, session in
+                await operation.run(report: report, session: session)
             }
         }
         // Ordered after the attachment, so a stream dropped at once still releases what it began.

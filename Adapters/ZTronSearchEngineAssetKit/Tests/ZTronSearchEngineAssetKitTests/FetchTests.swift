@@ -399,10 +399,14 @@ final class FetchTests: XCTestCase {
             XCTAssertEqual(record.modelError, expected, "\(error)")
             let diagnostics = await harness.diagnostics.entries()
             XCTAssertEqual(diagnostics, [.clientFailed(.resolve, error, reportedAs: expected)], "\(error)")
-            // Bytes the origin does not hold are not held for a retry; everything else is, and the
-            // hold's observer keeps one event stream open (C2-m05-adapters-02).
-            let holds = expected == .checksum ? 0 : 1
-            await harness.client.wait { $0.heldResolves == 0 && $0.holds == holds && $0.subscribers == holds }
+            // Bytes the origin does not hold are not held for a retry, and the requests for the
+            // other files are withdrawn; for every other error the requests and the hold stay with
+            // the engine, and the hold's observer keeps one event stream open (C2-m05-adapters-02).
+            let kept = expected != .checksum
+            await harness.client.wait { census in
+                census.holds == (kept ? 1 : 0) && census.subscribers == (kept ? 1 : 0)
+                    && census.heldResolves == (kept ? 3 : 0) && census.cancelledResolves == (kept ? 0 : 3)
+            }
         }
     }
 

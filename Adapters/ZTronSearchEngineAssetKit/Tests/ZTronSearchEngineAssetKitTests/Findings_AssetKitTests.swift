@@ -17,6 +17,21 @@ final class Findings_AssetKitTests: XCTestCase {
     /// The three small files of `ModelFixture.standard()`.
     private static let small: Int64 = 937 + 2_048 + 512
 
+    /// Waits until `predicate` holds for the scripted client's census, and fails with the census
+    /// it saw last instead of hanging the test when it does not within 20 s.
+    private static func settled(
+        _ client: ScriptedAssetClient, _ what: String, file: StaticString = #filePath, line: UInt = #line,
+        _ predicate: @escaping @Sendable (ScriptedAssetClient.Census) -> Bool
+    ) async throws {
+        do {
+            try await withTimeLimit(20) { await client.wait(until: predicate) }
+        } catch {
+            let census = await client.census
+            XCTFail("\(what): the census stayed at \(census)", file: file, line: line)
+            throw error
+        }
+    }
+
     // MARK: Report #1 (C2-m05-adapters-02, C1-s05-chat-03): a retry resumes within the file
 
     /// The failure scenario of the finding: the device leaves Wi-Fi with the weights a quarter in,
@@ -85,10 +100,12 @@ final class Findings_AssetKitTests: XCTestCase {
             XCTAssertTrue(after.contains(.hold(Set(model.identifiers).subtracting([model.identifier("config.json")]), .userInitiated)), "\(after)")
             XCTAssertTrue(after.contains(.releaseHold(Set(model.identifiers))), "\(after)")
 
-            // The reader leaves: the waiters go, the hold stays, and the download is still reported.
+            // The reader leaves: the requests and the hold stay, and the download is still reported.
             reading.cancel()
             _ = await outcome(of: reading)
-            await harness.client.wait { $0.cancelledResolves == 3 && $0.holds == 1 }
+            await harness.client.wait { $0.heldResolves == 3 && $0.holds == 1 && $0.subscribers == 1 }
+            let afterLeaving = await harness.client.census
+            XCTAssertEqual(afterLeaving.cancelledResolves, 0, "the requests stay with the engine")
             let held = await harness.client.heldIdentifiers
             XCTAssertTrue(held.contains(weights))
             let unobserved = await harness.provider.availability(of: model.asset)
@@ -119,7 +136,7 @@ final class Findings_AssetKitTests: XCTestCase {
             await collect(rejecting.provider.fetch(model.asset, policy: .allowCellular))
         }
         XCTAssertEqual(rejected.modelError, .checksum)
-        await rejecting.client.wait { $0.holds == 0 }
+        try await Self.settled(rejecting.client, "hold after .integrityFailure") { $0.holds == 0 }
 
         // The catalog holds other bytes than the descriptor names.
         let contradicted = try Harness(for: self)
@@ -129,7 +146,7 @@ final class Findings_AssetKitTests: XCTestCase {
             await collect(contradicted.provider.fetch(model.asset, policy: .allowCellular))
         }
         XCTAssertEqual(mismatch.modelError, .checksum)
-        await contradicted.client.wait { $0.holds == 0 }
+        try await Self.settled(contradicted.client, "hold after a contradicted blob") { $0.holds == 0 }
         let calls = await contradicted.client.calls
         let release = try XCTUnwrap(calls.lastIndex { if case .releaseHold = $0 { return true } else { return false } })
         let purge = try XCTUnwrap(calls.firstIndex { if case .purge = $0 { return true } else { return false } })
@@ -140,12 +157,13 @@ final class Findings_AssetKitTests: XCTestCase {
         await evicting.hold(model)
         try await withTimeLimit {
             let reading = Task { await collect(evicting.provider.fetch(model.asset, policy: .allowCellular)) }
-            await evicting.client.wait { $0.heldResolves == 4 && $0.holds == 1 }
+            try await Self.settled(evicting.client, "requests and hold at start") { $0.heldResolves == 4 && $0.holds == 1 }
             reading.cancel()
             _ = await outcome(of: reading)
-            await evicting.client.wait { $0.cancelledResolves == 4 && $0.holds == 1 }
+            try await Self.settled(evicting.client, "requests, hold and observer after the reader left") { $0.heldResolves == 4 && $0.holds == 1 && $0.subscribers == 1 }
             try await evicting.provider.evict(model.asset)
-            await evicting.client.wait { $0.holds == 0 && $0.subscribers == 0 }
+            // The eviction withdraws the requests and the hold, and the hold's observer with it.
+            try await Self.settled(evicting.client, "everything withdrawn after evict") { $0.holds == 0 && $0.subscribers == 0 && $0.cancelledResolves == 4 }
         }
         let availability = await evicting.provider.availability(of: model.asset)
         XCTAssertEqual(availability, .missing)
@@ -167,7 +185,7 @@ final class Findings_AssetKitTests: XCTestCase {
             await onWifi.client.fail(weights, with: .offline)
             let record = await outcome(of: reading)
             XCTAssertEqual(record.modelError, .offline)
-            await onWifi.client.wait { $0.holds == 0 }
+            try await Self.settled(onWifi.client, "hold after .offline on Wi-Fi") { $0.holds == 0 }
         }
         let afterWifi = await onWifi.provider.availability(of: model.asset)
         XCTAssertEqual(afterWifi, .missing)
@@ -181,7 +199,10 @@ final class Findings_AssetKitTests: XCTestCase {
             await noPath.client.fail(weights, with: .offline)
             let record = await outcome(of: reading)
             XCTAssertEqual(record.modelError, .offline)
-            await noPath.client.wait { $0.cancelledResolves == 3 && $0.holds == 1 }
+            // The three requests still waiting and the hold stay with the engine.
+            try await Self.settled(noPath.client, "requests and hold after .offline with no path") { $0.heldResolves == 3 && $0.holds == 1 && $0.subscribers == 1 }
+            let census = await noPath.client.census
+            XCTAssertEqual(census.cancelledResolves, 0)
         }
         let afterOffline = await noPath.provider.availability(of: model.asset)
         XCTAssertEqual(afterOffline, .downloading(bytes: 0, of: model.asset.totalBytes), "the engine keeps the jobs for the network's return")

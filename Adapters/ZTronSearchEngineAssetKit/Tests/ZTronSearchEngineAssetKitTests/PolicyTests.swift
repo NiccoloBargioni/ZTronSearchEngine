@@ -115,7 +115,7 @@ final class PolicyTests: XCTestCase {
 
     // MARK: Cellular conditions
 
-    func testWifiOnlyFailsWithPolicyOnACellularNetworkAndWithdrawsItsRequests() async throws {
+    func testWifiOnlyFailsWithPolicyOnACellularNetworkAndLeavesItsRequestsParked() async throws {
         let harness = try Harness(for: self, network: wifiOnlyPrefetch)
         let model = ModelFixture.standard()
         await harness.hold(model)
@@ -127,9 +127,9 @@ final class PolicyTests: XCTestCase {
 
         XCTAssertEqual(record.modelError, .policy)
         XCTAssertEqual(record.values, [.downloading(bytes: 0, of: model.asset.totalBytes)])
-        // The waiters are withdrawn; the hold stays, so the engine downloads the files by itself
-        // once Wi-Fi is back (C2-m05-adapters-02), and the provider reports the parked download.
-        await harness.client.wait { $0.heldResolves == 0 && $0.holds == 1 }
+        // The requests and the hold stay, so the engine downloads the files by itself once Wi-Fi
+        // is back (C2-m05-adapters-02), and the provider reports the parked download.
+        await harness.client.wait { $0.heldResolves == 4 && $0.holds == 1 && $0.cancelledResolves == 0 }
         let stored = await harness.client.storedIdentifiers
         XCTAssertTrue(stored.isEmpty, "nothing was downloaded")
         let diagnostics = await harness.diagnostics.entries()
@@ -161,9 +161,10 @@ final class PolicyTests: XCTestCase {
             } catch {
                 XCTAssertEqual(error as? ModelAssetError, .policy)
             }
-            // The waiters are withdrawn; the hold on the three files in transit stays
-            // (C2-m05-adapters-02).
-            await harness.client.wait { $0.cancelledResolves == 3 && $0.holds == 1 }
+            // The requests and the hold on the three files in transit stay (C2-m05-adapters-02).
+            await harness.client.wait { $0.heldResolves == 3 && $0.holds == 1 && $0.subscribers == 1 }
+            let census = await harness.client.census
+            XCTAssertEqual(census.cancelledResolves, 0)
         }
         // The file that arrived over Wi-Fi is kept for the retry, and the others stay held.
         let stored = await harness.client.storedIdentifiers

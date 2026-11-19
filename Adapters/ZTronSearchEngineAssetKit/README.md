@@ -50,11 +50,14 @@ Three limits follow, and sections 14.4 and 15.6 of the specification should be r
    The bridge therefore registers a hold for the files that are not stored yet before it asks
    for the first one (`AssetClient.prefetch`, `ModelAssetClient.hold`): a prefetch group's
    interest is never answered on a parked lane and claims the content from the moment it is
-   registered (`Sources/ZTronAssetSync/Engine/EngineCommands.swift:216`), so the engine keeps
-   the job, its partial and its resume point when the reader of the stream is cancelled, when
-   the lane is parked (`.policy`) and when the device is offline, continues the transfer when it
-   can, and a fetch started again in the same process joins it and resumes with `Range`
-   (`RealClientTests`, `Findings_AssetKitTests`). The hold ends when the files are stored, when
+   registered (`Sources/ZTronAssetSync/Engine/EngineCommands.swift:216`). A fetch whose last
+   reader leaves also leaves its `resolve` requests with the engine until they are answered
+   (the engine defers a group's join behind its follow barrier and ends the claim meanwhile,
+   `joinMember`, so the requests bridge that window). The engine thus keeps the job, its partial
+   and its resume point when the reader of the stream is cancelled, when the lane is parked
+   (`.policy`) and when the device is offline, continues the transfer when it can, and a fetch
+   started again in the same process joins it and resumes with `Range` (`RealClientTests`,
+   `Findings_AssetKitTests`). The hold ends when the files are stored, when
    the bytes must not be fetched again (`.checksum`), in `evict(_:)`, and after an `.offline`
    the origin reported while the device's own path was satisfied (the engine keeps no resume
    point on an offline failure and would answer every retry `.offline` until a path change,
@@ -149,8 +152,8 @@ policy), follows the client's events for byte progress and device conditions, ve
 it gets back, pins, links, and ends with `.available(directory)`. The byte count starts at the
 bytes already stored, or at what the engine reported while nothing observed, and never falls.
 Fetches of one asset under one policy share one session; when the last reader is gone the
-session is cancelled and its waiters are withdrawn, while the hold on the files that are not
-stored stays with the engine (`AssetKitModelAssetProvider.UnobservedTransfers`).
+session is cancelled, and its requests and its hold on the files that are not stored stay with
+the engine until the files are stored (`AssetKitModelAssetProvider.UnobservedTransfers`).
 
 **`evict(_:)`** stops the fetches of the asset, releases its holds, removes its directory and
 its pins, and deletes its files with `AssetClient.purge(.scope(.identifiers(…)))`.

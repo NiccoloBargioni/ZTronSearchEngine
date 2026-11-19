@@ -105,7 +105,7 @@ struct FetchOperation: Sendable {
         store.diagnostics
     }
 
-    func run(report: @escaping FetchCoordinator.Report) async -> FetchOutcome {
+    func run(report: @escaping FetchCoordinator.Report, session: UInt64) async -> FetchOutcome {
         if await coordinator.isRejected(plan.asset) {
             return .failed(.checksum)
         }
@@ -178,7 +178,7 @@ struct FetchOperation: Sendable {
         } catch {
             return failure(.subscribe, error)
         }
-        switch await download(pending, on: lane, events: events, stored: inspection.verified, report: report) {
+        switch await download(pending, on: lane, events: events, stored: inspection.verified, report: report, session: session) {
         case .stopped(let outcome):
             return outcome
         case .stored(let blobs):
@@ -212,19 +212,21 @@ struct FetchOperation: Sendable {
     /// stored and verified, one fails or is not the described file, or the conditions refuse the
     /// lane.
     ///
-    /// Leaving this function cancels every request still waiting, which withdraws this fetch's
-    /// waiters. What keeps the files in transit is the hold the session registered before its
-    /// first request (`UnobservedTransfers.continued`): with it ZTronAssetKit keeps the jobs,
-    /// their partials and their resume points, and continues them when the network or the lane
-    /// allows, so a retry resumes within the file and a download goes on while nothing observes
-    /// it. The hold is left to the coordinator here, which releases it when the files are stored
-    /// or must not be fetched again, and keeps it otherwise.
+    /// With `UnobservedTransfers.continued`, a session that ends with files still in transit
+    /// leaves them to the engine: its requests stay until the engine answers them, and the hold
+    /// the session registered before its first request keeps the jobs, their partials and their
+    /// resume points once the requests are answered or the lane is parked, so the engine
+    /// continues them when the network or the lane allows, a retry resumes within the file, and
+    /// a download goes on while nothing observes it. The hold is left to the coordinator here,
+    /// which releases it when the files are stored or must not be fetched again, and keeps it
+    /// otherwise; when nothing is kept, the requests are withdrawn.
     private func download(
         _ pending: [AssetID],
         on lane: DownloadLane,
         events: AsyncStream<AssetEvent>,
         stored: [AssetID: URL],
-        report: @escaping FetchCoordinator.Report
+        report: @escaping FetchCoordinator.Report,
+        session: UInt64
     ) async -> Download {
         let total = plan.asset.totalBytes
         var ledger = ProgressLedger(plan: plan, stored: Set(stored.keys))
@@ -240,11 +242,27 @@ struct FetchOperation: Sendable {
         // the catalog entries (a progress report, a stored file): a group registered before the
         // manifest is applied holds nothing (`joinMember`, EngineCommands.swift), which is the
         // case on the first fetch of a fresh store.
-        var holding = unobservedTransfers == .continued ? await hold(Set(pending), on: lane, ledger: ledger) : false
+        let holds = unobservedTransfers == .continued
+        var holding = holds ? await hold(Set(pending), on: lane, session: session, ledger: ledger) : false
         var confirmed = false
 
         let client = self.client
         let (signals, sink) = AsyncStream.makeStream(of: Signal.self)
+        // The requests are tasks of their own, not children of the group below: when the
+        // session ends with its hold kept, they stay with the engine until it answers them, so
+        // the files are never without a waiter while the hold's own join may still be pending
+        // (the engine defers a group's join behind its follow barrier and ends the claim then,
+        // `EngineCommands.swift`, `joinMember`). They are cancelled when nothing is kept.
+        let requests = pending.map { identifier in
+            Task {
+                do throws(AssetError) {
+                    let url = try await client.resolve(identifier, priority: lane.priority)
+                    sink.yield(.resolved(identifier, .success(url)))
+                } catch {
+                    sink.yield(.resolved(identifier, .failure(error)))
+                }
+            }
+        }
         return await withTaskGroup(of: Void.self) { group in
             group.addTask {
                 for await event in events {
@@ -255,16 +273,6 @@ struct FetchOperation: Sendable {
                         sink.yield(.conditions(conditions))
                     default:
                         break
-                    }
-                }
-            }
-            for identifier in pending {
-                group.addTask {
-                    do throws(AssetError) {
-                        let url = try await client.resolve(identifier, priority: lane.priority)
-                        sink.yield(.resolved(identifier, .success(url)))
-                    } catch {
-                        sink.yield(.resolved(identifier, .failure(error)))
                     }
                 }
             }
@@ -282,7 +290,7 @@ struct FetchOperation: Sendable {
                     }
                     if holding, !confirmed, remaining.contains(identifier) {
                         confirmed = true
-                        holding = await hold(remaining, on: lane, ledger: ledger)
+                        holding = await hold(remaining, on: lane, session: session, ledger: ledger)
                     }
                 case .conditions(let conditions):
                     latestConditions = conditions
@@ -306,7 +314,7 @@ struct FetchOperation: Sendable {
                     }
                     if holding, !confirmed {
                         confirmed = true
-                        holding = await hold(remaining, on: lane, ledger: ledger)
+                        holding = await hold(remaining, on: lane, session: session, ledger: ledger)
                     }
                 case .resolved(_, .failure(let error)):
                     stopped = .stopped(failure(.resolve, error))
@@ -314,18 +322,29 @@ struct FetchOperation: Sendable {
                 }
             }
             let outcome = stopped ?? (remaining.isEmpty ? .stored(blobs) : .stopped(.cancelled))
-            if holding {
+            var kept = false
+            if holds {
                 let keep = keepsHold(after: outcome, conditions: latestConditions)
-                if keep, !confirmed {
+                if keep, holding, !confirmed, await coordinator.owns(key, session: session) {
                     // The session ends before the engine showed it knows the entries (a reader
                     // that left at once). If a transfer has started meanwhile, the manifest is
                     // applied and this registration claims the jobs the first one could not.
                     confirmed = true
-                    holding = await hold(remaining, on: lane, ledger: ledger)
+                    _ = await hold(remaining, on: lane, session: session, ledger: ledger)
                 }
-                // Before the waiters are withdrawn, so the files are never without an interest.
-                if holding {
-                    await coordinator.settleHold(for: key, ledger: ledger, remaining: remaining, keep: keep, client: client)
+                kept = await coordinator.settleHold(
+                    for: key, session: session, ledger: ledger, remaining: remaining, requests: requests, keep: keep, client: client
+                )
+            }
+            if !kept {
+                // Nothing keeps the files: the requests are withdrawn, and the engine stops a
+                // transfer nobody waits for. Each withdrawal has taken effect when its task ends,
+                // so a purge that follows (`.contradicted`) finds nothing in flight.
+                for request in requests {
+                    request.cancel()
+                }
+                for request in requests {
+                    await request.value
                 }
             }
             group.cancelAll()
@@ -335,13 +354,13 @@ struct FetchOperation: Sendable {
 
     /// Registers a hold for `identifiers` on `lane` and hands it to the coordinator. `false`
     /// when the client could not hold them; the fetch goes on without.
-    private func hold(_ identifiers: Set<AssetID>, on lane: DownloadLane, ledger: ProgressLedger) async -> Bool {
+    private func hold(_ identifiers: Set<AssetID>, on lane: DownloadLane, session: UInt64, ledger: ProgressLedger) async -> Bool {
         guard !identifiers.isEmpty else {
             return false
         }
         do {
             let hold = try await client.hold(identifiers, on: lane.priority)
-            await coordinator.install(hold, identifiers: identifiers, for: key, ledger: ledger)
+            await coordinator.install(hold, identifiers: identifiers, for: key, session: session, ledger: ledger)
             return true
         } catch {
             diagnostics.report(.clientFailed(.hold, error, reportedAs: nil))

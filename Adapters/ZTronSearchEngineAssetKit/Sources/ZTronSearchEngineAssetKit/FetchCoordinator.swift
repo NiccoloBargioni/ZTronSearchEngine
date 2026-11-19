@@ -23,18 +23,21 @@ enum FetchOutcome: Sendable, Hashable {
 ///
 /// **Holds.** A session registers a `ModelAssetHold` for the files it has to download before it
 /// asks for the first one (`FetchOperation.download`). When the session ends without the files
-/// (its last reader left, the network went away, the lane was parked), the hold stays: the engine
-/// keeps the jobs with their partials and resume points, continues them when it can, and the
-/// next session of the same key joins them instead of starting the file in transit over. The
-/// hold is released when the files are stored, when the bytes must not be fetched again
-/// (`.checksum`), when a later session replaces it, and in `evict(_:)`. While a hold stands
-/// without a session, an observer follows the client's events so that `progress(of:)`, and
-/// through it `availability(of:)`, reports the download that goes on.
+/// (its last reader left, the network went away, the lane was parked), the hold stays and so do
+/// the session's requests: the engine keeps the jobs with their partials and resume points,
+/// continues them when it can, and the next session of the same key joins them instead of
+/// starting the file in transit over. The hold is released when the files are stored, when the
+/// bytes must not be fetched again (`.checksum`), when a later session replaces it, and in
+/// `evict(_:)`; the requests are withdrawn with it. While a hold stands without a session, an
+/// observer follows the client's events so that `progress(of:)`, and through it
+/// `availability(of:)`, reports the download that goes on.
 actor FetchCoordinator {
     typealias Continuation = AsyncThrowingStream<ModelAssetAvailability, any Error>.Continuation
     /// Reports the bytes stored so far and the total.
     typealias Report = @Sendable (_ bytes: Int64, _ total: Int64) async -> Void
-    typealias Work = @Sendable (_ report: @escaping Report) async -> FetchOutcome
+    /// The work of a session, given how to report progress and the session's id, which the
+    /// hold calls take so that a session that is unwinding cannot touch a newer session's hold.
+    typealias Work = @Sendable (_ report: @escaping Report, _ session: UInt64) async -> FetchOutcome
 
     struct Key: Hashable, Sendable {
         let asset: ModelAsset
@@ -57,14 +60,31 @@ actor FetchCoordinator {
         var identifiers: Set<AssetID>
         /// The bytes of the model on the device, carried on from the session that left the hold.
         var ledger: ProgressLedger
+        /// The requests (`resolve`) of the sessions that left: they wait with the engine until it
+        /// answers them, and go when the hold goes.
+        var requests: [Task<Void, Never>] = []
         /// Follows the client's events while no session runs.
         var observer: Task<Void, Never>?
         /// The identifiers the engine stored since the session left.
         var completed: Set<AssetID> = []
+
+        /// Ends everything the hold keeps.
+        func release() {
+            observer?.cancel()
+            for request in requests {
+                request.cancel()
+            }
+            hold.cancel()
+        }
     }
 
     private var sessions: [Key: Session] = [:]
     private var holds: [Key: Hold] = [:]
+    /// The session of each key whose last reader left and whose task may still be unwinding.
+    private var unwinding: [Key: UInt64] = [:]
+    /// Sessions `cancelFetches(of:)` ended, running or unwinding: their unwinding must not put a
+    /// hold back.
+    private var evicted: Set<UInt64> = []
     /// Assets whose stored bytes contradicted their descriptor: not fetched again by this
     /// provider until they are evicted.
     private var rejected: Set<ModelAsset> = []
@@ -90,23 +110,25 @@ actor FetchCoordinator {
         session.consumers[consumer] = continuation
         // The task starts on this actor, so it cannot report before the session is in the table.
         session.task = Task {
-            let outcome = await work { bytes, total in
+            let outcome = await work({ bytes, total in
                 await self.publish(.downloading(bytes: bytes, of: total), for: key, session: id)
-            }
+            }, id)
             self.finish(key, session: id, outcome: outcome)
         }
         sessions[key] = session
         return consumer
     }
 
-    /// Removes a stream. The session of its key is cancelled when no stream is left, which
-    /// withdraws every request the work made of ZTronAssetKit; the session's hold stays.
+    /// Removes a stream. The session of its key is cancelled when no stream is left: the work
+    /// then leaves its requests and its hold with the engine, or withdraws the requests when
+    /// nothing is kept (`FetchOperation.download`).
     func detach(_ consumer: UInt64, from key: Key) {
         guard sessions[key]?.consumers.removeValue(forKey: consumer) != nil else {
             return
         }
-        if sessions[key]?.consumers.isEmpty == true {
-            sessions.removeValue(forKey: key)?.task?.cancel()
+        if sessions[key]?.consumers.isEmpty == true, let session = sessions.removeValue(forKey: key) {
+            unwinding[key] = session.id
+            session.task?.cancel()
         }
     }
 
@@ -139,9 +161,16 @@ actor FetchCoordinator {
             guard let session = sessions.removeValue(forKey: key) else {
                 continue
             }
+            evicted.insert(session.id)
             session.task?.cancel()
             for continuation in session.consumers.values {
                 continuation.finish(throwing: CancellationError())
+            }
+        }
+        // A session whose readers left may still be unwinding: it must not put a hold back either.
+        for key in unwinding.keys.filter({ $0.asset == asset }) {
+            if let id = unwinding.removeValue(forKey: key) {
+                evicted.insert(id)
             }
         }
         releaseHolds(of: asset)
@@ -155,36 +184,55 @@ actor FetchCoordinator {
         holds[key]?.ledger
     }
 
+    /// Whether the session `id` of `key` may touch the key's hold: it is the session that runs,
+    /// or it was the last one and is unwinding after its readers left. A session a newer one
+    /// replaced may not, and neither may one that `evict(_:)` ended.
+    func owns(_ key: Key, session id: UInt64) -> Bool {
+        guard !evicted.contains(id) else {
+            return false
+        }
+        return sessions[key].map { $0.id == id } ?? true
+    }
+
     /// Keeps `hold` for `key` in place of the one that stood, which is released once the new one
-    /// is in the table: the files are never without an interest in between. A hold for a key
-    /// whose session is gone already is released at once.
-    func install(_ hold: any ModelAssetHold, identifiers: Set<AssetID>, for key: Key, ledger: ProgressLedger) {
-        guard sessions[key] != nil else {
+    /// is in the table: the files are never without an interest in between. The requests the
+    /// earlier hold kept pass to the new one; they are answered or withdrawn with it. A hold from
+    /// a session a newer one replaced is released at once.
+    func install(_ hold: any ModelAssetHold, identifiers: Set<AssetID>, for key: Key, session id: UInt64, ledger: ProgressLedger) {
+        guard owns(key, session: id) else {
             hold.cancel()
             return
         }
-        let previous = holds.updateValue(Hold(hold: hold, identifiers: identifiers, ledger: ledger), forKey: key)
+        let previous = holds[key]
+        holds[key] = Hold(hold: hold, identifiers: identifiers, ledger: ledger, requests: previous?.requests ?? [])
         previous?.observer?.cancel()
         previous?.hold.cancel()
     }
 
-    /// A session of `key` ended with `remaining` files not received. Its hold is released when
-    /// there is nothing left to keep (the files are stored) or when the bytes must not be fetched
-    /// again (`keep == false`); otherwise it stays for `remaining`, with `ledger` and an observer
-    /// that follows the download the engine goes on with and releases the hold once every
-    /// remaining file is stored.
-    func settleHold(for key: Key, ledger: ProgressLedger, remaining: Set<AssetID>, keep: Bool, client: any ModelAssetClient) {
-        guard var hold = holds[key] else {
-            return
+    /// A session of `key` ended with `remaining` files not received and `requests` for them still
+    /// waiting. Its hold is released when there is nothing left to keep (the files are stored) or
+    /// when the bytes must not be fetched again (`keep == false`), and the requests with it;
+    /// otherwise it stays for `remaining`, takes the requests over, and an observer follows the
+    /// download the engine goes on with and releases the hold once every remaining file is
+    /// stored. Returns whether a hold stands for the key afterwards; when it does not, the caller
+    /// withdraws its requests itself.
+    @discardableResult
+    func settleHold(
+        for key: Key, session id: UInt64, ledger: ProgressLedger, remaining: Set<AssetID>, requests: [Task<Void, Never>], keep: Bool,
+        client: any ModelAssetClient
+    ) -> Bool {
+        guard owns(key, session: id), var hold = holds[key] else {
+            return false
         }
         guard keep, !remaining.isEmpty else {
             holds[key] = nil
-            hold.hold.cancel()
-            return
+            hold.release()
+            return false
         }
         hold.identifiers = remaining
         hold.completed = []
         hold.ledger.merge(ledger)
+        hold.requests += requests
         hold.observer?.cancel()
         hold.observer = Task { [weak self] in
             // Not the session's task: that one may be cancelled, this hold outlives it.
@@ -206,16 +254,13 @@ actor FetchCoordinator {
             }
         }
         holds[key] = hold
+        return true
     }
 
-    /// Releases the holds of `asset` under every policy.
+    /// Releases the holds of `asset` under every policy, and withdraws the requests they kept.
     func releaseHolds(of asset: ModelAsset) {
         for key in holds.keys.filter({ $0.asset == asset }) {
-            guard let hold = holds.removeValue(forKey: key) else {
-                continue
-            }
-            hold.observer?.cancel()
-            hold.hold.cancel()
+            holds.removeValue(forKey: key)?.release()
         }
     }
 
@@ -240,10 +285,10 @@ actor FetchCoordinator {
         _ = hold.ledger.complete(identifier)
         hold.completed.insert(identifier)
         if hold.completed.isSuperset(of: hold.identifiers) {
-            // Everything the hold kept is stored: nothing is left to hold.
+            // Everything the hold kept is stored: nothing is left to hold, and the requests were
+            // answered.
             holds[key] = nil
-            hold.observer?.cancel()
-            hold.hold.cancel()
+            hold.release()
         } else {
             holds[key] = hold
         }
@@ -282,6 +327,10 @@ actor FetchCoordinator {
     }
 
     private func finish(_ key: Key, session id: UInt64, outcome: FetchOutcome) {
+        evicted.remove(id)
+        if unwinding[key] == id {
+            unwinding[key] = nil
+        }
         guard sessions[key]?.id == id, let session = sessions.removeValue(forKey: key) else {
             return
         }

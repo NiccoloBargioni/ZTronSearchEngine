@@ -95,9 +95,10 @@ final class SharingAndEvictionTests: XCTestCase {
 
     // MARK: Cancellation
 
-    /// The waiters go with the reader; the hold on the files stays, so the engine keeps their
-    /// downloads (C2-m05-adapters-02). Before that fix this test asserted that nothing was left.
-    func testCancellingTheOnlyReaderWithdrawsTheWaitersAndKeepsTheHold() async throws {
+    /// The reader goes; the requests and the hold on the files stay with the engine, which keeps
+    /// their downloads (C2-m05-adapters-02). Before that fix this test asserted that every request
+    /// was withdrawn and nothing was left.
+    func testCancellingTheOnlyReaderLeavesTheRequestsAndTheHoldWithTheEngine() async throws {
         let harness = try Harness(for: self)
         let model = ModelFixture.standard()
         await harness.hold(model)
@@ -106,11 +107,16 @@ final class SharingAndEvictionTests: XCTestCase {
             let reading = Task { await collect(harness.provider.fetch(model.asset, policy: .allowCellular)) }
             await harness.client.wait { $0.heldResolves == 4 && $0.subscribers == 1 && $0.holds == 1 }
             reading.cancel()
-            await harness.client.wait { $0.cancelledResolves == 4 && $0.holds == 1 }
-            return await outcome(of: reading)
+            let record = await outcome(of: reading)
+            // The session's own event stream ends; the hold's observer opens one of its own.
+            await harness.client.wait { $0.subscribers == 1 && $0.holds == 1 }
+            return record
         }
 
         XCTAssertNil(record.directory)
+        let census = await harness.client.census
+        XCTAssertEqual(census.heldResolves, 4, "the requests stay with the engine")
+        XCTAssertEqual(census.cancelledResolves, 0)
         let stored = await harness.client.storedIdentifiers
         XCTAssertTrue(stored.isEmpty)
         let held = await harness.client.heldIdentifiers
@@ -119,7 +125,7 @@ final class SharingAndEvictionTests: XCTestCase {
         XCTAssertEqual(availability, .downloading(bytes: 0, of: model.asset.totalBytes), "the download the engine keeps is reported")
     }
 
-    func testDroppingAStreamWithoutReadingItWithdrawsTheWaiters() async throws {
+    func testDroppingAStreamWithoutReadingItLeavesTheRequestsWithTheEngine() async throws {
         let harness = try Harness(for: self)
         let model = ModelFixture.standard()
         await harness.hold(model)
@@ -129,7 +135,10 @@ final class SharingAndEvictionTests: XCTestCase {
             await harness.client.wait { $0.heldResolves == 4 }
             XCTAssertNotNil(stream)
             stream = nil
-            await harness.client.wait { $0.cancelledResolves == 4 && $0.holds == 1 }
+            await harness.client.wait { $0.holds == 1 && $0.subscribers == 1 }
+            let census = await harness.client.census
+            XCTAssertEqual(census.heldResolves, 4)
+            XCTAssertEqual(census.cancelledResolves, 0)
         }
     }
 
@@ -195,7 +204,8 @@ final class SharingAndEvictionTests: XCTestCase {
             await harness.client.wait { $0.stored == 1 }
             first.cancel()
             _ = await outcome(of: first)
-            await harness.client.wait { $0.cancelledResolves == 3 }
+            // The three requests in flight stay with the engine (C2-m05-adapters-02).
+            await harness.client.wait { $0.heldResolves == 3 && $0.holds == 1 }
 
             await harness.scriptDeliveries(of: model)
             return await collect(harness.provider.fetch(model.asset, policy: .allowCellular))
@@ -204,7 +214,7 @@ final class SharingAndEvictionTests: XCTestCase {
         XCTAssertNotNil(record.directory)
         XCTAssertEqual(record.values.first, .downloading(bytes: 937, of: model.asset.totalBytes), "the file stored before the cancellation is kept")
         let resolved = await harness.client.resolved
-        XCTAssertEqual(resolved.count, 4 + 3)
+        XCTAssertEqual(resolved.count, 4 + 3, "the second fetch asks for the three files that are not stored")
     }
 
     // MARK: Evict
