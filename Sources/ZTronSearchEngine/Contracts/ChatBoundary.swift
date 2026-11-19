@@ -35,8 +35,13 @@ public struct ModelAsset: Hashable, Sendable, Codable {
         self.files = files
     }
 
+    /// The bytes of every file. Saturates at `Int64.max` instead of trapping on absurd counts;
+    /// a negative count is treated as zero.
     public var totalBytes: Int64 {
-        files.reduce(0) { $0 + $1.byteCount }
+        files.reduce(Int64(0)) { total, file in
+            let (sum, overflow) = total.addingReportingOverflow(max(0, file.byteCount))
+            return overflow ? Int64.max : sum
+        }
     }
 }
 
@@ -72,18 +77,59 @@ public protocol ModelAssetProviding: Sendable {
 
 // MARK: - Language model runtime
 
+/// What the runtime's chat template adds around the message contents (specification section
+/// 14.2: the template shipped with the asset is applied by the runtime, never by core).
+///
+/// `countTokens` counts a message's content alone; the rendered prompt also carries role
+/// markers and separators per message, plus a generation prompt per request. The chat service
+/// budgets the prompt (section 14.3, step 2) with these two numbers on top of the contents, so a
+/// reply keeps its `maxNewTokens` and a long conversation never pushes the rendered prompt past
+/// the window.
+///
+/// ``conservative`` is the default of every descriptor and the one place these numbers live
+/// until the real template is measured; a runtime that knows its template passes exact values.
+public struct ChatTemplateOverhead: Sendable, Hashable {
+    /// Tokens the template adds to every message: role markers and separators.
+    public var tokensPerMessage: Int
+    /// Tokens the template adds once per request: the generation prompt and any preamble.
+    public var tokensPerPrompt: Int
+
+    public init(tokensPerMessage: Int, tokensPerPrompt: Int) {
+        self.tokensPerMessage = max(0, tokensPerMessage)
+        self.tokensPerPrompt = max(0, tokensPerPrompt)
+    }
+
+    /// The default: 12 tokens per message and 32 per prompt, deliberately above any ChatML-style
+    /// template so a budget made with it is never too small. Replace both numbers here once the
+    /// reference template is measured.
+    public static let conservative = ChatTemplateOverhead(tokensPerMessage: 12, tokensPerPrompt: 32)
+
+    /// No overhead: a runtime that takes the messages verbatim.
+    public static let zero = ChatTemplateOverhead(tokensPerMessage: 0, tokensPerPrompt: 0)
+}
+
 public struct LanguageModelDescriptor: Sendable, Hashable {
     public let asset: ModelAsset
     /// Tokens the runtime accepts per request.
     public let contextWindow: Int
     public let minimumPhysicalMemory: Int64
     public let minimumOS: OperatingSystemVersion
+    /// What the chat template adds to a rendered prompt; ``ChatTemplateOverhead/conservative``
+    /// unless the runtime knows better.
+    public let templateOverhead: ChatTemplateOverhead
 
-    public init(asset: ModelAsset, contextWindow: Int, minimumPhysicalMemory: Int64, minimumOS: OperatingSystemVersion) {
+    public init(
+        asset: ModelAsset,
+        contextWindow: Int,
+        minimumPhysicalMemory: Int64,
+        minimumOS: OperatingSystemVersion,
+        templateOverhead: ChatTemplateOverhead = .conservative
+    ) {
         self.asset = asset
         self.contextWindow = contextWindow
         self.minimumPhysicalMemory = minimumPhysicalMemory
         self.minimumOS = minimumOS
+        self.templateOverhead = templateOverhead
     }
 
     public static func == (lhs: LanguageModelDescriptor, rhs: LanguageModelDescriptor) -> Bool {
@@ -93,6 +139,7 @@ public struct LanguageModelDescriptor: Sendable, Hashable {
             && lhs.minimumOS.majorVersion == rhs.minimumOS.majorVersion
             && lhs.minimumOS.minorVersion == rhs.minimumOS.minorVersion
             && lhs.minimumOS.patchVersion == rhs.minimumOS.patchVersion
+            && lhs.templateOverhead == rhs.templateOverhead
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -102,6 +149,7 @@ public struct LanguageModelDescriptor: Sendable, Hashable {
         hasher.combine(minimumOS.majorVersion)
         hasher.combine(minimumOS.minorVersion)
         hasher.combine(minimumOS.patchVersion)
+        hasher.combine(templateOverhead)
     }
 }
 
@@ -336,6 +384,11 @@ public struct ChatConfiguration: Sendable {
     public var calibrationStore: (any ChatCalibrationStoring)?
     /// Receives chat diagnostics (unknown citations).
     public var diagnostics: (@Sendable (SearchDiagnostic) -> Void)?
+    /// The app version and build the calibration verdict is keyed on, with the OS version
+    /// (specification section 14.4: the verdict is recomputed after an app or OS update). Read
+    /// only when `device` is `nil`. Injectable so core itself consults no bundle; the default,
+    /// ``mainBundleApplicationVersion()``, reads the main bundle's version and build.
+    public var applicationVersion: @Sendable () -> String
 
     public init(
         availability: ChatAvailability = .auto,
@@ -348,7 +401,8 @@ public struct ChatConfiguration: Sendable {
         minimumTokensPerSecond: Double = 8,
         device: ChatDeviceProfile? = nil,
         calibrationStore: (any ChatCalibrationStoring)? = nil,
-        diagnostics: (@Sendable (SearchDiagnostic) -> Void)? = nil
+        diagnostics: (@Sendable (SearchDiagnostic) -> Void)? = nil,
+        applicationVersion: @escaping @Sendable () -> String = { ChatConfiguration.mainBundleApplicationVersion() }
     ) {
         self.availability = availability
         self.contextWindow = contextWindow
@@ -361,6 +415,17 @@ public struct ChatConfiguration: Sendable {
         self.device = device
         self.calibrationStore = calibrationStore
         self.diagnostics = diagnostics
+        self.applicationVersion = applicationVersion
+    }
+
+    /// `"<CFBundleShortVersionString>(<CFBundleVersion>)"` of the main bundle, `"0(0)"` when a
+    /// value is absent. The default of ``applicationVersion``, and the only bundle lookup the
+    /// chat layer knows; a host that keys its builds differently injects its own closure.
+    public static func mainBundleApplicationVersion() -> String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "0"
+        let build = info?["CFBundleVersion"] as? String ?? "0"
+        return "\(version)(\(build))"
     }
 
     public static let `default` = ChatConfiguration()
