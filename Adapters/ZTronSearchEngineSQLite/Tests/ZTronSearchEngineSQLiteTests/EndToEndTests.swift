@@ -380,16 +380,18 @@ final class EndToEndTests: XCTestCase {
         XCTAssertEqual(reported, [])
     }
 
-    // MARK: Findings about core
+    // MARK: Commits that land while the engine reads
     //
-    // Three tests that are expected to fail against the core this adapter was built with. Each
-    // one makes a commit land between two page reads of the engine and shows a row of the
-    // index going wrong. The adapter delivers every commit made after a subscription, in
-    // order; what is missing is on core's side, and each test says where.
+    // Three tests that make a commit land between two page reads of the engine and hold core
+    // to applying it: during the first load, during a `refresh()`, and a delete that moves a
+    // row across a page boundary. The adapter delivers every commit made after a subscription,
+    // in order; core re-reads a table that changed while it was being read
+    // (`SearchService+Context.swift`, `readWholeTable`), and these tests pass against it.
     //
-    // The expectations are not strict. The outcome depends on the commit landing inside the
-    // read, which it does here in all but a starved run, and the tests must turn into plain
-    // passing tests the day core is fixed.
+    // The race is real only when the commit lands inside the read. The tests wait for the first
+    // page read to start before they commit (`watchPageReads`), so the commit lands between two
+    // pages in all but a starved run; when it lands after the last page instead, the test still
+    // passes, through the ordinary change path, without having exercised the race.
 
     /// Starts watching the statements run on `connection`: the stream yields each time the
     /// engine starts a SELECT on `tools`.

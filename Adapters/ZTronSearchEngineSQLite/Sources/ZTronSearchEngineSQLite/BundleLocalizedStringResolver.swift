@@ -40,8 +40,10 @@ public struct BundleLocalizedStringResolver: LocalizedStringResolving {
         let bundles: [String: Bundle]
     }
 
-    /// What `Bundle` is told to return for a key it does not have. No strings table holds it.
-    private static let missing = "\u{1}ZTronSearchEngineSQLite.missing\u{1}"
+    /// What `Bundle` is told to return for a key it does not have. No strings table holds it,
+    /// and it has no letters: under the `NSShowNonLocalizedStrings` user default Foundation
+    /// returns the value it would have returned in capitals, which must still compare equal.
+    static let missing = "\u{1}\u{1F}\u{1}\u{1F}"
 
     private let catalogs: [SearchBundleID: Catalog]
 

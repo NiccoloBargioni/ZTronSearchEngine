@@ -91,6 +91,11 @@ struct FetchOperation: Sendable {
     let store: ModelAssetStore
     let directories: ModelDirectoryStore
     let coordinator: FetchCoordinator
+    let unobservedTransfers: AssetKitModelAssetProvider.UnobservedTransfers
+
+    private var key: FetchCoordinator.Key {
+        FetchCoordinator.Key(asset: plan.asset, policy: policy)
+    }
 
     private var client: any ModelAssetClient {
         store.client
@@ -100,7 +105,7 @@ struct FetchOperation: Sendable {
         store.diagnostics
     }
 
-    func run(report: @escaping FetchCoordinator.Report) async -> FetchOutcome {
+    func run(report: @escaping FetchCoordinator.Report, session: UInt64) async -> FetchOutcome {
         if await coordinator.isRejected(plan.asset) {
             return .failed(.checksum)
         }
@@ -173,7 +178,7 @@ struct FetchOperation: Sendable {
         } catch {
             return failure(.subscribe, error)
         }
-        switch await download(pending, on: lane, events: events, stored: inspection.verified, report: report) {
+        switch await download(pending, on: lane, events: events, stored: inspection.verified, report: report, session: session) {
         case .stopped(let outcome):
             return outcome
         case .stored(let blobs):
@@ -207,22 +212,57 @@ struct FetchOperation: Sendable {
     /// stored and verified, one fails or is not the described file, or the conditions refuse the
     /// lane.
     ///
-    /// Leaving this function cancels every request still waiting, which withdraws this fetch's
-    /// interest: ZTronAssetKit stops a transfer when nobody else waits for it.
+    /// With `UnobservedTransfers.continued`, a session that ends with files still in transit
+    /// leaves them to the engine: its requests stay until the engine answers them, and the hold
+    /// the session registered before its first request keeps the jobs, their partials and their
+    /// resume points once the requests are answered or the lane is parked, so the engine
+    /// continues them when the network or the lane allows, a retry resumes within the file, and
+    /// a download goes on while nothing observes it. The hold is left to the coordinator here,
+    /// which releases it when the files are stored or must not be fetched again, and keeps it
+    /// otherwise; when nothing is kept, the requests are withdrawn.
     private func download(
         _ pending: [AssetID],
         on lane: DownloadLane,
         events: AsyncStream<AssetEvent>,
         stored: [AssetID: URL],
-        report: @escaping FetchCoordinator.Report
+        report: @escaping FetchCoordinator.Report,
+        session: UInt64
     ) async -> Download {
         let total = plan.asset.totalBytes
         var ledger = ProgressLedger(plan: plan, stored: Set(stored.keys))
+        if let inherited = await coordinator.inheritedLedger(for: key) {
+            // A hold reported these bytes through `availability(of:)`; the stream never falls below them.
+            ledger.merge(inherited)
+        }
         // The first element says where this fetch starts: at the bytes that are stored already.
         await report(ledger.bytes, total)
 
+        // The hold comes before the first request, so the files are never without an interest
+        // once a transfer runs. It is registered again on the first sign that the engine knows
+        // the catalog entries (a progress report, a stored file): a group registered before the
+        // manifest is applied holds nothing (`joinMember`, EngineCommands.swift), which is the
+        // case on the first fetch of a fresh store.
+        let holds = unobservedTransfers == .continued
+        var holding = holds ? await hold(Set(pending), on: lane, session: session, ledger: ledger) : false
+        var confirmed = false
+
         let client = self.client
         let (signals, sink) = AsyncStream.makeStream(of: Signal.self)
+        // The requests are tasks of their own, not children of the group below: when the
+        // session ends with its hold kept, they stay with the engine until it answers them, so
+        // the files are never without a waiter while the hold's own join may still be pending
+        // (the engine defers a group's join behind its follow barrier and ends the claim then,
+        // `EngineCommands.swift`, `joinMember`). They are cancelled when nothing is kept.
+        let requests = pending.map { identifier in
+            Task {
+                do throws(AssetError) {
+                    let url = try await client.resolve(identifier, priority: lane.priority)
+                    sink.yield(.resolved(identifier, .success(url)))
+                } catch {
+                    sink.yield(.resolved(identifier, .failure(error)))
+                }
+            }
+        }
         return await withTaskGroup(of: Void.self) { group in
             group.addTask {
                 for await event in events {
@@ -236,19 +276,10 @@ struct FetchOperation: Sendable {
                     }
                 }
             }
-            for identifier in pending {
-                group.addTask {
-                    do throws(AssetError) {
-                        let url = try await client.resolve(identifier, priority: lane.priority)
-                        sink.yield(.resolved(identifier, .success(url)))
-                    } catch {
-                        sink.yield(.resolved(identifier, .failure(error)))
-                    }
-                }
-            }
 
             var blobs = stored
             var remaining = Set(pending)
+            var latestConditions: DeviceConditions?
             var stopped: Download?
             // The iteration ends by itself when this task is cancelled.
             loop: for await signal in signals {
@@ -257,7 +288,12 @@ struct FetchOperation: Sendable {
                     if ledger.record(received, for: identifier) {
                         await report(ledger.bytes, total)
                     }
+                    if holding, !confirmed, remaining.contains(identifier) {
+                        confirmed = true
+                        holding = await hold(remaining, on: lane, session: session, ledger: ledger)
+                    }
                 case .conditions(let conditions):
+                    latestConditions = conditions
                     if lane.isRefused(under: conditions) {
                         diagnostics.report(.networkRefused(policy, conditions))
                         stopped = .stopped(.failed(.policy))
@@ -276,16 +312,82 @@ struct FetchOperation: Sendable {
                     if remaining.isEmpty {
                         break loop
                     }
+                    if holding, !confirmed {
+                        confirmed = true
+                        holding = await hold(remaining, on: lane, session: session, ledger: ledger)
+                    }
                 case .resolved(_, .failure(let error)):
                     stopped = .stopped(failure(.resolve, error))
                     break loop
                 }
             }
-            group.cancelAll()
-            if let stopped {
-                return stopped
+            let outcome = stopped ?? (remaining.isEmpty ? .stored(blobs) : .stopped(.cancelled))
+            var kept = false
+            if holds {
+                let keep = keepsHold(after: outcome, conditions: latestConditions)
+                if keep, holding, !confirmed, await coordinator.owns(key, session: session) {
+                    // The session ends before the engine showed it knows the entries (a reader
+                    // that left at once). If a transfer has started meanwhile, the manifest is
+                    // applied and this registration claims the jobs the first one could not.
+                    confirmed = true
+                    _ = await hold(remaining, on: lane, session: session, ledger: ledger)
+                }
+                kept = await coordinator.settleHold(
+                    for: key, session: session, ledger: ledger, remaining: remaining, requests: requests, keep: keep, client: client
+                )
             }
-            return remaining.isEmpty ? .stored(blobs) : .stopped(.cancelled)
+            if !kept {
+                // Nothing keeps the files: the requests are withdrawn, and the engine stops a
+                // transfer nobody waits for. Each withdrawal has taken effect when its task ends,
+                // so a purge that follows (`.contradicted`) finds nothing in flight.
+                for request in requests {
+                    request.cancel()
+                }
+                for request in requests {
+                    await request.value
+                }
+            }
+            group.cancelAll()
+            return outcome
+        }
+    }
+
+    /// Registers a hold for `identifiers` on `lane` and hands it to the coordinator. `false`
+    /// when the client could not hold them; the fetch goes on without.
+    private func hold(_ identifiers: Set<AssetID>, on lane: DownloadLane, session: UInt64, ledger: ProgressLedger) async -> Bool {
+        guard !identifiers.isEmpty else {
+            return false
+        }
+        do {
+            let hold = try await client.hold(identifiers, on: lane.priority)
+            await coordinator.install(hold, identifiers: identifiers, for: key, session: session, ledger: ledger)
+            return true
+        } catch {
+            diagnostics.report(.clientFailed(.hold, error, reportedAs: nil))
+            return false
+        }
+    }
+
+    /// Whether the hold outlives the session that ends with `outcome`.
+    ///
+    /// - Stored, or a contradicted blob, or a `.checksum` failure: nothing is left to keep, or
+    ///   the bytes must not be downloaded again (ZTronAssetKit's own integrity backoff applies).
+    /// - Offline while the device's own path is satisfied: the origin, not the device, said so.
+    ///   The engine parks such a job until a network edge and answers every later waiter
+    ///   `.offline` at once (`failFastJoiner`), so keeping it would make a retry fail without
+    ///   trying; and the engine reads no resume point on an offline failure, so nothing is lost.
+    /// - Everything else (the reader left, the lane is parked, the device is offline, the disk
+    ///   is full): the engine keeps the partial and continues when it can.
+    private func keepsHold(after outcome: Download, conditions: DeviceConditions?) -> Bool {
+        switch outcome {
+        case .stored, .contradicted:
+            return false
+        case .stopped(.failed(.checksum)):
+            return false
+        case .stopped(.failed(.offline)):
+            return conditions?.network.satisfied != true
+        case .stopped:
+            return true
         }
     }
 
@@ -394,6 +496,18 @@ struct ProgressLedger: Sendable {
     /// Records that the files of `identifier` are stored. `true` when the sum grew.
     mutating func complete(_ identifier: AssetID) -> Bool {
         raise(to: .max) { $0.identifier == identifier }
+    }
+
+    /// Takes over every count of `other` that is larger: what a hold observed while no session
+    /// ran, so a later session never reports less.
+    mutating func merge(_ other: ProgressLedger) {
+        guard other.entries == entries else {
+            return
+        }
+        for index in counts.indices where other.counts[index] > counts[index] {
+            bytes += other.counts[index] - counts[index]
+            counts[index] = other.counts[index]
+        }
     }
 
     private mutating func raise(to count: Int64, where matches: (ModelAssetPlan.Entry) -> Bool) -> Bool {

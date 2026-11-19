@@ -18,6 +18,10 @@ public enum AssetKitBridgeDiagnostic: Sendable, Hashable {
         case subscribe
         /// Asking for one file (`AssetClient.resolve`).
         case resolve
+        /// Holding the files that are not stored yet (`AssetClient.prefetch`), so that the engine
+        /// keeps a file in transit when the fetch stops. Without the hold a retry starts that
+        /// file over; the fetch itself goes on.
+        case hold
         /// Pinning the files of a model.
         case pin
         /// Removing the pins of a model.

@@ -95,8 +95,55 @@ final class SharingAndEvictionTests: XCTestCase {
 
     // MARK: Cancellation
 
-    func testCancellingTheOnlyReaderWithdrawsEveryRequest() async throws {
+    /// The reader goes; the requests and the hold on the files stay with the engine, which keeps
+    /// their downloads (C2-m05-adapters-02). Before that fix this test asserted that every request
+    /// was withdrawn and nothing was left.
+    func testCancellingTheOnlyReaderLeavesTheRequestsAndTheHoldWithTheEngine() async throws {
         let harness = try Harness(for: self)
+        let model = ModelFixture.standard()
+        await harness.hold(model)
+
+        let record = try await withTimeLimit {
+            let reading = Task { await collect(harness.provider.fetch(model.asset, policy: .allowCellular)) }
+            await harness.client.wait { $0.heldResolves == 4 && $0.subscribers == 1 && $0.holds == 1 }
+            reading.cancel()
+            let record = await outcome(of: reading)
+            // The session's own event stream ends; the hold's observer opens one of its own.
+            await harness.client.wait { $0.subscribers == 1 && $0.holds == 1 }
+            return record
+        }
+
+        XCTAssertNil(record.directory)
+        let census = await harness.client.census
+        XCTAssertEqual(census.heldResolves, 4, "the requests stay with the engine")
+        XCTAssertEqual(census.cancelledResolves, 0)
+        let stored = await harness.client.storedIdentifiers
+        XCTAssertTrue(stored.isEmpty)
+        let held = await harness.client.heldIdentifiers
+        XCTAssertEqual(held, Set(model.identifiers), "every file that is not stored stays held")
+        let availability = await harness.provider.availability(of: model.asset)
+        XCTAssertEqual(availability, .downloading(bytes: 0, of: model.asset.totalBytes), "the download the engine keeps is reported")
+    }
+
+    func testDroppingAStreamWithoutReadingItLeavesTheRequestsWithTheEngine() async throws {
+        let harness = try Harness(for: self)
+        let model = ModelFixture.standard()
+        await harness.hold(model)
+
+        try await withTimeLimit {
+            var stream: AsyncThrowingStream<ModelAssetAvailability, any Error>? = harness.provider.fetch(model.asset, policy: .allowCellular)
+            await harness.client.wait { $0.heldResolves == 4 }
+            XCTAssertNotNil(stream)
+            stream = nil
+            await harness.client.wait { $0.holds == 1 && $0.subscribers == 1 }
+            let census = await harness.client.census
+            XCTAssertEqual(census.heldResolves, 4)
+            XCTAssertEqual(census.cancelledResolves, 0)
+        }
+    }
+
+    func testWithdrawnTransfersLeaveNoHold() async throws {
+        let harness = try Harness(for: self, unobservedTransfers: .withdrawn)
         let model = ModelFixture.standard()
         await harness.hold(model)
 
@@ -109,24 +156,10 @@ final class SharingAndEvictionTests: XCTestCase {
         }
 
         XCTAssertNil(record.directory)
-        let stored = await harness.client.storedIdentifiers
-        XCTAssertTrue(stored.isEmpty)
+        let calls = await harness.client.calls
+        XCTAssertFalse(calls.contains { if case .hold = $0 { return true } else { return false } }, "nothing is held under .withdrawn")
         let availability = await harness.provider.availability(of: model.asset)
         XCTAssertEqual(availability, .missing, "no fetch is left running")
-    }
-
-    func testDroppingAStreamWithoutReadingItWithdrawsEveryRequest() async throws {
-        let harness = try Harness(for: self)
-        let model = ModelFixture.standard()
-        await harness.hold(model)
-
-        try await withTimeLimit {
-            var stream: AsyncThrowingStream<ModelAssetAvailability, any Error>? = harness.provider.fetch(model.asset, policy: .allowCellular)
-            await harness.client.wait { $0.heldResolves == 4 }
-            XCTAssertNotNil(stream)
-            stream = nil
-            await harness.client.wait { $0.cancelledResolves == 4 && $0.subscribers == 0 }
-        }
     }
 
     func testCancellingOneOfTwoReadersKeepsTheFetchRunning() async throws {
@@ -171,7 +204,8 @@ final class SharingAndEvictionTests: XCTestCase {
             await harness.client.wait { $0.stored == 1 }
             first.cancel()
             _ = await outcome(of: first)
-            await harness.client.wait { $0.cancelledResolves == 3 }
+            // The three requests in flight stay with the engine (C2-m05-adapters-02).
+            await harness.client.wait { $0.heldResolves == 3 && $0.holds == 1 }
 
             await harness.scriptDeliveries(of: model)
             return await collect(harness.provider.fetch(model.asset, policy: .allowCellular))
@@ -180,7 +214,7 @@ final class SharingAndEvictionTests: XCTestCase {
         XCTAssertNotNil(record.directory)
         XCTAssertEqual(record.values.first, .downloading(bytes: 937, of: model.asset.totalBytes), "the file stored before the cancellation is kept")
         let resolved = await harness.client.resolved
-        XCTAssertEqual(resolved.count, 4 + 3)
+        XCTAssertEqual(resolved.count, 4 + 3, "the second fetch asks for the three files that are not stored")
     }
 
     // MARK: Evict

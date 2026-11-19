@@ -20,8 +20,12 @@ extension SearchSQL {
     ///     SearchSQL(title)             // "title"
     ///     SearchSQL(tools[title])      // "tools"."title"
     ///     SearchSQL(price > 10)        // ("price" > ?), bound to 10
+    ///
+    /// A bound value of a type SQLite.swift cannot store (a conformance to `Binding` its
+    /// documentation forbids) is bound as `NULL`: the statement then matches nothing instead of
+    /// trapping the process, as SQLite.swift itself would when asked to bind it.
     public init<E: ExpressionType>(_ expression: E) {
-        self.init(template: expression.template, bindings: expression.bindings.map { SearchBindingValue($0) })
+        self.init(template: expression.template, bindings: expression.bindings.map { SearchBindingValue($0) ?? .null })
     }
 
     /// The fragment any other `Expressible` renders to: the template and bindings of its
@@ -87,7 +91,7 @@ struct SQLiteTableRendering {
         }
         from = SearchSQL(
             template: "(" + select.template + ") AS " + SearchSQL.quote(reference.last ?? name),
-            bindings: select.bindings.map { SearchBindingValue($0) }
+            bindings: select.bindings.map { SearchBindingValue($0) ?? .null }
         )
         isSubselect = true
     }
@@ -131,10 +135,11 @@ struct SQLiteTableRendering {
 ///
 /// The rowid is what lets a change be applied row by row: SQLite reports the rowids a commit
 /// touched, and the engine reads exactly those rows again. A source without one is read again
-/// as a whole whenever its table changes.
+/// as a whole whenever it changes: a sub-select whenever its table changes, a view whenever one
+/// of the tables it reads changes.
 public enum SQLiteRowID: Sendable, Hashable {
-    /// `rowid` for a table rendered by its name; none for a view or a sub-select, which have
-    /// no rowid.
+    /// `rowid` for a table or a virtual table rendered by its name; none for a view or a
+    /// sub-select, which have no rowid.
     case automatic
     /// None. For a table declared `WITHOUT ROWID`.
     case unavailable
@@ -203,9 +208,12 @@ extension SearchTableSource {
     /// - Parameters:
     ///   - table: The table, view or virtual table. Pass it without clauses and give the filter
     ///     as `predicate`: a table that carries clauses of its own becomes a sub-select, which
-    ///     has no rowid, so every change to it reads the whole source again.
-    ///   - name: The name of the table whose changes refresh the source, and the `<table>` of
-    ///     the default identity. `nil` takes it from `table`.
+    ///     has no rowid, so every change to it reads the whole source again. A view is refreshed
+    ///     as a whole whenever one of the tables it reads changes; a virtual table (FTS, R*Tree)
+    ///     whenever its shadow tables change, row by row where they name its rowids
+    ///     (``SQLiteSearchConnection/changes(in:)``).
+    ///   - name: The name of the table, view or virtual table whose changes refresh the source,
+    ///     and the `<table>` of the default identity. `nil` takes it from `table`.
     ///   - id: The column or expression that identifies a row; unique within the source.
     ///   - kind: The kind of every row of the source.
     ///   - fields: The string fields to index.
@@ -281,7 +289,7 @@ extension SearchTableSource {
             fields: fields,
             filters: filters,
             predicate: predicate,
-            updatedAt: updatedAt.map { SearchSQL(template: $0.template, bindings: $0.bindings.map { SearchBindingValue($0) }) },
+            updatedAt: updatedAt.map { SearchSQL(template: $0.template, bindings: $0.bindings.map { SearchBindingValue($0) ?? .null }) },
             identity: identity,
             rowID: rowIDColumn
         )

@@ -190,7 +190,8 @@ final class ExpressionRenderingTests: XCTestCase {
         XCTAssertEqual(source(tools).rowID, SearchSQL(template: "rowid"))
         XCTAssertEqual(source(tools.alias("t")).rowID, SearchSQL(template: "rowid"))
         XCTAssertEqual(source(VirtualTable("tool_index")).rowID, SearchSQL(template: "rowid"))
-        // A sub-select and a view have none: a change reads the source again as a whole.
+        // A sub-select and a view have none: a change reads the source again as a whole (for a
+        // view, a change to any table it reads; `Findings_SQLiteTests`, C2-m05-adapters-03).
         XCTAssertNil(source(tools.filter(isPublished)).rowID)
         XCTAssertNil(source(View("published_tools")).rowID)
         XCTAssertNil(source(tools, rowID: .unavailable).rowID)

@@ -1,6 +1,7 @@
 import Dispatch
 import Foundation
 import SQLite
+import SQLite3
 import ZTronSearchEngine
 
 /// Everything ``SQLiteSearchConnection`` confines to its serial queue: the SQLite.swift
@@ -13,6 +14,13 @@ final class ConfinedConnection {
     private var connection: Connection?
     private let isReadOnly: Bool
     private let changes = ChangeTracker()
+
+    /// What the authorizer saw since it was last read, on the queue only.
+    private var collectingReads = false
+    private var readTables: Set<String> = []
+    private var schemaChanged = false
+    /// SQLite's `data_version` when it was last read: it moves when another connection commits.
+    private var lastDataVersion: Int64?
 
     /// Opens the database. Runs on `queue`, like everything else here.
     init(location: SearchDatabaseLocation, options: SQLiteSearchDatabase.Options, queue: DispatchQueue) throws {
@@ -49,9 +57,9 @@ final class ConfinedConnection {
         // The rollback hook is the one exception, and so the one hook that does not check: it
         // also fires when a connection is released with a transaction still open, wherever
         // that happens, at a time when nothing else can touch the tracker.
-        connection.updateHook { [changes, queue] _, _, table, rowID in
+        connection.updateHook { [changes, queue] operation, _, table, rowID in
             dispatchPrecondition(condition: .onQueue(queue))
-            changes.rowChanged(in: table, rowID: rowID)
+            changes.rowChanged(in: table, rowID: rowID, isUpdate: operation == .update)
         }
         connection.commitHook { [changes, queue] in
             dispatchPrecondition(condition: .onQueue(queue))
@@ -61,6 +69,21 @@ final class ConfinedConnection {
             changes.transactionDidRollBack()
         }
         self.connection = connection
+        // The authorizer runs while a statement is compiled, on this queue too. It refuses
+        // nothing; it is how the adapter learns what a view reads, that the schema changed, and
+        // that a statement updates a table's rowid (`ChangeTracker`).
+        sqlite3_set_authorizer(connection.handle, { context, action, first, second, _, _ in
+            guard let context else { return SQLITE_OK }
+            let confined = Unmanaged<ConfinedConnection>.fromOpaque(context).takeUnretainedValue()
+            confined.authorize(action, first.map { String(cString: $0) }, second.map { String(cString: $0) })
+            return SQLITE_OK
+        }, Unmanaged.passUnretained(self).toOpaque())
+    }
+
+    deinit {
+        if let connection {
+            sqlite3_set_authorizer(connection.handle, nil, nil)
+        }
     }
 
     // MARK: Transactions
@@ -90,6 +113,7 @@ final class ConfinedConnection {
     func withConnection<T>(_ body: (Connection) throws -> T) throws -> T {
         dispatchPrecondition(condition: .onQueue(queue))
         guard let connection else { throw SQLiteSearchError.connectionClosed }
+        noteDataVersion(connection)
         return try body(connection)
     }
 
@@ -103,6 +127,7 @@ final class ConfinedConnection {
         let session = SQLiteSearchSession(connection)
         defer { session.end() }
         do {
+            noteDataVersion(connection)
             let value = try body(session)
             try connection.execute("COMMIT TRANSACTION")
             return value
@@ -116,16 +141,20 @@ final class ConfinedConnection {
 
     func subscribe(_ id: UUID, to tables: Set<String>, _ continuation: AsyncStream<SearchDatabaseChange>.Continuation) {
         dispatchPrecondition(condition: .onQueue(queue))
-        guard connection != nil else {
+        guard let connection else {
             continuation.finish()
             return
         }
         changes.subscribe(id, to: tables, continuation)
+        resolveSchema(connection)
+        // From here on a foreign commit is told apart from what this connection commits itself.
+        lastDataVersion = dataVersion(connection)
     }
 
     func unsubscribe(_ id: UUID) {
         dispatchPrecondition(condition: .onQueue(queue))
         changes.unsubscribe(id)
+        if let connection { resolveSchema(connection) }
     }
 
     var subscriberCount: Int {
@@ -143,6 +172,11 @@ final class ConfinedConnection {
     func publishCommittedChanges() {
         dispatchPrecondition(condition: .onQueue(queue))
         changes.publishCommitted()
+        if schemaChanged, let connection {
+            // A view or a virtual table may have appeared, gone or changed what it reads.
+            schemaChanged = false
+            resolveSchema(connection)
+        }
     }
 
     // MARK: Closing
@@ -154,9 +188,124 @@ final class ConfinedConnection {
         connection.updateHook(nil)
         connection.commitHook(nil)
         connection.rollbackHook(nil)
+        sqlite3_set_authorizer(connection.handle, nil, nil)
         // A SQLite.swift `Connection` closes its database when it is released, and this was the
         // last reference to it: every reader and writer gave theirs up when its body returned.
         self.connection = nil
+    }
+
+    // MARK: The authorizer
+
+    private func authorize(_ action: Int32, _ first: String?, _ second: String?) {
+        switch action {
+        case SQLITE_READ:
+            if collectingReads, let table = first { readTables.insert(table) }
+        case SQLITE_UPDATE:
+            if let table = first, let column = second { changes.statementUpdates(column: column, of: table) }
+        case SQLITE_CREATE_TABLE, SQLITE_CREATE_TEMP_TABLE, SQLITE_DROP_TABLE, SQLITE_DROP_TEMP_TABLE, SQLITE_ALTER_TABLE,
+             SQLITE_CREATE_VIEW, SQLITE_CREATE_TEMP_VIEW, SQLITE_DROP_VIEW, SQLITE_DROP_TEMP_VIEW,
+             SQLITE_CREATE_VTABLE, SQLITE_DROP_VTABLE:
+            schemaChanged = true
+        default:
+            break
+        }
+    }
+
+    // MARK: The schema behind the subscribed names
+
+    /// Looks every subscribed name up in the schema: a view is routed from the tables it reads,
+    /// a virtual table from its shadow tables, and a table remembers its INTEGER PRIMARY KEY.
+    /// Runs between blocks, never inside a hook.
+    private func resolveSchema(_ connection: Connection) {
+        var schema = ChangeTracker.Schema()
+        let names = changes.watchedNames
+        guard !names.isEmpty else {
+            changes.updateSchema(schema)
+            return
+        }
+        for name in names.sorted() {
+            guard let object = schemaObject(named: name, on: connection) else { continue }
+            switch object.type {
+            case "view":
+                let read = tablesRead(by: object.name, on: connection).subtracting([name])
+                schema.views[name] = read.filter { base in
+                    // The hook reports tables; a nested view is not one of them.
+                    schemaObject(named: base, on: connection)?.type == "table"
+                }
+            case "table" where object.sql.uppercased().hasPrefix("CREATE VIRTUAL TABLE"):
+                schema.virtualTables.insert(name)
+            case "table":
+                if let alias = rowIDAlias(of: object.name, on: connection) { schema.rowIDAliases[name] = alias }
+            default:
+                break
+            }
+        }
+        changes.updateSchema(schema)
+    }
+
+    private struct SchemaObject {
+        let type: String
+        /// The name as the schema spells it.
+        let name: String
+        let sql: String
+    }
+
+    /// The table or view called `name`, compared the way SQLite compares names.
+    private func schemaObject(named name: String, on connection: Connection) -> SchemaObject? {
+        guard let statement = try? connection.prepare(
+            "SELECT type, name, sql FROM sqlite_master WHERE name = ? COLLATE NOCASE AND type IN ('table', 'view') LIMIT 1", name
+        ), (try? statement.step()) == true else { return nil }
+        let type: (any Binding)? = statement.row[0]
+        let spelled: (any Binding)? = statement.row[1]
+        let sql: (any Binding)? = statement.row[2]
+        guard let type = type as? String, let spelled = spelled as? String else { return nil }
+        return SchemaObject(type: type, name: spelled, sql: (sql as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// The tables a view reads, from the authorizer's `SQLITE_READ` callbacks while a SELECT on
+    /// the view is compiled: SQLite's own way to learn what a view depends on. The statement is
+    /// compiled only, never run.
+    private func tablesRead(by view: String, on connection: Connection) -> Set<String> {
+        collectingReads = true
+        readTables.removeAll()
+        defer {
+            collectingReads = false
+            readTables.removeAll()
+        }
+        _ = try? connection.prepare("SELECT * FROM \(SearchSQL.quote(view)) LIMIT 0")
+        return Set(readTables.map(ChangeTracker.fold))
+    }
+
+    /// The lowercased name of the table's INTEGER PRIMARY KEY, which aliases its rowid, or `nil`.
+    private func rowIDAlias(of table: String, on connection: Connection) -> String? {
+        guard let statement = try? connection.prepare("PRAGMA table_info(\(SearchSQL.quote(table)))") else { return nil }
+        var keys: [(name: String, type: String)] = []
+        while (try? statement.step()) == true {
+            let primaryKey: (any Binding)? = statement.row[5]
+            guard let position = primaryKey as? Int64, position > 0 else { continue }
+            let name: (any Binding)? = statement.row[1]
+            let type: (any Binding)? = statement.row[2]
+            keys.append((name: (name as? String) ?? "", type: (type as? String) ?? ""))
+        }
+        guard keys.count == 1, keys[0].type.uppercased() == "INTEGER" else { return nil }
+        return keys[0].name.lowercased()
+    }
+
+    // MARK: Foreign writes
+
+    /// Compares SQLite's `data_version` with the one seen last: it changes when another
+    /// connection commits, never for this connection's own commits. A change makes every
+    /// subscribed source refresh, because the hooks saw none of what changed.
+    private func noteDataVersion(_ connection: Connection) {
+        guard changes.subscriberCount > 0, let version = dataVersion(connection) else { return }
+        defer { lastDataVersion = version }
+        if let last = lastDataVersion, last != version {
+            changes.publishForeignChanges()
+        }
+    }
+
+    private func dataVersion(_ connection: Connection) -> Int64? {
+        (try? connection.scalar("PRAGMA data_version")) as? Int64
     }
 }
 
@@ -189,7 +338,8 @@ final class SQLiteSearchSession: SearchDatabaseWriter {
             values.reserveCapacity(columns)
             for column in 0..<columns {
                 let value: (any Binding)? = cursor[column]
-                values.append(SearchBindingValue(value))
+                // A value read from SQLite is always one of the five storage classes.
+                values.append(SearchBindingValue(value) ?? .null)
             }
             rows.append(SearchRow(values: values))
         }
@@ -202,7 +352,7 @@ final class SQLiteSearchSession: SearchDatabaseWriter {
         let prepared = try prepare(statement)
         guard try prepared.step(), prepared.columnCount > 0 else { return nil }
         let value: (any Binding)? = prepared.row[0]
-        return SearchBindingValue(value)
+        return SearchBindingValue(value) ?? .null
     }
 
     /// Runs the statement to its end and returns the rows it changed itself: `sqlite3_changes`,

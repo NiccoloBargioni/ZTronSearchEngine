@@ -231,10 +231,12 @@ struct MemoryRemoteSource: RemoteSource {
     let queue = DispatchQueue(label: "ZTronSearchEngineAssetKitTests.memory-origin")
 
     let originID = "https://models.invalid:443"
+    /// Resumable, like the HTTP transport over an origin that sends a validator: a stopped transfer
+    /// leaves its partial and a sidecar, and a request that carries a resume point continues it.
     let capabilities = RemoteSourceCapabilities(
         tier: .aws,
         supportsPriority: true,
-        supportsResume: false,
+        supportsResume: true,
         supportsBackground: false,
         keepsSourceCopies: false
     )
@@ -362,11 +364,16 @@ final class MemoryTransferHandle: TransferHandle {
             case .finished(let update):
                 return update
             case .stopped(let control):
-                // The writer has to be done before its partial is discarded.
+                // The writer has to be done before its partial is discarded or kept.
                 _ = await group.next()
-                await source.staging.discard(request.partialName)
                 stoppedBy = control
-                return control == .pause ? .paused(resumable: false) : .failed(.cancelled(.byClient))
+                if control == .pause {
+                    // A pause keeps the partial and its sidecar, as the HTTP transport does after a
+                    // response that carried a validator (`SessionDelegate+DataTasks.keepForResume`).
+                    return .paused(resumable: true)
+                }
+                await source.staging.discard(request.partialName)
+                return .failed(.cancelled(.byClient))
             }
         }
         // The engine waits for the origin to quiesce at shutdown, so the count falls before the stream ends.
@@ -397,31 +404,50 @@ final class MemoryTransferHandle: TransferHandle {
         }
         let staging = source.staging
         let name = request.partialName
-        if case .failure(let error) = await source.stage({ () throws(StagingError) in try staging.createPartial(name) }) {
+        let expected = Int64(data.count)
+        // The validator a resumed request would send as `If-Range`: the origin's tag for these bytes.
+        let validator = ResumeValidator.strongETag(ETag(rawValue: "\"\(data.count)-\(request.id.rawValue.prefix(16))\"") ?? ETag(rawValue: "\"tag\"")!)
+        var written: Int64 = 0
+        var resumed = false
+        if let resume = request.resume {
+            // Continue the earlier attempt's partial, as the HTTP transport does on a 206.
+            switch await source.stage({ () throws(StagingError) -> Int64 in try staging.continuePartial(from: resume.previous, as: name) }) {
+            case .success(let size) where size == resume.offset:
+                written = size
+                resumed = true
+            case .success, .failure:
+                return .failed(.transient(.resumeRejected, retryAfter: nil))
+            }
+        } else if case .failure(let error) = await source.stage({ () throws(StagingError) in try staging.createPartial(name) }) {
             return .failed(transferError(error, bytes: data.count))
         }
         let chunkSize = max(1, (data.count + 3) / 4)
-        var offset = 0
-        var written: Int64 = 0
+        var offset = Int(written)
         while offset < data.count {
             let chunk = data.subdata(in: offset..<min(offset + chunkSize, data.count))
-            switch await source.stage({ () throws(StagingError) -> Int64 in try staging.appendPartial(chunk, to: name) }) {
+            switch await source.stage({ () throws(StagingError) -> Int64 in
+                let size = try staging.appendPartial(chunk, to: name)
+                // What a later attempt continues from, kept current after every chunk.
+                staging.writeSidecar(ResumeSidecar(name: name, validator: validator, receivedBytes: size, expectedBytes: expected))
+                return size
+            }) {
             case .success(let size):
                 written = size
             case .failure(let error):
                 return .failed(transferError(error, bytes: data.count))
             }
-            sink.yield(.progress(received: written, expected: Int64(data.count)))
+            sink.yield(.progress(received: written, expected: expected))
             offset += chunk.count
             if offset < data.count, let error = await source.origin.passGate(of: request.remotePath) {
-                await staging.discard(name)
+                // A failed transfer leaves its partial and sidecar behind, as the HTTP transport does;
+                // the engine decides whether the next attempt continues or discards them.
                 return .failed(error)
             }
             if Task.isCancelled {
                 return .failed(.cancelled(.byClient))
             }
         }
-        return .staged(StagedFile(name: name, byteCount: written, resumed: false, httpStatus: 200, etag: nil))
+        return .staged(StagedFile(name: name, byteCount: written, resumed: resumed, httpStatus: resumed ? 206 : 200, etag: nil))
     }
 
     private static func transferError(_ error: StagingError, bytes: Int) -> TransferError {
