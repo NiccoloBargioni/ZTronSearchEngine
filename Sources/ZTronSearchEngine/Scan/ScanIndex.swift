@@ -73,9 +73,8 @@ public struct ScanIndex<Schema: SearchSchema>: Sendable {
             )
             documents = ResultRanker(profile: profile, signals: .none, now: configuration.now(), reporter: reporter).applyingPins(to: ranked)
         }
-        let start = min(max(0, query.cursor?.offset ?? 0), documents.count)
-        let end = min(documents.count, start + max(0, query.limit))
-        let slice = documents[start..<end]
+        let page = SearchPipeline.page(count: documents.count, offset: query.cursor?.offset ?? 0, limit: query.limit)
+        let slice = documents[page.range]
         let descriptions = engine.describe(
             slice.map(\.id), matchTerms: matchTerms, fieldWeights: SearchPipeline.fieldWeights(profile), session: session
         )
@@ -84,7 +83,7 @@ public struct ScanIndex<Schema: SearchSchema>: Sendable {
             generation: generation,
             phase: .lexical,
             hits: SearchPipeline.hits(slice, descriptions: descriptions, as: Schema.Kind.self),
-            nextCursor: end < documents.count ? SearchCursor(offset: end) : nil,
+            nextCursor: page.nextCursor,
             degraded: [],
             isFinal: true,
             contextID: contextID

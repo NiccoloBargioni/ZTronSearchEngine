@@ -771,12 +771,15 @@ final class DatabaseSourceTests: XCTestCase {
         var expected: [RankingFingerprint] = []
         for query in queries { expected.append(RankingFingerprint(await TestSupport.final(first, query))) }
 
-        // A second service starts from the persisted index: the host table is not read at all.
+        // A second service starts from the persisted index, then reads the rows and reconciles
+        // the index with them (section 9.2, rule 4): the sources, not the persisted copy, decide
+        // what is searchable. Nothing changed here, so the reconciliation finds nothing to do.
         await connection.resetLog()
         let second = await service(connection, tables: [toolsSource()], id: "db", storage: .database(tablePrefix: "zts"))
         let statements = await connection.statements()
-        XCTAssertFalse(statements.contains { $0.sql.template.contains("FROM \"tools\"") }, "loaded from the index tables, rows not re-read")
-        XCTAssertTrue(statements.contains { $0.sql.template.contains("\"zts_postings\"") })
+        XCTAssertTrue(statements.contains { $0.sql.template.contains("\"zts_postings\"") }, "loaded from the index tables")
+        XCTAssertTrue(statements.contains { $0.sql.template.contains("FROM \"tools\"") }, "the rows are read and reconciled with the index")
+        XCTAssertFalse(statements.contains { $0.isWrite && $0.sql.template.contains("INSERT INTO \"zts_postings\"") }, "an unchanged index is not written again")
         let count = await second.count
         XCTAssertEqual(count, 900)
         for (query, fingerprint) in zip(queries, expected) {
@@ -832,10 +835,15 @@ final class DatabaseSourceTests: XCTestCase {
         let diagnostics = await recorder.finish()
         XCTAssertTrue(diagnostics.contains { if case .persistenceFailed = $0 { return true } else { return false } })
 
-        // The index still loads, as the generation that committed.
+        // The index still loads, as the generation that committed, and is then reconciled with
+        // the sources of the new context: the 900 rows. "extra" was a memory item of the first
+        // service, not a source of this context, so it goes (section 9.2, rule 4).
+        await connection.resetLog()
         let restored = await self.service(connection, tables: [toolsSource()], storage: .database(tablePrefix: "zts"))
+        let loaded = await connection.statements().contains { $0.sql.template.contains("\"zts_postings\"") && !$0.isWrite }
+        XCTAssertTrue(loaded, "the committed generation was read")
         let count = await restored.count
-        XCTAssertEqual(count, 901)
+        XCTAssertEqual(count, 900)
     }
 
     func testAStoredIndexOfAnotherVersionIsRebuilt() async throws {

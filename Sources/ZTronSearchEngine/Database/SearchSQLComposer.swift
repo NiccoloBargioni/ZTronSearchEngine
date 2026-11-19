@@ -178,33 +178,150 @@ extension SearchBindingValue {
     /// A date: seconds since 1970 for numbers; ISO 8601, with or without fractional seconds or a
     /// zone, for text.
     var dateValue: Date? {
+        var parser = SearchDateParser()
+        return dateValue(using: &parser)
+    }
+
+    /// The same, with the formatters of `parser`, so a projection pass builds them once.
+    func dateValue(using parser: inout SearchDateParser) -> Date? {
         switch self {
         case .int(let value): return Date(timeIntervalSince1970: TimeInterval(value))
         case .real(let value): return Date(timeIntervalSince1970: value)
-        case .text(let value): return SearchDateParser.date(from: value)
+        case .text(let value): return parser.date(from: value)
         case .null, .blob: return nil
         }
     }
 }
 
-enum SearchDateParser {
-    static func date(from text: String) -> Date? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if let seconds = Double(trimmed) { return Date(timeIntervalSince1970: seconds) }
-        let hasZone = trimmed.hasSuffix("Z") || trimmed.dropFirst(10).contains(where: { $0 == "+" || $0 == "-" })
-        let candidate = (hasZone ? trimmed : trimmed + "Z").replacingOccurrences(of: " ", with: "T")
-        for options: ISO8601DateFormatter.Options in [
+/// Parses the text dates of rows. `ISO8601DateFormatter` costs hundreds of microseconds to
+/// build and is not `Sendable`, so a parser keeps the formatters it has needed and lives inside
+/// one projection pass (a `SearchRowProjector.Session`), never shared between tasks.
+struct SearchDateParser {
+    private var formatters: [ISO8601DateFormatter.Options.RawValue: ISO8601DateFormatter] = [:]
+
+    init() {}
+
+    mutating func date(from text: String) -> Date? {
+        let attempts: [ISO8601DateFormatter.Options] = [
             [.withInternetDateTime, .withFractionalSeconds],
             [.withInternetDateTime],
             [.withFullDate],
-        ] {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = options
+        ]
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let seconds = Double(trimmed) { return Date(timeIntervalSince1970: seconds) }
+        if let date = Self.canonicalDate(trimmed) { return date }
+        let hasZone = trimmed.hasSuffix("Z") || trimmed.dropFirst(10).contains(where: { $0 == "+" || $0 == "-" })
+        let candidate = (hasZone ? trimmed : trimmed + "Z").replacingOccurrences(of: " ", with: "T")
+        for options in attempts {
+            let formatter = self.formatter(options)
             if let date = formatter.date(from: options == [.withFullDate] ? String(trimmed.prefix(10)) : candidate) {
                 return date
             }
         }
         return nil
+    }
+
+    private mutating func formatter(_ options: ISO8601DateFormatter.Options) -> ISO8601DateFormatter {
+        if let existing = formatters[options.rawValue] { return existing }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = options
+        formatters[options.rawValue] = formatter
+        return formatter
+    }
+
+    /// The shapes SQLite and SQLite.swift write, parsed with integer arithmetic and no formatter:
+    /// `YYYY-MM-DD`, optionally followed by `T` or a space and `HH:MM:SS`, fractional seconds and
+    /// a zone (`Z`, `+HH:MM`, `+HHMM`, `+HH`); no zone means UTC, as `CURRENT_TIMESTAMP` is. Any
+    /// other shape returns `nil` and goes to the formatter. A formatter parse costs tens of
+    /// microseconds per value, more than a row's whole budget (section 15.9).
+    static func canonicalDate(_ text: String) -> Date? {
+        var text = text
+        return text.withUTF8 { bytes -> Date? in
+            func digit(_ index: Int) -> Int? {
+                guard index < bytes.count else { return nil }
+                let byte = bytes[index]
+                return byte >= 48 && byte <= 57 ? Int(byte) - 48 : nil
+            }
+            func number(_ start: Int, _ count: Int) -> Int? {
+                var value = 0
+                for index in start..<(start + count) {
+                    guard let digit = digit(index) else { return nil }
+                    value = value * 10 + digit
+                }
+                return value
+            }
+            func byte(_ index: Int, is expected: UInt8) -> Bool { index < bytes.count && bytes[index] == expected }
+
+            guard bytes.count >= 10, let year = number(0, 4), byte(4, is: 45), let month = number(5, 2), byte(7, is: 45),
+                  let day = number(8, 2), (1...12).contains(month), day >= 1, day <= daysInMonth(month, of: year) else { return nil }
+            var index = 10
+            var hour = 0, minute = 0, second = 0
+            var fraction = 0.0
+            if byte(index, is: 84) || byte(index, is: 32) {   // T or space
+                guard let h = number(index + 1, 2), byte(index + 3, is: 58), let m = number(index + 4, 2), byte(index + 6, is: 58),
+                      let s = number(index + 7, 2), h < 24, m < 60, s <= 60 else { return nil }
+                (hour, minute, second) = (h, m, s)
+                index += 9
+                if byte(index, is: 46) {   // .
+                    index += 1
+                    var value = 0
+                    var scale = 1.0
+                    var digits = 0
+                    while let digit = digit(index), digits < 9 {
+                        value = value * 10 + digit
+                        scale *= 10
+                        digits += 1
+                        index += 1
+                    }
+                    guard digits > 0, digit(index) == nil else { return nil }
+                    fraction = Double(value) / scale
+                }
+            }
+            var offset = 0
+            if index < bytes.count {
+                switch bytes[index] {
+                case 90:   // Z
+                    index += 1
+                case 43, 45:   // + -
+                    let sign = bytes[index] == 45 ? -1 : 1
+                    guard let hours = number(index + 1, 2), hours < 24 else { return nil }
+                    index += 3
+                    var minutes = 0
+                    if byte(index, is: 58) { index += 1 }
+                    if index < bytes.count {
+                        guard let value = number(index, 2), value < 60 else { return nil }
+                        minutes = value
+                        index += 2
+                    }
+                    offset = sign * (hours * 3600 + minutes * 60)
+                default:
+                    return nil
+                }
+            }
+            guard index == bytes.count else { return nil }
+            let seconds = daysSince1970(year: year, month: month, day: day) * 86_400 + hour * 3_600 + minute * 60 + second - offset
+            return Date(timeIntervalSince1970: TimeInterval(seconds) + fraction)
+        }
+    }
+
+    /// Days from 1970-01-01 to a proleptic Gregorian date (days-from-civil, Howard Hinnant).
+    static func daysSince1970(year: Int, month: Int, day: Int) -> Int {
+        let shifted = month <= 2 ? year - 1 : year
+        let era = (shifted >= 0 ? shifted : shifted - 399) / 400
+        let yearOfEra = shifted - era * 400
+        let dayOfYear = (153 * ((month + 9) % 12) + 2) / 5 + day - 1
+        let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+        return era * 146_097 + dayOfEra - 719_468
+    }
+
+    static func daysInMonth(_ month: Int, of year: Int) -> Int {
+        switch month {
+        case 2:
+            let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+            return leap ? 29 : 28
+        case 4, 6, 9, 11: return 30
+        default: return 31
+        }
     }
 }

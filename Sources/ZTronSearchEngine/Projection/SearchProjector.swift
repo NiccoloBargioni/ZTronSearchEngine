@@ -65,6 +65,8 @@ public struct SearchProjector: Sendable {
         let base = (item as? any ErasedSearchable)?.erasedBase ?? item
         let localized = base as? any LocalizedSearchable
         let baseLanguage = localized?.searchLanguage.map(LanguageTag.canonical)
+        // A row carries one tag per base surface: literal fields keep the tag the host declared.
+        let fieldLanguages = (base as? any FieldLanguageSearchable)?.searchFieldLanguages
         let localizations = localized?.searchLocalizations ?? [:]
         let available = localizations.keys.sorted()
 
@@ -79,13 +81,14 @@ public struct SearchProjector: Sendable {
         let activeChain = available.isEmpty ? [] : session.chain(available: available, preference: languages.active)
 
         var title = baseTitle
-        var titleLanguage = baseLanguage
+        var titleLanguage = fieldLanguages?.title ?? baseLanguage
         var text = baseText
-        var textLanguage = baseLanguage
+        var textLanguage = fieldLanguages?.text ?? baseLanguage
         var keywords = baseKeywords
-        var keywordsLanguage = baseLanguage
+        var keywordsLanguage = fieldLanguages?.keywords ?? baseLanguage
         var caption = baseCaption
-        var captionLanguage = baseLanguage
+        var captionLanguage = fieldLanguages?.caption ?? baseLanguage
+        let ocrLanguage = fieldLanguages?.ocrText ?? baseLanguage
         var winner: String?
         var alt: [String] = []
         var altLanguages: [String?] = []
@@ -107,10 +110,10 @@ public struct SearchProjector: Sendable {
         }
 
         // A base surface shadowed by a localization stays reachable at low weight.
-        if title != baseTitle { appendAlt(baseTitle, baseLanguage) }
-        if text != baseText { appendAlt(baseText, baseLanguage) }
-        if keywords != baseKeywords, !baseKeywords.isEmpty { appendAlt(baseKeywords.joined(separator: ", "), baseLanguage) }
-        if caption != baseCaption { appendAlt(baseCaption, baseLanguage) }
+        if title != baseTitle { appendAlt(baseTitle, fieldLanguages?.title ?? baseLanguage) }
+        if text != baseText { appendAlt(baseText, fieldLanguages?.text ?? baseLanguage) }
+        if keywords != baseKeywords, !baseKeywords.isEmpty { appendAlt(baseKeywords.joined(separator: ", "), fieldLanguages?.keywords ?? baseLanguage) }
+        if caption != baseCaption { appendAlt(baseCaption, fieldLanguages?.caption ?? baseLanguage) }
 
         // Secondary languages (section 5, rule 3).
         if !available.isEmpty {
@@ -160,7 +163,7 @@ public struct SearchProjector: Sendable {
                 text: textLanguage,
                 keywords: keywordsLanguage,
                 caption: captionLanguage,
-                ocrText: baseLanguage,
+                ocrText: ocrLanguage,
                 localizedAlt: altLanguages
             )
         )

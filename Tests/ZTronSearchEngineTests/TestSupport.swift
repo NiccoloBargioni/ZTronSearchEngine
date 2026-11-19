@@ -167,6 +167,8 @@ actor StubSemantic: SemanticSearching {
     private var fails = false
     private(set) var encodeCalls = 0
     private(set) var nearestCalls = 0
+    /// The `limit` of every `nearest(to:limit:)` call, in order.
+    private(set) var requestedLimits: [Int] = []
     private(set) var unloadCalls = 0
     private(set) var upserted: [SearchableID: [Float]] = [:]
     private(set) var removed: [SearchableID] = []
@@ -197,6 +199,7 @@ actor StubSemantic: SemanticSearching {
 
     func nearest(to vector: [Float], limit: Int) async throws -> [SemanticMatch] {
         nearestCalls += 1
+        requestedLimits.append(limit)
         return Array((matches[lastQuery] ?? []).prefix(limit))
     }
 

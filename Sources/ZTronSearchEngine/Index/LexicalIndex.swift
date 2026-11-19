@@ -177,6 +177,19 @@ public actor LexicalIndex {
         revision &+= 1
     }
 
+    /// Every distinct filter record the segments hold, live or not: what a loaded index is
+    /// checked against the running build's schema with (section 4.1).
+    func storedFilterRecords() -> [FilterRecord] {
+        var seen = Set<FilterRecord>()
+        var records: [FilterRecord] = []
+        for entry in entries {
+            for record in entry.segment.filters where seen.insert(record).inserted {
+                records.append(record)
+            }
+        }
+        return records
+    }
+
     /// The current index as one compact segment, for persistence outside a file.
     func compactedSegment() async -> IndexSegment? {
         await lock()
@@ -486,6 +499,7 @@ public actor LexicalIndex {
 
         // The swap. Nothing suspends between the deletions and the new segment, so no query
         // sees a document missing while its new version is on the way.
+        let metadataChanged = metadata != nil && metadata != storedMetadata
         if let metadata { storedMetadata = metadata }
         var deleted = false
         if let marked {
@@ -501,7 +515,9 @@ public actor LexicalIndex {
         }
         if let segment { entries.append(entry(segment)) }
         entries.removeAll { $0.liveCount == 0 }
-        guard segment != nil || deleted || metadata != nil else { return }
+        // A replacement that found nothing to change, under the same metadata, leaves the index
+        // as it was: its revision stays, so a persisted copy of it is not written again.
+        guard segment != nil || deleted || metadataChanged else { return }
         revision &+= 1
         scheduleMerges()
     }

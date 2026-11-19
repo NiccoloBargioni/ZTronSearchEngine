@@ -576,27 +576,38 @@ final class EndToEndTests: XCTestCase {
         guard case .int(let sectionCount)? = sections else { return XCTFail("unexpected \(String(describing: sections))") }
         XCTAssertGreaterThan(sectionCount, 0)
 
-        // Take the rows away while nobody listens. A service that still finds them can only
-        // have them from the index it loaded out of the database.
-        try await connection.withConnection { db in try db.execute("DELETE FROM tools WHERE 1") }
+        // Change the rows while nobody listens: all but one go, and one is inserted. The next
+        // service starts from the index it loads out of the database, then reads its table and
+        // reconciles the index with the rows (section 9.2, rule 4): what the sources hold now
+        // is what is searchable, and the reconciled index is written back as a new generation.
+        let (tools, id, titleKey, summary, platform) = (Self.tools, Self.id, Self.titleKey, Self.summary, Self.platform)
+        try await connection.withConnection { db in
+            try db.execute("DELETE FROM tools WHERE id <> 17")
+            try db.run(tools.insert(id <- 500, titleKey <- "tk0001", summary <- "Lone heliograph mirror", platform <- "mac"))
+        }
         let adopting = SearchService<CatalogSchema>(context: context, configuration: configuration)
         await adopting.waitUntilReady()
         let adoptedCount = await adopting.count
-        XCTAssertEqual(adoptedCount, Self.rowCount)
+        XCTAssertEqual(adoptedCount, 2, "the rows as they are now: one kept, one inserted while nobody listened")
         let fromIndex = await hitIDs(of: adopting, for: "astrolabe")
-        XCTAssertEqual(fromIndex, ["tools#5"], "the adopted index holds the state that was persisted")
+        XCTAssertEqual(fromIndex, [], "a row deleted while nobody listened is not served from the persisted index")
         let sextant = await hitIDs(of: adopting, for: "sextant")
         XCTAssertEqual(sextant, ["tools#17"])
-
-        // The first change after an adoption makes the service read its table: one row is left.
-        let (tools, id, titleKey, summary, platform) = (Self.tools, Self.id, Self.titleKey, Self.summary, Self.platform)
-        try await connection.withConnection { db in
-            try db.run(tools.insert(id <- 500, titleKey <- "tk0001", summary <- "Lone heliograph mirror", platform <- "mac"))
-        }
-        let reread = await eventually { await adopting.count == 1 }
-        XCTAssertTrue(reread, "the table is read again on the first change")
         let heliograph = await hitIDs(of: adopting, for: "heliograph")
-        XCTAssertEqual(heliograph, ["tools#500"])
+        XCTAssertEqual(heliograph, ["tools#500"], "a row inserted while nobody listened is indexed")
+        let rewritten = try await connection.read { try $0.scalar("SELECT \"value\" FROM \"zt_search_meta\" WHERE \"key\" = 'generation'") }
+        guard case .int(let current)? = rewritten else { return XCTFail("no generation after the reconciliation: \(String(describing: rewritten))") }
+        XCTAssertGreaterThan(current, persisted, "the reconciled index was written as a new generation")
+
+        // A change after the adoption lands incrementally, as on any indexed context.
+        try await connection.withConnection { db in
+            try db.run(tools.filter(id == 500).update(summary <- "Lone sextant mirror"))
+        }
+        let applied = await eventually {
+            let hits = Set(await hitIDs(of: adopting, for: "sextant"))
+            return hits == ["tools#17", "tools#500"]
+        }
+        XCTAssertTrue(applied, "the change stream keeps working after an adoption")
 
         await connection.close()
         let reported = await problems(in: diagnostics, sink)
