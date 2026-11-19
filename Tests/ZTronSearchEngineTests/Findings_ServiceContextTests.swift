@@ -585,6 +585,9 @@ final class Findings_ServiceContextTests: XCTestCase {
             ("2026-11-05 10:00:00", 1_793_872_800),                  // CURRENT_TIMESTAMP
             ("2026-11-05", 1_793_836_800),                           // a bare date
             ("1793872800", 1_793_872_800),                           // seconds as text
+            ("2026-11-05T11:00:00+01:00", 1_793_872_800),            // an offset with a colon
+            ("2026-11-05T04:30:00.5-0530", 1_793_872_800.5),         // an offset without one, fractional seconds
+            ("2024-02-29T00:00:00Z", 1_709_164_800),                 // a leap day
         ]
         await connection.insert(into: "dated", rows: shapes.enumerated().map { index, shape in
             ["id": .int(Int64(index + 1)), "title": .text("Row \(index + 1)"), "updated": .text(shape.0)]
@@ -600,6 +603,24 @@ final class Findings_ServiceContextTests: XCTestCase {
             XCTAssertEqual(document?.updatedAt, Date(timeIntervalSince1970: shape.1), shape.0)
         }
         XCTAssertNil(SearchBindingValue.text("yesterday").dateValue)
+        // The formatter-free path is strict; what it refuses goes to the formatter, whose
+        // leniency (a day that does not exist, an hour of 25) is what it always was.
+        XCTAssertNil(SearchDateParser.canonicalDate("2026-02-30"))
+        XCTAssertNil(SearchDateParser.canonicalDate("2026-11-05T25:00:00Z"))
+        XCTAssertNil(SearchDateParser.canonicalDate("2026-11-05T10:00:00 UTC"))
+        // The formatter-free path agrees with the formatter on every shape it accepts.
+        var parser = SearchDateParser()
+        for (text, _) in shapes where Double(text) == nil {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = text.contains(".") ? [.withInternetDateTime, .withFractionalSeconds] : (text.count == 10 ? [.withFullDate] : [.withInternetDateTime])
+            let normalized = (text.hasSuffix("Z") || text.dropFirst(10).contains("+") || text.dropFirst(10).contains("-") || text.count == 10 ? text : text + "Z")
+                .replacingOccurrences(of: " ", with: "T")
+            // The formatter rejects some shapes the parser reads (an offset without a colon);
+            // where it answers, both must agree.
+            guard let expected = formatter.date(from: normalized) else { continue }
+            XCTAssertEqual(SearchDateParser.canonicalDate(text), expected, text)
+            XCTAssertEqual(parser.date(from: text), expected, text)
+        }
     }
 
     // MARK: C2-m02-query-service-19 — a missing resolver is a programmer error, reported
@@ -842,8 +863,15 @@ final class Findings_ServiceContextTests: XCTestCase {
         }
         var fingerprint = Double.infinity
         for _ in 0..<5 { fingerprint = min(fingerprint, seconds { _ = CatalogService.fingerprint(of: items) }) }
-        let projection = seconds { _ = CatalogService.project(items, languages: languages, reporter: DiagnosticReporter(TestSupport.configuration())) }
-        print(String(format: "MEASURE fingerprint of %d items: %.1f ms (best of 5); projection of the same items: %.1f ms", items.count, fingerprint * 1000, projection * 1000))
+        // What a stale file costs instead: the projection, tokenization and segment build of
+        // `prepare` without a file to adopt.
+        var documents: [SearchDocument] = []
+        let projection = seconds { documents = CatalogService.project(items, languages: languages, reporter: DiagnosticReporter(TestSupport.configuration())).documents }
+        let build = seconds { _ = SegmentBuilder.build([DocumentTokenizer.tokenize(documents)]) }
+        print(String(
+            format: "MEASURE fingerprint of %d items: %.1f ms (best of 5, %d cores); rebuild instead: projection %.1f ms + tokenize and build %.1f ms = %.1f ms",
+            items.count, fingerprint * 1000, ProcessInfo.processInfo.activeProcessorCount, projection * 1000, build * 1000, (projection + build) * 1000
+        ))
     }
 
     func test_measure_rowProjectionOf10kRowsWith5Languages() async throws {
@@ -902,10 +930,29 @@ final class Findings_ServiceContextTests: XCTestCase {
             work()
             return Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
         }
-        let uncached = seconds { for value in values { _ = value.dateValue } }
+        // The former code: a formatter built per option set tried, per value.
+        let former = seconds {
+            for value in values {
+                guard case .text(let text) = value else { continue }
+                let candidate = text.replacingOccurrences(of: " ", with: "T") + (text.hasSuffix("Z") ? "" : "Z")
+                for options: ISO8601DateFormatter.Options in [[.withInternetDateTime, .withFractionalSeconds], [.withInternetDateTime]] {
+                    let formatter = ISO8601DateFormatter()
+                    formatter.formatOptions = options
+                    if formatter.date(from: candidate) != nil { break }
+                }
+            }
+        }
+        let cachedFormatter = ISO8601DateFormatter()
+        cachedFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let cached = seconds { for value in values { if case .text(let text) = value { _ = cachedFormatter.date(from: text.replacingOccurrences(of: " ", with: "T") + "Z") } } }
         var parser = SearchDateParser()
-        let cached = seconds { for value in values { _ = value.dateValue(using: &parser) } }
-        print(String(format: "MEASURE 10k text dates: formatter per value %.0f ms (%.0f us/value); one parser per pass %.0f ms (%.1f us/value)", uncached * 1000, uncached * 1e5, cached * 1000, cached * 1e5))
+        let parsed = seconds { for value in values { _ = value.dateValue(using: &parser) } }
+        // Per value: seconds / 10,000 values, in microseconds.
+        let perValue = 1e6 / Double(values.count)
+        print(String(
+            format: "MEASURE 10k text dates: formatter per value %.0f ms (%.1f us/value); one cached formatter %.0f ms (%.1f us/value); the parser %.1f ms (%.2f us/value)",
+            former * 1000, former * perValue, cached * 1000, cached * perValue, parsed * 1000, parsed * perValue
+        ))
     }
 }
 

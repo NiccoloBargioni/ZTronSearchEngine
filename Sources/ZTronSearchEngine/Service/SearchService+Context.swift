@@ -184,14 +184,8 @@ extension SearchService {
     /// process, so a file written by one launch validates against the same items in the next;
     /// any edit the projection would see yields another fingerprint and a rebuild.
     static func fingerprint(of items: [AnySearchable<Schema.Kind>]) -> String {
-        var sum: UInt64 = 0
-        var mixed: UInt64 = 0
-        for item in items {
-            let hash = ContentDigest.digest(of: item)
-            sum = sum &+ hash
-            mixed ^= ContentDigest.finalize(hash ^ 0x9E37_79B9_7F4A_7C15)
-        }
-        return String(items.count, radix: 16) + "-" + String(sum, radix: 16) + "-" + String(mixed, radix: 16)
+        let combined = ContentDigest.combine(items)
+        return String(items.count, radix: 16) + "-" + String(combined.sum, radix: 16) + "-" + String(combined.mixed, radix: 16)
     }
 
     /// Filter records of a persisted index that this build's `Schema.Filter` does not know
@@ -848,6 +842,78 @@ enum ContentDigest {
         z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
         z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
         return z ^ (z >> 31)
+    }
+
+    /// The order-independent combination of every item's digest: a sum and an xor of re-mixed
+    /// values. Items are digested in parallel chunks when there are many; the combination is
+    /// the same whichever order the chunks finish in, and the fingerprint sits on the
+    /// synchronous `init(context:)` path, where every core counts towards the cold-start budget.
+    struct Combined: Sendable {
+        var sum: UInt64 = 0
+        var mixed: UInt64 = 0
+
+        mutating func add(_ hash: UInt64) {
+            sum = sum &+ hash
+            mixed ^= ContentDigest.finalize(hash ^ 0x9E37_79B9_7F4A_7C15)
+        }
+
+        mutating func add(_ other: Combined) {
+            sum = sum &+ other.sum
+            mixed ^= other.mixed
+        }
+    }
+
+    /// Below this many items the digest runs on the calling thread alone.
+    static let parallelThreshold = 8_192
+
+    static func combine<Kind: SearchItemKind>(_ items: [AnySearchable<Kind>]) -> Combined {
+        guard items.count >= parallelThreshold else { return digest(items, 0..<items.count) }
+        // One worker per core, each over its own slice. The caller's thread waits for them and
+        // then reads their results: the group's wait orders every read after the worker's write,
+        // and no closure crosses a concurrency boundary, so nothing unchecked is involved. The
+        // caller would have spent the same time digesting alone.
+        let workers = max(2, min(ProcessInfo.processInfo.activeProcessorCount, items.count / (parallelThreshold / 2)))
+        let chunkSize = (items.count + workers - 1) / workers
+        let group = DispatchGroup()
+        var threads: [DigestWorker] = []
+        for chunk in 0..<workers {
+            let start = chunk * chunkSize
+            let end = min(items.count, start + chunkSize)
+            guard start < end else { break }
+            let worker = DigestWorker(group: group) { digest(items, start..<end) }
+            group.enter()
+            worker.start()
+            threads.append(worker)
+        }
+        group.wait()
+        var combined = Combined()
+        for worker in threads { combined.add(worker.result) }
+        return combined
+    }
+
+    static func digest<Kind: SearchItemKind>(_ items: [AnySearchable<Kind>], _ range: Range<Int>) -> Combined {
+        var combined = Combined()
+        for index in range { combined.add(ContentDigest.digest(of: items[index])) }
+        return combined
+    }
+
+    /// One slice of the digest on a thread of its own; see ``combine(_:)``.
+    private final class DigestWorker: Thread {
+        private let work: () -> Combined
+        private let group: DispatchGroup
+        private(set) var result = Combined()
+
+        init(group: DispatchGroup, work: @escaping () -> Combined) {
+            self.work = work
+            self.group = group
+            super.init()
+            qualityOfService = .userInitiated
+        }
+
+        override func main() {
+            result = work()
+            group.leave()
+        }
     }
 
     static func digest<Kind: SearchItemKind>(of item: AnySearchable<Kind>) -> UInt64 {
