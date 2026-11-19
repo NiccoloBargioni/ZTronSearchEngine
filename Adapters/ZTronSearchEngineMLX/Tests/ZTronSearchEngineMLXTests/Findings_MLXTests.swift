@@ -332,6 +332,13 @@ final class Findings_MLXTests: XCTestCase {
         XCTAssertGreaterThan(off.fixed, on.fixed, "thinking off adds the empty think block")
         print("Empty think block of thinking off: \(off.fixed - on.fixed) tokens")
 
+        // The descriptor hands these constants to core's prompt budget (report #8): they must be
+        // what the template costs, and never below it in either thinking setting.
+        let declared = MLXLanguageModel.chatMLTemplateOverhead
+        XCTAssertEqual(declared.tokensPerMessage, off.perMessage, "the descriptor's per-message overhead is the measured one")
+        XCTAssertEqual(declared.tokensPerPrompt, max(off.fixed, on.fixed), "the descriptor's per-prompt overhead is the larger measured generation prompt")
+        XCTAssertEqual(MLXLanguageModel.descriptor(for: Self.asset).templateOverhead, declared)
+
         // The rendering itself, for the record.
         let two = try tokenizer.applyChatTemplate(
             messages: ChatPrompt.templateMessages(conversation(messages: 2)),

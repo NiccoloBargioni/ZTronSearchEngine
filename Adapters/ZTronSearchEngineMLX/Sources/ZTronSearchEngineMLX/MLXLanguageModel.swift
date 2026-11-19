@@ -86,8 +86,16 @@ public actor MLXLanguageModel: LocalLanguageModel {
         #endif
     }()
 
+    /// What Qwen3's ChatML template adds to a rendered prompt, measured with the real tokenizer
+    /// and template of `mlx-community/Qwen3-1.7B-4bit` (`Findings_MLXTests`, report #8): every
+    /// message costs `<|im_start|>`, the role, a newline, `<|im_end|>` and a newline (5 tokens);
+    /// the generation prompt costs 3 tokens, plus the empty `<think>` block (4 tokens) that the
+    /// template closes when thinking is off. 7 per prompt covers both settings.
+    public static let chatMLTemplateOverhead = ChatTemplateOverhead(tokensPerMessage: 5, tokensPerPrompt: 7)
+
     /// The descriptor of this runtime for `asset`: a 4,096-token window unless told otherwise,
-    /// 6 GB of physical memory, and ``minimumOS``.
+    /// 6 GB of physical memory, ``minimumOS``, and ``chatMLTemplateOverhead`` so core's prompt
+    /// budget counts what the template really adds.
     public static func descriptor(
         for asset: ModelAsset,
         contextWindow: Int = MLXLanguageModel.defaultContextWindow
@@ -96,7 +104,8 @@ public actor MLXLanguageModel: LocalLanguageModel {
             asset: asset,
             contextWindow: contextWindow,
             minimumPhysicalMemory: minimumPhysicalMemory,
-            minimumOS: minimumOS
+            minimumOS: minimumOS,
+            templateOverhead: chatMLTemplateOverhead
         )
     }
 

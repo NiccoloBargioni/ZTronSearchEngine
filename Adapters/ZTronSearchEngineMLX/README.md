@@ -84,9 +84,11 @@ let engine = ZTronSearch(
 ```
 
 `runtime.descriptor` is what the device gate reads: the asset, a 4,096-token working window,
-6 GB of physical memory (`6 * 1024^3` bytes) and the OS floor. The floor is iOS 17.0 in an iOS
-build and macOS 14.0 in a macOS build, because the gate compares it with the version the process
-runs on and a Mac reports its macOS version. Core then drives the runtime through the boundary
+6 GB of physical memory (`6 * 1024^3` bytes), the OS floor, and the chat template's token
+overhead (`MLXLanguageModel.chatMLTemplateOverhead`: 5 tokens per message and 7 per prompt,
+measured with Qwen3's tokenizer and template), which core's prompt budget adds to the message
+contents. The floor is iOS 17.0 in an iOS build and macOS 14.0 in a macOS build, because the
+gate compares it with the version the process runs on and a Mac reports its macOS version. Core then drives the runtime through the boundary
 alone: `load(from:)` with the directory the asset provider reports as available,
 `countTokens(_:)`, `generate(_:)`, `unload()`.
 
