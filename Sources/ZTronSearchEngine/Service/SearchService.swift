@@ -45,12 +45,28 @@ public actor SearchService<Schema: SearchSchema> {
     var readsInFlight: [TableKey: Int] = [:]
     var deferredChanges: [TableKey: [SearchDatabaseChange]] = [:]
     var persistTask: Task<Void, Never>?
+    /// The index revision last written to, or adopted from, the host database's index tables.
+    var databasePersistedRevision: UInt64?
     /// Bumped by every wholesale rebuild; a change batch read under an older value is dropped.
     var sourceRevision: UInt64 = 0
     var isReady: Bool
     var readyWaiters: [CheckedContinuation<Void, Never>] = []
     var maintenanceTasks: [Task<Void, Never>] = []
     var rebuildLock = AsyncLock()
+    /// Serializes every change to `storage`: a mutation holds it from its first write to the
+    /// strategy decision that follows, and a rebuild holds it while it installs its result, so no
+    /// mutation can slip between a snapshot of the documents and the swap that is built from it.
+    var mutationGate = AsyncLock()
+    /// Mutations that landed while a rebuild was reading its sources, in order; `nil` when no
+    /// rebuild is in that window. The rebuild replays them onto what it read before installing.
+    var rebuildJournal: [JournalEntry]?
+
+    enum JournalEntry: Sendable {
+        case upsert([AnySearchable<Schema.Kind>])
+        case remove([SearchableID])
+        /// A wholesale replacement of the memory items: `removed` are the ids it dropped.
+        case replace([AnySearchable<Schema.Kind>], removed: [SearchableID])
+    }
 
     // Query state.
     var generation: UInt64 = 0
@@ -200,10 +216,25 @@ public actor SearchService<Schema: SearchSchema> {
         guard !ids.isEmpty else { return }
         startObservers()
         forgetMemoryItems(ids)
+        journal(.remove(ids))
         for id in ids { scanEmbeddings[id] = nil }
+        await acquireMutationGate()
         await mutateDocuments(upserting: [], removing: ids)
+        mutationGate.release()
         await semantic?.remove(ids)
         schedulePersist()
+    }
+
+    /// Records a mutation for the rebuild in flight, if one is reading its sources.
+    func journal(_ entry: JournalEntry) {
+        rebuildJournal?.append(entry)
+    }
+
+    func acquireMutationGate() async {
+        if mutationGate.tryAcquire() { return }
+        await withCheckedContinuation { continuation in
+            mutationGate.enqueue(continuation)
+        }
     }
 
     /// Keeps the items so a locale change can project them again: the last item of an id wins.
@@ -242,8 +273,19 @@ public actor SearchService<Schema: SearchSchema> {
     func upsert(_ items: [AnySearchable<Schema.Kind>]) async {
         guard !items.isEmpty else { return }
         startObservers()
-        let projection = await project(items, languages: languages)
+        // The items are remembered and journaled before anything suspends: a rebuild that
+        // snapshots the memory items from here on sees them, and one that is already reading
+        // its sources replays them.
         rememberMemoryItems(items)
+        journal(.upsert(items))
+        var projected = languages
+        var projection = await project(items, languages: projected)
+        await acquireMutationGate()
+        if projected != languages {
+            // A locale change swapped the index while the items were projected under the old one.
+            projected = languages
+            projection = await project(items, languages: projected)
+        }
         await reportKindCollisions(projection.documents)
         if storage.isScan {
             scanEmbeddings.merge(projection.embeddings) { _, new in new }
@@ -251,6 +293,7 @@ public actor SearchService<Schema: SearchSchema> {
         await mutateDocuments(upserting: projection.documents, removing: [])
         await upsertVectors(projection.embeddings)
         await rebalanceStrategy()
+        mutationGate.release()
         schedulePersist()
     }
 

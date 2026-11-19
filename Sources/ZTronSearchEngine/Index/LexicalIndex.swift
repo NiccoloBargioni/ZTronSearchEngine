@@ -486,6 +486,7 @@ public actor LexicalIndex {
 
         // The swap. Nothing suspends between the deletions and the new segment, so no query
         // sees a document missing while its new version is on the way.
+        let metadataChanged = metadata != nil && metadata != storedMetadata
         if let metadata { storedMetadata = metadata }
         var deleted = false
         if let marked {
@@ -501,7 +502,9 @@ public actor LexicalIndex {
         }
         if let segment { entries.append(entry(segment)) }
         entries.removeAll { $0.liveCount == 0 }
-        guard segment != nil || deleted || metadata != nil else { return }
+        // A replacement that found nothing to change, under the same metadata, leaves the index
+        // as it was: its revision stays, so a persisted copy of it is not written again.
+        guard segment != nil || deleted || metadataChanged else { return }
         revision &+= 1
         scheduleMerges()
     }
