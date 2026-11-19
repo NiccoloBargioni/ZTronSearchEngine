@@ -81,6 +81,18 @@ struct SyntheticVocabulary: Sendable {
     /// Offsets per language, in the order en, it, de, ja; each has one more entry than words.
     let lexiconOffsets: [[UInt32]]
 
+    /// Anchors of hard negatives (`SyntheticCorpus.init(seed:count:hardNegatives:)`), as UTF-8,
+    /// concatenated: the English lemmas golden titles are made of, minus every concept a golden
+    /// keyword carries (the keyword gate is fair only while no untagged item mentions the word), and
+    /// one typo neighbour per lemma: a substitution past the third letter that is neither a lexicon
+    /// form nor the beginning of one, so it shares the lemma's three-letter prefix and lies one edit
+    /// from it, which no ordinary pseudo-word does.
+    let anchorBytes: [UInt8]
+    /// Lemma anchors: word `r` is `lemmaAnchorOffsets[r]..<lemmaAnchorOffsets[r + 1]`.
+    let lemmaAnchorOffsets: [UInt32]
+    /// Typo-neighbour anchors, same layout.
+    let neighbourAnchorOffsets: [UInt32]
+
     private static let onsets = [
         "b", "d", "f", "g", "h", "j", "k", "l", "m", "n", "p", "r", "s", "t", "v", "z", "w",
         "br", "dr", "gr", "kr", "tr", "st", "sk",
@@ -169,6 +181,55 @@ struct SyntheticVocabulary: Sendable {
         }
         self.lexiconBytes = lexiconBytes
         self.lexiconOffsets = lexiconOffsets
+
+        // Hard-negative anchors. Title concepts of the golden corpus that no golden keyword carries,
+        // lemmas of four or more ASCII letters only.
+        let keywordConcepts = Set(GoldenCorpus.entries.flatMap(\.keywordConceptIDs))
+        let titleConcepts = Set(GoldenCorpus.entries.flatMap(\.titleConceptIDs))
+        let forms = FixtureLexicon.latinForms
+        let lemmas: [String] = FixtureLexicon.concepts
+            .filter { titleConcepts.contains($0.id) && !keywordConcepts.contains($0.id) }
+            .map { $0.lemma.lowercased() }
+            .filter { $0.count >= 4 && $0.allSatisfy { $0.isASCII && $0.isLetter } }
+        var anchorBytes: [UInt8] = []
+        var lemmaOffsets: [UInt32] = [0]
+        for lemma in lemmas {
+            anchorBytes.append(contentsOf: Array(lemma.utf8))
+            lemmaOffsets.append(UInt32(anchorBytes.count))
+        }
+        var neighbourOffsets: [UInt32] = [UInt32(anchorBytes.count)]
+        let replacements = Array("bdfgklmnprstvzaeiou".utf8)
+        for lemma in lemmas {
+            let letters = Array(lemma.utf8)
+            var neighbour: [UInt8]?
+            search: for position in 3..<letters.count {
+                for replacement in replacements where replacement != letters[position] {
+                    var candidate = letters
+                    candidate[position] = replacement
+                    let word = String(decoding: candidate, as: UTF8.self)
+                    // Not a lexicon word, and not the beginning of one: a near miss, never a match.
+                    if forms.contains(word) || forms.contains(where: { $0.hasPrefix(word) }) { continue }
+                    neighbour = candidate
+                    break search
+                }
+            }
+            guard let neighbour else { continue }
+            anchorBytes.append(contentsOf: neighbour)
+            neighbourOffsets.append(UInt32(anchorBytes.count))
+        }
+        self.anchorBytes = anchorBytes
+        self.lemmaAnchorOffsets = lemmaOffsets
+        self.neighbourAnchorOffsets = neighbourOffsets
+    }
+
+    /// The lemma anchors of hard negatives, as strings.
+    var lemmaAnchors: [String] {
+        (0..<(lemmaAnchorOffsets.count - 1)).map { String(decoding: anchorBytes[Int(lemmaAnchorOffsets[$0])..<Int(lemmaAnchorOffsets[$0 + 1])], as: UTF8.self) }
+    }
+
+    /// The typo-neighbour anchors of hard negatives, as strings.
+    var neighbourAnchors: [String] {
+        (0..<(neighbourAnchorOffsets.count - 1)).map { String(decoding: anchorBytes[Int(neighbourAnchorOffsets[$0])..<Int(neighbourAnchorOffsets[$0 + 1])], as: UTF8.self) }
     }
 
     @inline(__always)

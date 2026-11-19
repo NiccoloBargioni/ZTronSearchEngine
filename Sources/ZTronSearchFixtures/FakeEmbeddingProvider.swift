@@ -1,6 +1,100 @@
 import Foundation
 import ZTronSearchEngine
 
+/// What ``FakeSemanticSearcher`` needs from an embedding. Two fakes conform: the lexicon-driven
+/// ``FakeEmbeddingProvider``, an oracle that places synonyms and translations on one point, and
+/// ``HashingEmbeddingProvider``, which knows nothing beyond the tokens of a text.
+public protocol FakeEmbedding: Sendable {
+    /// Identity of the space; changes with every parameter that changes the vectors.
+    var modelID: String { get }
+    /// Dimensions of every vector.
+    var dimensions: Int { get }
+    /// Words of an item's text that enter its composition as the "short description".
+    var shortDescriptionWordLimit: Int { get }
+    /// The unit vector of an item's text.
+    func vector(for text: String) -> [Float]
+    /// The unit vector of a query, as a person typed it.
+    func queryVector(for text: String) -> [Float]
+}
+
+extension FakeEmbedding {
+    /// The text an item is embedded from: type, title, tags, short description and caption, in
+    /// that order, from the base surfaces (specification sections 5 and 7.3).
+    ///
+    /// The composition is assembled from the capabilities the item has, the same way for every
+    /// kind. The short description is the first ``shortDescriptionWordLimit`` words of the
+    /// item's text: what comes after them does not reach the vector. An item's own
+    /// `embeddingText` is not consulted, so that one rule holds for the kinds that declare one
+    /// and the kinds that do not.
+    public func composition<Item: Searchable>(for item: Item) -> String {
+        let base: any Searchable = (item as? AnySearchable<Item.Kind>)?.base ?? item
+        var parts = [item.searchKind.rawValue]
+        if let titled = base as? any TitledSearchable {
+            parts.append(titled.searchTitle)
+        }
+        if let keyworded = base as? any KeywordSearchable {
+            parts.append(contentsOf: keyworded.searchKeywords)
+        }
+        parts.append(shortDescription(of: base.searchText))
+        if let captioned = base as? any CaptionedSearchable, let caption = captioned.searchCaption {
+            parts.append(caption)
+        }
+        return parts.joined(separator: " ")
+    }
+
+    /// The unit vector of an item: ``vector(for:)`` of its ``composition(for:)``.
+    public func itemVector<Item: Searchable>(for item: Item) -> [Float] {
+        vector(for: composition(for: item))
+    }
+
+    /// The vectors of many items, keyed by id: what `SemanticSearching.upsert` takes.
+    public func itemVectors<Item: Searchable>(for items: [Item]) -> [SearchableID: [Float]] {
+        var vectors: [SearchableID: [Float]] = [:]
+        vectors.reserveCapacity(items.count)
+        for item in items {
+            vectors[item.searchID] = itemVector(for: item)
+        }
+        return vectors
+    }
+
+    /// Catalog items with their vector attached where the type can carry one: tips and images.
+    ///
+    /// A scan context compares the query with the vectors its items carry, so this is how the
+    /// semantic channel gets something to search in a small context.
+    public func embedded(_ items: [AnySearchable<CatalogKind>]) -> [AnySearchable<CatalogKind>] {
+        items.map { item in
+            if var tip = item.base as? Tip {
+                tip.embedding = itemVector(for: tip)
+                return AnySearchable(tip)
+            }
+            if var image = item.base as? ImageItem {
+                image.embedding = itemVector(for: image)
+                return AnySearchable(image)
+            }
+            return item
+        }
+    }
+
+    func shortDescription(of text: String) -> String {
+        var words = 0
+        var end = text.startIndex
+        var inWord = false
+        for index in text.indices {
+            if text[index].isWhitespace {
+                if inWord {
+                    words += 1
+                    inWord = false
+                    if words == shortDescriptionWordLimit { return String(text[..<end]) }
+                }
+            } else {
+                inWord = true
+                end = text.index(after: index)
+            }
+        }
+        return text
+    }
+}
+
 /// A deterministic fake of a shared multilingual embedding space, driven by the lexicon
 /// (specification section 7.3: "tests use a deterministic fake").
 ///
@@ -20,7 +114,7 @@ import ZTronSearchEngine
 /// `1/sqrt(64)`: queries of two or more concepts still find their item, but a query of a single
 /// concept is noisy. Prefer 384 for relevance gates, and whenever distractors compete with the
 /// golden items.
-public struct FakeEmbeddingProvider: Sendable {
+public struct FakeEmbeddingProvider: FakeEmbedding {
     /// Dimensions of the space when none is asked for.
     public static let defaultDimensions = 64
     /// The ceiling the specification puts on the embedding space.
@@ -139,81 +233,8 @@ public struct FakeEmbeddingProvider: Sendable {
 
     // MARK: Items
 
-    /// The text an item is embedded from: type, title, tags, short description and caption, in
-    /// that order, from the base surfaces (specification sections 5 and 7.3).
-    ///
-    /// The composition is assembled from the capabilities the item has, the same way for every
-    /// kind. The short description is the first ``shortDescriptionWordLimit`` words of the
-    /// item's text: what comes after them does not reach the vector. An item's own
-    /// `embeddingText` is not consulted, so that one rule holds for the kinds that declare one
-    /// and the kinds that do not.
-    public func composition<Item: Searchable>(for item: Item) -> String {
-        let base: any Searchable = (item as? AnySearchable<Item.Kind>)?.base ?? item
-        var parts = [item.searchKind.rawValue]
-        if let titled = base as? any TitledSearchable {
-            parts.append(titled.searchTitle)
-        }
-        if let keyworded = base as? any KeywordSearchable {
-            parts.append(contentsOf: keyworded.searchKeywords)
-        }
-        parts.append(shortDescription(of: base.searchText))
-        if let captioned = base as? any CaptionedSearchable, let caption = captioned.searchCaption {
-            parts.append(caption)
-        }
-        return parts.joined(separator: " ")
-    }
-
-    /// The unit vector of an item: ``vector(for:)`` of its ``composition(for:)``.
-    public func itemVector<Item: Searchable>(for item: Item) -> [Float] {
-        vector(for: composition(for: item))
-    }
-
-    /// The vectors of many items, keyed by id: what `SemanticSearching.upsert` takes.
-    public func itemVectors<Item: Searchable>(for items: [Item]) -> [SearchableID: [Float]] {
-        var vectors: [SearchableID: [Float]] = [:]
-        vectors.reserveCapacity(items.count)
-        for item in items {
-            vectors[item.searchID] = itemVector(for: item)
-        }
-        return vectors
-    }
-
-    /// Catalog items with their vector attached where the type can carry one: tips and images.
-    ///
-    /// A scan context compares the query with the vectors its items carry, so this is how the
-    /// semantic channel gets something to search in a small context.
-    public func embedded(_ items: [AnySearchable<CatalogKind>]) -> [AnySearchable<CatalogKind>] {
-        items.map { item in
-            if var tip = item.base as? Tip {
-                tip.embedding = itemVector(for: tip)
-                return AnySearchable(tip)
-            }
-            if var image = item.base as? ImageItem {
-                image.embedding = itemVector(for: image)
-                return AnySearchable(image)
-            }
-            return item
-        }
-    }
-
-    private func shortDescription(of text: String) -> String {
-        var words = 0
-        var end = text.startIndex
-        var inWord = false
-        for index in text.indices {
-            if text[index].isWhitespace {
-                if inWord {
-                    words += 1
-                    inWord = false
-                    if words == shortDescriptionWordLimit { return String(text[..<end]) }
-                }
-            } else {
-                inWord = true
-                end = text.index(after: index)
-            }
-        }
-        return text
-    }
+    // `composition(for:)`, `itemVector(for:)`, `itemVectors(for:)` and `embedded(_:)` come from
+    // the ``FakeEmbedding`` extension, shared with the hashing provider.
 
     // MARK: Arithmetic
 

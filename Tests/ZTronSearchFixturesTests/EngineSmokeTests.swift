@@ -61,7 +61,9 @@ final class EngineSmokeTests: XCTestCase {
                 case .keyword:
                     value = RelevanceMetrics.ndcg(ranked, judgments: query.judgments, at: 10)
                 case .filterAndKind:
+                    // Precision is undefined on an empty list; for a judged query it is a miss.
                     value = RelevanceMetrics.precision(ranked, allowed: query.allowedIDs(in: items))
+                        ?? (query.judgments.values.contains { $0 > 0 } ? 0 : 1)
                 }
                 values.append(value)
                 if value < 0.999 {

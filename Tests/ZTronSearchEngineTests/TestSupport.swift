@@ -157,7 +157,11 @@ enum TestSupport {
     }()
 }
 
-/// A scripted semantic channel: fixed matches per query text, with delay and failure hooks.
+/// A scripted semantic channel: fixed matches per query text, with delay, gate and failure hooks.
+///
+/// What it records is what the concurrency tests observe on the producer's side: when an encode was
+/// cancelled (`encodeCancellations`, `lastCancellationAt`) and whether the producer went on to ask
+/// for neighbours (`nearestCalls`, `lastNearestAt`).
 actor StubSemantic: SemanticSearching {
     nonisolated let modelID: String
     nonisolated let dimensions: Int
@@ -165,9 +169,16 @@ actor StubSemantic: SemanticSearching {
     private var vector: [Float]
     private var delay: UInt64 = 0
     private var fails = false
+    private var gated = false
+    private var parked: [(ticket: UInt64, continuation: CheckedContinuation<Void, Error>)] = []
+    private var parkWaiters: [CheckedContinuation<Void, Never>] = []
+    private var nextTicket: UInt64 = 0
     private(set) var encodeCalls = 0
     private(set) var nearestCalls = 0
     private(set) var unloadCalls = 0
+    private(set) var encodeCancellations = 0
+    private(set) var lastCancellationAt: Date?
+    private(set) var lastNearestAt: Date?
     private(set) var upserted: [SearchableID: [Float]] = [:]
     private(set) var removed: [SearchableID] = []
     private(set) var localeTags: [String] = []
@@ -187,16 +198,86 @@ actor StubSemantic: SemanticSearching {
     func setFails(_ fails: Bool) { self.fails = fails }
     func setVector(_ vector: [Float]) { self.vector = vector }
 
+    /// Gate mode: every `encodeQuery` parks until ``release()`` lets it go, instead of sleeping.
+    /// The wait honours cancellation: a cancelled encode throws `CancellationError` at once (only
+    /// that encode: others stay parked) and is counted in `encodeCancellations`. Deterministic
+    /// parking for the stale-snapshot test: a producer is known to be inside its semantic phase,
+    /// and nothing is timed.
+    func setGated(_ gated: Bool) {
+        self.gated = gated
+        if !gated { releaseAll() }
+    }
+
+    /// Lets the longest-parked encode go on. Nothing is banked: with no encode parked, this does
+    /// nothing, so a producer that was cancelled on its way to the gate cannot hand its release
+    /// to the next one.
+    func release() {
+        guard !parked.isEmpty else { return }
+        parked.removeFirst().continuation.resume()
+    }
+
+    /// Lets every parked encode go on.
+    func releaseAll() {
+        for entry in parked { entry.continuation.resume() }
+        parked.removeAll()
+    }
+
+    /// Encodes parked at the gate right now.
+    var parkedCount: Int { parked.count }
+
+    /// Returns once an encode is parked at the gate (at once when one already is).
+    func waitForParkedEncode() async {
+        if !parked.isEmpty { return }
+        await withCheckedContinuation { parkWaiters.append($0) }
+    }
+
     func encodeQuery(_ text: String, locale: Locale?) async throws -> [Float] {
         encodeCalls += 1
         lastQuery = text
-        if delay > 0 { try await Task.sleep(nanoseconds: delay) }
+        do {
+            if gated {
+                try await park()
+            } else if delay > 0 {
+                try await Task.sleep(nanoseconds: delay)
+            }
+        } catch is CancellationError {
+            encodeCancellations += 1
+            lastCancellationAt = Date()
+            throw CancellationError()
+        }
         if fails { throw SearchError.unsupported("stub failure") }
         return vector
     }
 
+    private func park() async throws {
+        nextTicket += 1
+        let ticket = nextTicket
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                // Cancelled before parking: fail at once, nothing to park.
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    parked.append((ticket, continuation))
+                    for waiter in parkWaiters { waiter.resume() }
+                    parkWaiters.removeAll()
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelParked(ticket) }
+        }
+    }
+
+    /// Resumes one cancelled encode with `CancellationError`; a later encode parked behind it is
+    /// left alone.
+    private func cancelParked(_ ticket: UInt64) {
+        guard let position = parked.firstIndex(where: { $0.ticket == ticket }) else { return }
+        parked.remove(at: position).continuation.resume(throwing: CancellationError())
+    }
+
     func nearest(to vector: [Float], limit: Int) async throws -> [SemanticMatch] {
         nearestCalls += 1
+        lastNearestAt = Date()
         return Array((matches[lastQuery] ?? []).prefix(limit))
     }
 

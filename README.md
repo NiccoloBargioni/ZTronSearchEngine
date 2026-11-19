@@ -173,11 +173,17 @@ swift test
 swift test --sanitize=thread
 
 # Quality targets of section 15 that need no model: latency, memory, small contexts, database
-# sources. Budgets are asserted on optimized builds only.
+# sources. Budgets are asserted on optimized builds only; three known gaps carry strict, scoped
+# waivers (see "Known gaps" below).
 swift test -c release -Xswiftc -enable-testing --filter PerformanceTests
 
 # Relevance gates over the golden set among 100,000 distractors (5,000 by default).
 ZTRON_FULL_CORPUS=1 swift test -c release -Xswiftc -enable-testing --filter RelevanceTests
+
+# The same with one distractor in twenty a near miss of a golden title (hard negatives), and the
+# semantic and rerank gates with an embedding that knows nothing but tokens (what needs a model).
+ZTRON_FULL_CORPUS=1 ZTRON_HARD_NEGATIVES=1 swift test -c release -Xswiftc -enable-testing --filter RelevanceTests
+ZTRON_FULL_CORPUS=1 ZTRON_NON_ORACLE=1 swift test -c release -Xswiftc -enable-testing --filter RelevanceTests/testANonOracleEmbeddingShowsWhichGatesNeedAModel
 
 # The sweep the default signal weights come from (add ZTRON_FULL_CORPUS=1 for 100,000).
 ZTRON_TUNE_SIGNALS=1 swift test -c release -Xswiftc -enable-testing --filter SignalTuningTests
@@ -205,13 +211,58 @@ python3 ParityHost/Tools/gate.py ParityHost/Results
 The performance tests hold every measurement against its budget on the reference device
 (iPhone 6s, iOS 15.8, 100,000 items, Release). Off that device they assert the budget divided by
 how much slower the device is than the machine running them (`ReferenceDevice.slowdown`, 6 for an
-Apple-silicon Mac). Passing there is necessary for passing on the device, not sufficient: only a
-run on the device settles a gate, and `PerformanceTests` carries `XCTClockMetric` and
-`XCTMemoryMetric` baselines to record there.
+Apple-silicon Mac; `ZTRON_REFERENCE_SLOWDOWN` overrides it). The factor is a constant, and a
+constant loosens as machines get faster, so every release run prints a `PERF calibration` line: a
+fixed single-core micro-benchmark on this machine next to its time on the M3 the factor was
+estimated on, and the factor that ratio implies. It is reported, not applied: the benchmark has
+never run on an iPhone 6s, so only the distance to the anchor machine is known. Passing here is
+necessary for passing on the device, not sufficient: only a run on the device settles a gate.
+
+Known gaps. Three budgets are missed by the package's own scaled estimate and carry a strict,
+scoped `XCTExpectFailure` waiver on exactly their assertion (`PerformanceTests.check`): the suite
+is green with them, the waiver's text names the measurement, and the day a budget is met the
+strict waiver fails the test, which is the signal to delete it. Measured on an M3 at a load
+average of about 6 (`Verification/REPORT.md`, C2-m06-tests-gates-02 and -09):
+- Full lexical rebuild on locale change, 100k items: 853 ms against 333 ms allowed (2 s on the
+  device), 2.6x; 1.1-2.6 s under heavier load.
+- Incremental upsert, amortized per document: 0.050 ms for new documents (3.0x) and 0.065 ms for
+  replaced ones (3.9x) against 0.017 ms allowed (0.1 ms on the device).
+- Steady state with models unloaded, in-memory index of 100k items: 125 MB of heap retained
+  against 110 MB, before any vector or graph; the memory-mapped configuration is within budget.
+
+Load-sensitive checks. On a shared machine these fail without a regression and pass on a quiet
+one; read a failure next to the `uptime` the CI job prints: scan context creation of 500
+catalog-sized documents (8.2 ms against 8.33 ms allowed when quiet), the section 15.9 database
+upsert p95 (a second-worst-of-40 measurement, 2.7 ms median against 8.33 ms allowed, over
+intermittently), context creation from 10k rows (190-260 ms against 250 ms), RRF fusion
+(0.068 ms against 0.083 ms), and the semantic and reranked snapshot totals, which include the
+debounce timer's overshoot (printed on its own). The relevance gates and the deadlock guard are
+not load-sensitive.
+
+Baselines on the device. `PerformanceTests` carries `XCTClockMetric` and `XCTMemoryMetric`
+baselines (`testBaselineLexicalQuery`, `testBaselineIndexingTenThousandItems`). The class skips
+itself in a Debug build, which is what Xcode's Test action uses by default, so recording them on
+a device means testing a Release build with testability on: `xcodebuild test -scheme
+ZTronSearchEngine-Package -configuration Release ENABLE_TESTABILITY=YES -destination
+'platform=iOS,name=<device>' -only-testing:ZTronSearchEngineTests/PerformanceTests`, or a scheme
+whose Test action builds Release with "Enable Testability" set.
+
+Not asserted anywhere (needs a model or a device): query embedding 180 ms, cross-encoder rerank
+250 ms, model reload after unload 800 ms, the loaded sizes of the embedding model (80 MB) and the
+reranker (60 MB), and "no frame over 16.7 ms attributable to search". The peak-memory tests run
+with stubs in place of the models, so their numbers leave the models' 80 and 60 MB out and say so.
 
 The relevance tests use the deterministic fake embedding provider and reranker of the fixtures.
 They prove the pipeline reaches the gates with a model that understands the query; they say
-nothing about a particular production model.
+nothing about a particular production model. The fakes are oracles built from the lexicon the
+queries come from, so the paraphrase, cross-language and reranked-head gates are meaningful only
+with a real model: `ZTRON_NON_ORACLE=1` runs the semantic and reranked stages with an embedding
+that hashes tokens and a reranker that counts token overlap and prints what each gate measures
+then (the paraphrase and cross-language gates must fail there, or they would be measuring lexical
+leakage). The distractors are easy negatives, so the gated figures are the same among 5,000 and
+100,000 of them; `ZTRON_HARD_NEGATIVES=1` makes one in twenty a near miss of a golden title, the
+only way a distractor reaches the head of a title query, and a gate that fails under it is a
+relevance result, not a flake.
 
 The parity gate of section 15.7 is not met yet. `ParityHost/Results/summary.md` holds the last
 run: the field matches the reference on iOS 17.5 and 18.6 on 3x iPhones, left to right, at the

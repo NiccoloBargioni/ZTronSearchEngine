@@ -41,6 +41,77 @@ public enum ReferenceDevice {
     public static func scaled(_ budget: TimeInterval) -> TimeInterval {
         budget / slowdown
     }
+
+    // MARK: Self-calibration
+
+    /// What a fixed single-core micro-benchmark took on this machine, next to what it took on the
+    /// machine the factor 6 was estimated on (aging risk G2: a constant factor loosens as machines
+    /// get faster).
+    ///
+    /// The limit of this calibration: the benchmark has never been run on an iPhone 6s, so the
+    /// factor between this machine and the reference device cannot be measured, only the factor
+    /// between this machine and the anchor machine. `impliedSlowdown` is what the factor 6 becomes
+    /// when it is carried over from the anchor machine to this one; it is reported, not applied,
+    /// until a measurement on the device replaces ``anchorBenchmarkSeconds`` with the device's own
+    /// time (then the implied factor is a measurement). `ZTRON_REFERENCE_SLOWDOWN` overrides the
+    /// factor by hand in the meantime.
+    public struct Calibration: Sendable, CustomStringConvertible {
+        /// Best of the benchmark runs on this machine, in seconds.
+        public let benchmarkSeconds: TimeInterval
+        /// The benchmark's time on the anchor machine.
+        public let anchorSeconds: TimeInterval
+        /// The factor in force (``ReferenceDevice/slowdown``).
+        public let slowdown: Double
+        /// The factor the anchor's 6 implies for this machine: larger when this machine is faster
+        /// than the anchor, because the device is then relatively slower.
+        public var impliedSlowdown: Double { slowdown * anchorSeconds / benchmarkSeconds }
+        /// How this machine compares to the anchor machine: above 1 means faster.
+        public var ratioToAnchor: Double { anchorSeconds / benchmarkSeconds }
+
+        public var description: String {
+            String(
+                format: "single-core benchmark %.2f ms here, %.2f ms on the anchor machine (ratio %.2f); slowdown in force %.1f%@, implied by the anchor %.1f",
+                benchmarkSeconds * 1000, anchorSeconds * 1000, ratioToAnchor, slowdown,
+                ProcessInfo.processInfo.environment["ZTRON_REFERENCE_SLOWDOWN"] == nil ? " (constant)" : " (ZTRON_REFERENCE_SLOWDOWN)",
+                impliedSlowdown
+            )
+        }
+    }
+
+    /// The benchmark's best-of-five time on the machine the factor 6 was estimated on: an Apple M3
+    /// (Mac15,5, Xcode 27.0, release build), measured on 2026-11-19 at a load average above 100,
+    /// so the figure is an upper bound of that machine's quiet time. The A9's time is unknown.
+    public static let anchorBenchmarkSeconds: TimeInterval = 0.0120
+
+    /// Runs the micro-benchmark five times and reports the best time next to the anchor's.
+    public static func calibrate() -> Calibration {
+        var best = TimeInterval.infinity
+        for _ in 0..<5 {
+            let start = DispatchTime.now().uptimeNanoseconds
+            let checksum = benchmark()
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
+            // The checksum is part of the result so the loop is not optimized away.
+            if checksum != 0 { best = min(best, elapsed) }
+        }
+        return Calibration(benchmarkSeconds: best, anchorSeconds: anchorBenchmarkSeconds, slowdown: slowdown)
+    }
+
+    /// A dependency chain of 64-bit mixes with a floating-point step: 8 million iterations, one
+    /// core, no memory traffic. Deterministic; the result depends on every iteration.
+    @inline(never)
+    static func benchmark() -> UInt64 {
+        var state: UInt64 = 0x9E37_79B9_7F4A_7C15
+        var accumulator: Double = 1
+        for _ in 0..<8_000_000 {
+            state ^= state >> 12
+            state ^= state << 25
+            state ^= state >> 27
+            let mixed = state &* 0x2545_F491_4F6C_DD1D
+            accumulator += Double(mixed >> 40) * 1e-9
+            state = mixed ^ UInt64(accumulator.bitPattern & 0xFF)
+        }
+        return state ^ accumulator.bitPattern
+    }
 }
 
 /// The p95 budgets of specification section 15, in seconds and bytes.
@@ -82,6 +153,14 @@ public enum PerformanceBudget {
     public static let graphBytes = 20 * 1024 * 1024
     public static let embeddingModelBytes = 80 * 1024 * 1024
     public static let rerankerModelBytes = 60 * 1024 * 1024
+    /// The whole search subsystem at rest, models unloaded.
+    public static let steadyStateBytes = 110 * 1024 * 1024
+    /// Peak during a semantic query on the reference device, embedding model included.
+    public static let semanticQueryPeakBytes = 200 * 1024 * 1024
+    /// Peak during a reranked query, both models resident (devices past the calibration gate).
+    public static let rerankedQueryPeakBytes = 320 * 1024 * 1024
+    /// Reload of the embedding model after an unload.
+    public static let modelReload: TimeInterval = 0.800
 
     // 15.8 Small contexts, scan strategy
     public static let scanCreation40: TimeInterval = 0.005

@@ -25,6 +25,11 @@ extension GoldenQueryClass {
 
 extension GoldenQuery {
     /// The metric the query's class is gated on, for one ranked list.
+    ///
+    /// For the constrained class the metric is precision over the hard constraints, and an empty
+    /// list is not a precise answer: when the query has judged relevant items (every golden query
+    /// does), returning nothing is a miss and scores 0. Before this rule an empty list scored 1, so
+    /// a regression that emptied constrained results passed the gate (report #22).
     func gatedValue(ranked: [SearchableID], allowed: @autoclosure () -> Set<SearchableID>) -> Double {
         switch queryClass {
         case .exactTitle, .localizedTitle:
@@ -36,7 +41,11 @@ extension GoldenQuery {
         case .keyword:
             return RelevanceMetrics.ndcg(ranked, judgments: judgments, at: 10)
         case .filterAndKind:
-            return RelevanceMetrics.precision(ranked, allowed: allowed())
+            guard let precision = RelevanceMetrics.precision(ranked, allowed: allowed()) else {
+                let judgedRelevant = judgments.values.contains { $0 > 0 }
+                return judgedRelevant ? 0 : 1
+            }
+            return precision
         }
     }
 }

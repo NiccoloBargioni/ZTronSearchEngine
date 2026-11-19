@@ -5,6 +5,19 @@
 # What this workflow cannot settle: the budgets of section 15 are p95 values on the reference
 # device (iPhone 6s, iOS 15.8). The performance job asserts each budget divided by how much
 # slower that device is than the runner, which is necessary for the gate and not sufficient.
+#
+# Known gaps (strict, scoped `XCTExpectFailure` waivers in PerformanceTests; the README's
+# "Known gaps" list has the numbers): the 2 s locale rebuild at 100k items is missed by about
+# 2.6x, the 0.1 ms amortized upsert by 3-4x, and the 110 MB steady state is exceeded by the
+# in-memory index alone (125 MB). The quality-targets job is green with those three waivers in
+# place; the day a gap closes its strict waiver fails the job, which is the signal to delete it.
+# Several checks are load-sensitive on a shared runner (scan creation of catalog-sized documents,
+# the 15.9 database upsert p95, the semantic and reranked snapshot totals): see the README.
+#
+# Runner and Xcode are pinned (aging risks F1/F2): `macos-26` with Xcode 26.6 selected by path.
+# GitHub's macos-26 arm64 image (README of 2026-11-02) ships Xcode 26.0.1 to 26.6 and iOS 26.x
+# simulator runtimes only; `macos-15` ships Xcode 16.x and 26.0.1-26.3 with iOS 18.5, 18.6 and
+# 26.0-26.2. No GitHub-hosted image has the iOS 15.5 runtime, so the floor job fails loudly.
 # The adapter and UI parity suites have workflows of their own.
 name: Tests
 
@@ -17,56 +30,95 @@ concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Changing this is the only way the toolchain under these jobs changes.
+  XCODE_APP: /Applications/Xcode_26.6.app
+
 jobs:
   unit:
     name: Unit tests
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Toolchain
-        run: swift --version
+      - name: Select Xcode
+        run: sudo xcode-select -s "$XCODE_APP" && swift --version
       - name: Test
         run: swift test
 
   thread-sanitizer:
     name: Thread Sanitizer
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: sudo xcode-select -s "$XCODE_APP" && swift --version
       - name: Test under Thread Sanitizer
         run: swift test --sanitize=thread
 
   quality-targets:
     name: Section 15 targets (release build)
-    runs-on: macos-latest
-    timeout-minutes: 90
+    runs-on: macos-26
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: sudo xcode-select -s "$XCODE_APP" && swift --version
+      - name: Load before the measurements
+        run: uptime
       - name: Latency, memory, small contexts and database sources at 100,000 items
         run: swift test -c release -Xswiftc -enable-testing --filter PerformanceTests
       - name: Relevance gates over the golden set among 100,000 distractors
         run: swift test -c release -Xswiftc -enable-testing --filter RelevanceTests
         env:
           ZTRON_FULL_CORPUS: "1"
+      # The same gates with one distractor in twenty a near miss of a golden title. A failure here
+      # is a relevance result under competition, not a flake: it is reported, not waived.
+      - name: Relevance gates among 100,000 distractors with hard negatives
+        run: swift test -c release -Xswiftc -enable-testing --filter RelevanceTests
+        env:
+          ZTRON_FULL_CORPUS: "1"
+          ZTRON_HARD_NEGATIVES: "1"
+      # What the semantic and rerank gates measure with an embedding that knows nothing but
+      # tokens: the paraphrase and cross-language gates must fail there, or they would be
+      # measuring lexical leakage. Printed as RELEVANCE lines.
+      - name: What the gates measure without an oracle embedding
+        run: swift test -c release -Xswiftc -enable-testing --filter RelevanceTests/testANonOracleEmbeddingShowsWhichGatesNeedAModel
+        env:
+          ZTRON_FULL_CORPUS: "1"
+          ZTRON_NON_ORACLE: "1"
       - name: HNSW recall and latency at 100,000 vectors
         run: swift test -c release -Xswiftc -enable-testing --filter ZTronSearchEngineSemanticTests
         env:
           ZTRON_SEMANTIC_LARGE: "1"
+      - name: Load after the measurements
+        run: uptime
 
   ios:
     name: iOS ${{ matrix.os }}
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        # The floor and the current release. A runner without the runtime fails the job rather
-        # than skip it.
-        os: ["15.5", "18.6"]
+        # 15.5 is the oldest simulator runtime of the iOS 15 floor the parity matrix uses; 26.5 is
+        # the newest runtime installed on the macos-26 image (README of 2026-11-02). The job fails,
+        # and says why, when the runner has no runtime for a version: no GitHub-hosted image ships
+        # iOS 15.5, so that job is red until a runner that can boot it is attached. A skip would
+        # hide that the floor is untested.
+        os: ["15.5", "26.5"]
     steps:
       - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: sudo xcode-select -s "$XCODE_APP" && swift --version
+      - name: Check that the iOS ${{ matrix.os }} simulator runtime is installed
+        run: |
+          if ! xcrun simctl list runtimes available | grep -q "iOS ${{ matrix.os }} "; then
+            echo "::error::The iOS ${{ matrix.os }} simulator runtime is not installed on this runner, so the iOS ${{ matrix.os }} tests cannot run here. This job fails on purpose rather than skip: the version is untested until a runner with that runtime is attached. Runtimes available:"
+            xcrun simctl list runtimes available
+            exit 1
+          fi
       - name: Test on the simulator
         run: |
           xcodebuild test -scheme ZTronSearchEngine-Package \
@@ -75,13 +127,15 @@ jobs:
 
   mlx-runtime:
     name: ZTronSearchEngineMLX
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 60
     defaults:
       run:
         working-directory: Adapters/ZTronSearchEngineMLX
     steps:
       - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: sudo xcode-select -s "$XCODE_APP" && swift --version
       # The native build system skips the Metal shaders, which need the Metal toolchain
       # component. The tests that generate with real weights skip themselves without
       # ZTRON_QWEN3_DIR.
