@@ -175,6 +175,11 @@ struct HNSWGraph: Sendable {
 
     /// The nearest live nodes to a query, nearest first; ties are ordered by node number.
     ///
+    /// At most `limit` nodes come back, and never more than the live nodes or
+    /// ``HNSWConfiguration/maximumSearchBreadth``: the limit is clamped to both before it
+    /// widens the search, so a caller asking for everything (`Int.max`) gets every live node
+    /// and the scratch memory stays sized by the graph, not by the request.
+    ///
     /// - Parameter query: `dimensions` finite values.
     /// - Throws: `CancellationError` when the task is cancelled, or
     ///   ``SemanticError/corruptFile(_:)`` when a mapped graph file turns out to be damaged.
@@ -189,7 +194,8 @@ struct HNSWGraph: Sendable {
         guard entryPoint >= 0, liveCount > 0, limit > 0 else { return [] }
         let entry = entryPoint
         let top = maxLevel
-        let breadth = max(ef, limit)
+        let wanted = min(limit, liveCount, HNSWConfiguration.maximumSearchBreadth)
+        let breadth = min(max(ef, wanted), HNSWConfiguration.maximumSearchBreadth)
         let efEntry = configuration.efEntry
         var hits = try workspace.withScratch(quantization: quantization, nodeCount: nodeCount, ef: max(breadth, efEntry)) { scratch in
             try withView { view in
@@ -199,7 +205,7 @@ struct HNSWGraph: Sendable {
             }
         }
         hits.sort { $0.similarity > $1.similarity || ($0.similarity == $1.similarity && $0.node < $1.node) }
-        if hits.count > limit { hits.removeSubrange(limit...) }
+        if hits.count > wanted { hits.removeSubrange(wanted...) }
         return hits
     }
 

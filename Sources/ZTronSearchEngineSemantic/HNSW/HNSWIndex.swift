@@ -219,8 +219,11 @@ public actor HNSWIndex {
     ///
     /// - Parameters:
     ///   - query: A vector of ``dimensions`` finite values.
-    ///   - limit: Results wanted; 50 by default (specification section 10).
-    ///   - efSearch: Candidates to examine; `nil` uses the configured breadth. Never fewer than `limit`.
+    ///   - limit: Results wanted; 50 by default (specification section 10). A limit beyond
+    ///     the vectors stored, or beyond ``HNSWConfiguration/maximumSearchBreadth``, returns
+    ///     that many instead; it never widens the search past either.
+    ///   - efSearch: Candidates to examine; `nil` uses the configured breadth. Never fewer than
+    ///     `limit`, never more than ``HNSWConfiguration/maximumSearchBreadth``.
     /// - Throws: `CancellationError` when the task is cancelled,
     ///   ``SemanticError/dimensionMismatch(expected:found:)`` or
     ///   ``SemanticError/invalidVector(_:)`` for a query that does not fit the space.
@@ -231,7 +234,7 @@ public actor HNSWIndex {
     ) throws -> [SemanticMatch] {
         try Task.checkCancellation()
         try validate(query)
-        let breadth = min(max(1, efSearch ?? graph.configuration.efSearch), 4_096)
+        let breadth = min(max(1, efSearch ?? graph.configuration.efSearch), HNSWConfiguration.maximumSearchBreadth)
         let hits = try store.withRows { rows in
             try query.withUnsafeBufferPointer { values in
                 try graph.search(
@@ -352,4 +355,8 @@ public actor HNSWIndex {
     func level(ofRow node: Int) -> Int {
         graph.level(of: node)
     }
+
+    /// Heap entries the workspace holds, for tests: scratch memory grows with the index and
+    /// the search breadth, never with the limit a caller asks for.
+    var scratchEntryCapacity: Int { workspace.entryCapacity }
 }

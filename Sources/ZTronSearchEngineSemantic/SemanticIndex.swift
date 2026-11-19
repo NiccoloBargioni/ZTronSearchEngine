@@ -149,6 +149,10 @@ public actor SemanticIndex: SemanticSearching {
     }
 
     /// The `limit` items nearest to a query vector, best first, with their cosine similarity.
+    ///
+    /// Core asks for the 50 neighbours of specification section 10. A larger limit is honoured
+    /// up to the vectors stored and ``HNSWConfiguration/maximumSearchBreadth``; it never widens
+    /// the search, or its scratch memory, past either.
     public func nearest(to vector: [Float], limit: Int) async throws -> [SemanticMatch] {
         guard vector.count == dimensions else {
             throw SemanticError.dimensionMismatch(expected: dimensions, found: vector.count)

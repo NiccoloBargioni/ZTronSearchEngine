@@ -114,12 +114,15 @@ public struct WordPieceTokenizer: TextTokenizing {
 
         // Special tokens are placed by the template only; text never spells one.
         let reserved = template.specialIDs.union([unknown, pad])
-        let prefix = options.continuationPrefix
+        // The prefix is matched on bytes, as the reference tokenizer matches it on code points:
+        // a piece such as "##" + U+0902 continues a word with a combining mark, and on
+        // `Character`s the second "#" and the mark would be one grapheme that is not "#".
+        let prefix = Array(options.continuationPrefix.utf8)
         var initial: [(piece: String, id: Int32)] = []
         var continuation: [(piece: String, id: Int32)] = []
         for entry in entries where !reserved.contains(entry.id) {
-            if !prefix.isEmpty, entry.piece.hasPrefix(prefix) {
-                continuation.append((String(entry.piece.dropFirst(prefix.count)), entry.id))
+            if !prefix.isEmpty, entry.piece.utf8.starts(with: prefix) {
+                continuation.append((String(decoding: entry.piece.utf8.dropFirst(prefix.count), as: UTF8.self), entry.id))
             } else {
                 initial.append(entry)
             }

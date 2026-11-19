@@ -141,8 +141,10 @@ public struct QuantizedVectorStore: Sendable {
     ///   - dimensions: Components per vector; 1...384.
     ///   - quantization: Parameters to quantize with. `nil` fits them to `vectors`
     ///     (``VectorQuantization/fitted(to:dimensions:headroom:minimumSampleCount:)``).
-    /// - Throws: ``SemanticError/dimensionMismatch(expected:found:)`` or
-    ///   ``SemanticError/invalidVector(_:)`` for a vector that does not fit the space.
+    /// - Throws: ``SemanticError/dimensionMismatch(expected:found:)`` for a vector, or a
+    ///   quantization, that does not have `dimensions` components, or
+    ///   ``SemanticError/invalidVector(_:)`` for a vector that is not finite. Nothing is
+    ///   encoded before every input has been checked.
     public static func build(
         from vectors: [(SearchableID, [Float])],
         modelID: String,
@@ -151,6 +153,11 @@ public struct QuantizedVectorStore: Sendable {
     ) throws -> QuantizedVectorStore {
         guard (1...SemanticLimits.maximumDimensions).contains(dimensions) else {
             throw SemanticError.unsupportedDimensions(dimensions)
+        }
+        // The encoder runs over the quantization's dimensions and the buffers below are sized
+        // by the space's: the two must agree before a single code is written.
+        if let quantization, quantization.dimensions != dimensions {
+            throw SemanticError.dimensionMismatch(expected: dimensions, found: quantization.dimensions)
         }
         // Last occurrence wins, at the position of the first.
         var rowOfID: [SearchableID: Int] = [:]

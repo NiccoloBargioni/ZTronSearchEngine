@@ -47,9 +47,9 @@ public struct HNSWConfiguration: Sendable, Hashable {
         keepsPrunedConnections: Bool = false
     ) {
         self.m = min(max(2, m), 64)
-        self.efConstruction = min(max(self.m, efConstruction), 4_096)
-        self.efSearch = min(max(1, efSearch), 4_096)
-        self.efEntry = min(max(1, efEntry), 4_096)
+        self.efConstruction = min(max(self.m, efConstruction), Self.maximumSearchBreadth)
+        self.efSearch = min(max(1, efSearch), Self.maximumSearchBreadth)
+        self.efEntry = min(max(1, efEntry), Self.maximumSearchBreadth)
         self.seed = seed
         self.keepsPrunedConnections = keepsPrunedConnections
     }
@@ -60,4 +60,10 @@ public struct HNSWConfiguration: Sendable, Hashable {
 
     /// The number of neighbours a search returns unless told otherwise (specification section 10).
     public static let defaultNeighbourCount = 50
+
+    /// The most candidates any operation keeps on a layer, and so the most results a search can
+    /// return: `efSearch`, `efEntry` and `efConstruction` are clamped to it, and a `limit` beyond
+    /// it is cut to it. Scratch memory grows with this bound and the node count, never with
+    /// what a caller asks for (specification section 10, bounded work).
+    public static let maximumSearchBreadth = 4_096
 }
