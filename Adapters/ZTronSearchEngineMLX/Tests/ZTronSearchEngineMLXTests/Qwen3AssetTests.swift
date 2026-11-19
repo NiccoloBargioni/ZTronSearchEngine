@@ -6,10 +6,11 @@ final class Qwen3AssetTests: XCTestCase {
     private typealias File = ModelAssetManifest.File
     private typealias ManifestError = ModelAssetManifest.ManifestError
 
-    // Stand-ins for the two checksums that only the files themselves can provide. They are
-    // well-formed test values, not the real SHA-256 of any file.
-    private let fixtureConfigSHA256 = String(repeating: "0", count: 63) + "1"
-    private let fixtureTokenizerConfigSHA256 = String(repeating: "0", count: 63) + "2"
+    // The two checksums public metadata lacks, as `Scripts/pin-qwen3-asset.swift` computed them
+    // from the files at the pinned revision (`Qwen3Asset.pinnedManifest`). Made-up values are
+    // refused since the package knows the real ones.
+    private let fixtureConfigSHA256 = "507a6701220524eb8b283425bf0856a9ae4f21f4052e563896ddd668994b1dc7"
+    private let fixtureTokenizerConfigSHA256 = "253153d0738ceb4c668d2eff957714dd2bea0b56de772a9fdccd96cbf517e6a0"
 
     /// The verified manifest with every SHA-256 filled in, the way the pinning script writes it.
     private func completeManifest(

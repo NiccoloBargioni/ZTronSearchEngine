@@ -120,9 +120,13 @@ final class MLXLanguageModelTests: XCTestCase {
 
     func testTuningDefaults() {
         XCTAssertEqual(MLXLanguageModel.Tuning.default.bufferCacheLimit, 32 * 1_024 * 1_024)
-        XCTAssertNil(MLXLanguageModel.Tuning.default.prefillStepSize)
+        // 64-token prefill chunks bound a cancellation during the prefill (C2-m05-adapters-05).
+        XCTAssertEqual(MLXLanguageModel.Tuning.default.prefillStepSize, 64)
+        XCTAssertEqual(MLXLanguageModel.Tuning.defaultPrefillStepSize, 64)
         let tuning = MLXLanguageModel.Tuning(bufferCacheLimit: nil, prefillStepSize: 128)
         XCTAssertEqual(MLXLanguageModel(asset: asset, tuning: tuning).tuning, tuning)
+        // `nil` keeps the model's own chunking.
+        XCTAssertNil(MLXLanguageModel.Tuning(prefillStepSize: nil).prefillStepSize)
     }
 
     // MARK: - Loading

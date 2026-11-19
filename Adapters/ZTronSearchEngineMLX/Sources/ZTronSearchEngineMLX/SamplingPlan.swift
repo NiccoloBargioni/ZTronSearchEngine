@@ -116,7 +116,13 @@ public struct AssetGenerationConfig: Sendable, Hashable {
 ///    sets a temperature.
 /// 3. `top_k` and `repetition_penalty` exist only in the asset and are used whenever it has them.
 /// 4. `maxNewTokens` is the caller's budget and is never exceeded. The asset's `max_new_tokens`
-///    can only lower it, and only while the request still carries the default.
+///    can only lower it, and only while the request still carries the default. This is a
+///    deliberate reading of section 14.2's "the asset's `generation_config.json` wins": the
+///    budget is the room the chat service reserved for the reply inside the context window
+///    (14.2 "a 512-token reply", 14.3 rule 2), so an asset that raised it would overrun that
+///    room, and core's `GenerationOptions.maxNewTokens` is not optional, so an explicit 512
+///    cannot be told from the default. The asset wins for the sampling settings proper:
+///    temperature, top-p, top-k, repetition penalty and greedy decoding.
 /// 5. `seed` comes from the request alone; `nil` lets MLX seed the sampler from system entropy.
 ///
 /// A temperature of 0 selects the most likely token every time; top-p, top-k and the seed then
