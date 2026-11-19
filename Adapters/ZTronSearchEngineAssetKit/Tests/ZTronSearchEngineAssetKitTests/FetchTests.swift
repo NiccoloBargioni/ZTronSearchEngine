@@ -164,8 +164,14 @@ final class FetchTests: XCTestCase {
             await harness.client.fail(model.identifier("model.safetensors"), with: .offline)
             let failed = await outcome(of: first)
             XCTAssertEqual(failed.modelError, .offline)
+            // No conditions were reported, so the device may be offline: the hold keeps the file's
+            // download with the engine, and the provider says so (C2-m05-adapters-02).
             let between = await harness.provider.availability(of: model.asset)
-            XCTAssertEqual(between, .missing)
+            XCTAssertEqual(between, .downloading(bytes: 937 + 2_048 + 512, of: model.asset.totalBytes))
+            // The hold names what was pending when it was registered; a file stored since then is
+            // harmless in it (the engine skips stored members), the file in transit is what counts.
+            let held = await harness.client.heldIdentifiers
+            XCTAssertTrue(held.contains(model.identifier("model.safetensors")), "\(held)")
 
             // Second attempt.
             let before = await harness.client.resolved.count
@@ -393,7 +399,10 @@ final class FetchTests: XCTestCase {
             XCTAssertEqual(record.modelError, expected, "\(error)")
             let diagnostics = await harness.diagnostics.entries()
             XCTAssertEqual(diagnostics, [.clientFailed(.resolve, error, reportedAs: expected)], "\(error)")
-            await harness.client.wait { $0.heldResolves == 0 && $0.subscribers == 0 }
+            // Bytes the origin does not hold are not held for a retry; everything else is, and the
+            // hold's observer keeps one event stream open (C2-m05-adapters-02).
+            let holds = expected == .checksum ? 0 : 1
+            await harness.client.wait { $0.heldResolves == 0 && $0.holds == holds && $0.subscribers == holds }
         }
     }
 

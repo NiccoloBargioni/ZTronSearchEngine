@@ -83,7 +83,8 @@ struct Harness: Sendable {
         for testCase: XCTestCase,
         network: NetworkPolicy = NetworkPolicy(),
         power: PowerPolicy = PowerPolicy(),
-        identifier: AssetKitModelAssetProvider.IdentifierMapping? = nil
+        identifier: AssetKitModelAssetProvider.IdentifierMapping? = nil,
+        unobservedTransfers: AssetKitModelAssetProvider.UnobservedTransfers = .continued
     ) throws {
         scratch = try makeScratchDirectory(for: testCase)
         models = scratch.appendingPathComponent("Models", isDirectory: true)
@@ -94,6 +95,7 @@ struct Harness: Sendable {
             client: client,
             directory: models,
             identifier: identifier ?? AssetKitModelAssetProvider.defaultIdentifier,
+            unobservedTransfers: unobservedTransfers,
             diagnostics: { log.record($0) }
         )
     }

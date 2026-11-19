@@ -127,13 +127,15 @@ final class PolicyTests: XCTestCase {
 
         XCTAssertEqual(record.modelError, .policy)
         XCTAssertEqual(record.values, [.downloading(bytes: 0, of: model.asset.totalBytes)])
-        await harness.client.wait { $0.heldResolves == 0 && $0.subscribers == 0 }
+        // The waiters are withdrawn; the hold stays, so the engine downloads the files by itself
+        // once Wi-Fi is back (C2-m05-adapters-02), and the provider reports the parked download.
+        await harness.client.wait { $0.heldResolves == 0 && $0.holds == 1 }
         let stored = await harness.client.storedIdentifiers
         XCTAssertTrue(stored.isEmpty, "nothing was downloaded")
         let diagnostics = await harness.diagnostics.entries()
         XCTAssertEqual(diagnostics, [.networkRefused(.wifiOnly, .cellular)])
         let availability = await harness.provider.availability(of: model.asset)
-        XCTAssertEqual(availability, .missing)
+        XCTAssertEqual(availability, .downloading(bytes: 0, of: model.asset.totalBytes))
     }
 
     func testWifiOnlyStopsWhenTheNetworkTurnsCellularDuringTheDownload() async throws {
@@ -159,11 +161,15 @@ final class PolicyTests: XCTestCase {
             } catch {
                 XCTAssertEqual(error as? ModelAssetError, .policy)
             }
-            await harness.client.wait { $0.cancelledResolves == 3 && $0.subscribers == 0 }
+            // The waiters are withdrawn; the hold on the three files in transit stays
+            // (C2-m05-adapters-02).
+            await harness.client.wait { $0.cancelledResolves == 3 && $0.holds == 1 }
         }
-        // The file that arrived over Wi-Fi is kept for the retry.
+        // The file that arrived over Wi-Fi is kept for the retry, and the others stay held.
         let stored = await harness.client.storedIdentifiers
         XCTAssertEqual(stored, [model.identifier("config.json")])
+        let held = await harness.client.heldIdentifiers
+        XCTAssertEqual(held, Set(model.identifiers).subtracting([model.identifier("config.json")]))
     }
 
     func testAllowCellularKeepsDownloadingOnACellularNetwork() async throws {
