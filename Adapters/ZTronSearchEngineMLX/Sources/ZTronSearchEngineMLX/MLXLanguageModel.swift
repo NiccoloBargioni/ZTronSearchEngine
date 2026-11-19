@@ -2,6 +2,7 @@ import Foundation
 import MLX
 import MLXLLM
 import MLXLMCommon
+import os
 import ZTronSearchEngine
 
 /// The MLX runtime behind core's `LocalLanguageModel` boundary (specification section 14).
@@ -30,7 +31,8 @@ import ZTronSearchEngine
 /// token is requested after that: at most the token that was being computed completes. A
 /// consumer that went away cannot receive anything more, so `.finished(.cancelled)` reaches only
 /// consumers whose generation was stopped by ``cancelGenerations()`` or `unload()`. During the
-/// prompt prefill, cancellation takes effect between two prefill chunks.
+/// prompt prefill, cancellation takes effect between two prefill chunks of
+/// `Tuning.prefillStepSize` tokens, one of which is in flight at a time.
 public actor MLXLanguageModel: LocalLanguageModel {
     /// Knobs of the runtime that are not part of core's contract.
     public struct Tuning: Sendable, Hashable {
@@ -43,17 +45,26 @@ public actor MLXLanguageModel: LocalLanguageModel {
 
         /// Most prompt tokens evaluated in one forward pass while the prompt is prefilled.
         ///
-        /// Smaller chunks make cancellation during a long prefill take effect sooner and cost
-        /// some throughput. `nil` keeps the model's default (512 for Qwen3).
+        /// The runtime waits for each chunk before the next one is submitted and cancellation is
+        /// checked in between, so a cancellation during the prefill takes effect within one
+        /// chunk: a smaller chunk means a shorter wait and costs some prefill throughput. `nil`
+        /// keeps the model's own default (512 for Qwen3), which lets a cancellation wait for a
+        /// whole 512-token forward.
         public var prefillStepSize: Int?
 
+        /// The prefill chunk used unless told otherwise: 64 tokens. Measured with Qwen3-1.7B-4bit
+        /// on an M3 (see the README), one 64-token chunk keeps the cancellation latency during the
+        /// prefill within the 150 ms of specification section 15.6 with margin, at no measurable
+        /// cost in time to first token.
+        public static let defaultPrefillStepSize = 64
+
         /// Creates a tuning.
-        public init(bufferCacheLimit: Int? = 32 * 1024 * 1024, prefillStepSize: Int? = nil) {
+        public init(bufferCacheLimit: Int? = 32 * 1024 * 1024, prefillStepSize: Int? = Tuning.defaultPrefillStepSize) {
             self.bufferCacheLimit = bufferCacheLimit
             self.prefillStepSize = prefillStepSize
         }
 
-        /// A 32 MB buffer cache and the model's own prefill chunking.
+        /// A 32 MB buffer cache and 64-token prefill chunks.
         public static let `default` = Tuning()
     }
 
@@ -96,6 +107,8 @@ public actor MLXLanguageModel: LocalLanguageModel {
     public nonisolated let tuning: Tuning
 
     private nonisolated let executor: DedicatedThreadExecutor
+    /// Reads the weights: mlx-swift-lm's factory, or a stand-in in the unit tests.
+    private nonisolated let loader: any ModelContextLoading
     /// The generations that are running or waiting for the thread.
     nonisolated let generations = GenerationRegistry()
 
@@ -118,10 +131,17 @@ public actor MLXLanguageModel: LocalLanguageModel {
         let id: UInt64
         let directoryPath: String
         let task: Task<Void, Error>
+        /// What the callers of `load` wait for.
+        let completion: LoadCompletion
     }
 
     private var loaded: LoadedModel?
     private var pendingLoad: PendingLoad?
+    /// The task of a load that `unload()` or another `load` superseded while its weights were
+    /// being read. mlx-swift-lm reads the weights without a cancellation point, so the task ends
+    /// only when the read ends; the next load waits for it first, so that one copy of the weights
+    /// is being read at any time.
+    private var supersededRead: Task<Void, Error>?
     private var loadCounter: UInt64 = 0
     /// The directory of the last successful load, kept across `unload()` for token counting.
     private var lastDirectory: URL?
@@ -142,8 +162,15 @@ public actor MLXLanguageModel: LocalLanguageModel {
 
     /// Creates a runtime with a descriptor of the caller's making.
     public init(descriptor: LanguageModelDescriptor, tuning: Tuning = .default) {
+        self.init(descriptor: descriptor, tuning: tuning, loader: FactoryModelContextLoader())
+    }
+
+    /// Creates a runtime whose weights are read by `loader`. The unit tests stand in a reader
+    /// that needs no weights; everything else uses mlx-swift-lm's factory.
+    init(descriptor: LanguageModelDescriptor, tuning: Tuning, loader: any ModelContextLoading) {
         self.descriptor = descriptor
         self.tuning = tuning
+        self.loader = loader
         self.executor = DedicatedThreadExecutor(threadName: "ZTronSearchEngineMLX.MLXLanguageModel")
     }
 
@@ -163,7 +190,13 @@ public actor MLXLanguageModel: LocalLanguageModel {
     /// Loading the directory that is already loaded does nothing. A second call for a directory
     /// that is still loading waits for that load. Loading another directory unloads the current
     /// model first. A load that `unload()` or another `load` overtakes throws
-    /// ``MLXLanguageModelError/loadSuperseded``.
+    /// ``MLXLanguageModelError/loadSuperseded`` to its callers as soon as it is overtaken.
+    ///
+    /// A caller whose task is cancelled stops waiting with `CancellationError`; the load itself
+    /// goes on for the other callers and for the next `generate`. The weight read inside
+    /// mlx-swift-lm has no cancellation point, so a load that is overtaken keeps reading until
+    /// the read ends and drops the result then; a load that follows waits for that read to end
+    /// before it starts its own, so one copy of the weights is read at a time.
     public func load(from directory: URL) async throws {
         let directory = directory.standardizedFileURL
         let path = directory.path
@@ -171,7 +204,7 @@ public actor MLXLanguageModel: LocalLanguageModel {
             return
         }
         if let pendingLoad, pendingLoad.directoryPath == path {
-            return try await pendingLoad.task.value
+            return try await pendingLoad.completion.wait()
         }
 
         // Another directory, or nothing loaded yet. A tokenizer that was loaded to count tokens
@@ -180,93 +213,124 @@ public actor MLXLanguageModel: LocalLanguageModel {
         releaseModel()
         loadCounter += 1
         let id = loadCounter
+        let completion = LoadCompletion()
+        let superseded = supersededRead
         let task = Task {
-            try await self.performLoad(from: directory, id: id, reusing: standby)
+            try await self.performLoad(from: directory, id: id, reusing: standby, after: superseded, completion: completion)
         }
-        pendingLoad = PendingLoad(id: id, directoryPath: path, task: task)
-        try await task.value
+        pendingLoad = PendingLoad(id: id, directoryPath: path, task: task, completion: completion)
+        try await completion.wait()
     }
 
     private func performLoad(
         from directory: URL,
         id: UInt64,
-        reusing standby: Task<(any MLXLMCommon.Tokenizer)?, Never>?
+        reusing standby: Task<(any MLXLMCommon.Tokenizer)?, Never>?,
+        after superseded: Task<Void, Error>?,
+        completion: LoadCompletion
     ) async throws {
         defer {
             if pendingLoad?.id == id {
                 pendingLoad = nil
             }
         }
-        guard pendingLoad?.id == id else {
-            throw MLXLanguageModelError.loadSuperseded
-        }
-
-        // Plain file inspection first: a directory that cannot work is rejected before any MLX
-        // state exists.
-        let validated = try ModelDirectory(validating: directory)
-        let generationConfig = try AssetGenerationConfig.load(from: validated.url)
-
-        if let limit = tuning.bufferCacheLimit {
-            MLX.Memory.cacheLimit = limit
-        }
-
-        // The tokenizer loads while mlx-swift-lm reads the weights.
-        let tokenizerTask = Task<any MLXLMCommon.Tokenizer, Error>.detached {
-            if let tokenizer = await standby?.value {
-                return tokenizer
-            }
-            return try await LocalTokenizerLoader().load(from: validated.url)
-        }
-
-        let context: ModelContext
         do {
-            context = try await LLMModelFactory.shared.load(
-                from: validated.url,
-                using: SharedTokenizerLoader(task: tokenizerTask)
+            // One read of the weights at a time: a load overtaken while reading cannot stop, so
+            // wait for its read to end before another begins.
+            if let superseded {
+                _ = await superseded.result
+            }
+            guard pendingLoad?.id == id, !Task.isCancelled else {
+                throw MLXLanguageModelError.loadSuperseded
+            }
+
+            // Plain file inspection first: a directory that cannot work is rejected before any MLX
+            // state exists.
+            let validated = try ModelDirectory(validating: directory)
+            let generationConfig = try AssetGenerationConfig.load(from: validated.url)
+
+            if let limit = tuning.bufferCacheLimit {
+                MLX.Memory.cacheLimit = limit
+            }
+
+            // The tokenizer loads while mlx-swift-lm reads the weights.
+            let tokenizerTask = Task<any MLXLMCommon.Tokenizer, Error>.detached {
+                if let tokenizer = await standby?.value {
+                    return tokenizer
+                }
+                return try await LocalTokenizerLoader().load(from: validated.url)
+            }
+
+            let context: ModelContext
+            do {
+                context = try await loader.load(
+                    from: validated.url,
+                    using: SharedTokenizerLoader(task: tokenizerTask)
+                )
+            } catch {
+                guard pendingLoad?.id == id else {
+                    // Overtaken while reading: whatever ended the read, the outcome is moot.
+                    MLX.Memory.clearCache()
+                    throw MLXLanguageModelError.loadSuperseded
+                }
+                if let error = error as? MLXLanguageModelError {
+                    throw error
+                }
+                throw MLXLanguageModelError.loadFailed(Self.describe(error))
+            }
+
+            guard pendingLoad?.id == id else {
+                // `unload()` or another `load` ran while the weights were being read. The context
+                // dies with this scope; hand its buffers back.
+                MLX.Memory.clearCache()
+                throw MLXLanguageModelError.loadSuperseded
+            }
+
+            let tokenizer = context.tokenizer
+            let extraTokenIDs = context.configuration.extraEOSTokens.compactMap { tokenizer.convertTokenToId($0) }
+            loaded = LoadedModel(
+                directoryPath: directory.path,
+                context: context,
+                stopTokens: StopTokens(
+                    configured: context.configuration.eosTokenIds,
+                    eosTokenID: tokenizer.eosTokenId,
+                    unknownTokenID: tokenizer.unknownTokenId,
+                    extraTokenIDs: extraTokenIDs
+                ),
+                generationConfig: generationConfig
             )
-        } catch let error as MLXLanguageModelError {
-            throw error
+            lastDirectory = directory
+            standbyTokenizer = nil
+            completion.resolve(.success(()))
         } catch {
-            throw MLXLanguageModelError.loadFailed(Self.describe(error))
+            // A completion that `releaseModel()` resolved already keeps its `loadSuperseded`.
+            completion.resolve(.failure(error))
+            throw error
         }
-
-        guard pendingLoad?.id == id else {
-            // `unload()` or another `load` ran while the weights were being read. The context
-            // dies with this scope; hand its buffers back.
-            MLX.Memory.clearCache()
-            throw MLXLanguageModelError.loadSuperseded
-        }
-
-        let tokenizer = context.tokenizer
-        let extraTokenIDs = context.configuration.extraEOSTokens.compactMap { tokenizer.convertTokenToId($0) }
-        loaded = LoadedModel(
-            directoryPath: directory.path,
-            context: context,
-            stopTokens: StopTokens(
-                configured: context.configuration.eosTokenIds,
-                eosTokenID: tokenizer.eosTokenId,
-                unknownTokenID: tokenizer.unknownTokenId,
-                extraTokenIDs: extraTokenIDs
-            ),
-            generationConfig: generationConfig
-        )
-        lastDirectory = directory
-        standbyTokenizer = nil
     }
 
     /// Stops every generation, frees the weights, the tokenizer and the chat template, and
     /// empties MLX's buffer cache.
     ///
     /// Generations that are running or waiting end with `.finished(.cancelled)`; the one that is
-    /// running stops within one token. A load in progress is abandoned and throws
-    /// ``MLXLanguageModelError/loadSuperseded`` to its caller. The model files stay on disk.
+    /// running stops within one token. A load in progress is abandoned: its callers get
+    /// ``MLXLanguageModelError/loadSuperseded`` at once, and the weights it was reading are
+    /// dropped as soon as mlx-swift-lm's read ends, which has no cancellation point. The model
+    /// files stay on disk.
     public nonisolated func unload() async {
         generations.cancelAll()
         await releaseModel()
     }
 
     private func releaseModel() {
-        pendingLoad = nil
+        if let pendingLoad {
+            // The callers learn now. The task is cancelled for the sake of any cancellation point
+            // the reader has; the read of mlx-swift-lm 3.32.3 has none and ends on its own.
+            pendingLoad.completion.resolve(.failure(MLXLanguageModelError.loadSuperseded))
+            pendingLoad.task.cancel()
+            supersededRead = pendingLoad.task
+            self.pendingLoad = nil
+        }
         standbyTokenizer = nil
         guard loaded != nil else {
             // Nothing was loaded, so MLX may never have been initialised: leave it alone.
@@ -325,10 +389,15 @@ public actor MLXLanguageModel: LocalLanguageModel {
     /// `.usage` reports the tokens of the rendered prompt and the tokens the model produced,
     /// those inside `<think>` blocks included and the end-of-turn token excluded.
     public nonisolated func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
+        generate(request, timing: nil)
+    }
+
+    /// ``generate(_:)`` that also records when each token is produced, for the calibration.
+    nonisolated func generate(_ request: GenerationRequest, timing: GenerationTiming?) -> AsyncThrowingStream<GenerationEvent, Error> {
         let (stream, continuation) = AsyncThrowingStream<GenerationEvent, Error>.makeStream()
         let cancellation = generations.register()
         let task = Task { [generations] in
-            await self.run(request, cancellation: cancellation, continuation: continuation)
+            await self.run(request, cancellation: cancellation, timing: timing, continuation: continuation)
             generations.unregister(cancellation)
         }
         cancellation.attach(task)
@@ -357,10 +426,11 @@ public actor MLXLanguageModel: LocalLanguageModel {
     private func run(
         _ request: GenerationRequest,
         cancellation: GenerationCancellation,
+        timing: GenerationTiming?,
         continuation: AsyncThrowingStream<GenerationEvent, Error>.Continuation
     ) {
         do {
-            let completion = try generateSynchronously(request, cancellation: cancellation) { text in
+            let completion = try generateSynchronously(request, cancellation: cancellation, timing: timing) { text in
                 if case .terminated = continuation.yield(.delta(text)) {
                     return false
                 }
@@ -374,10 +444,26 @@ public actor MLXLanguageModel: LocalLanguageModel {
         }
     }
 
+    /// What the runtime asks mlx-swift-lm for when it prefills a prompt: chunks of
+    /// `tuning.prefillStepSize` tokens, and a wait for each chunk to be evaluated before the next
+    /// is submitted. The library checks for cancellation between chunks but submits them with
+    /// `asyncEval`, so without the wait several chunks are on the GPU at once and a cancellation
+    /// waits for all of them; with it, the work in flight is one chunk.
+    nonisolated static func prefillParameters(for tuning: Tuning) -> PrefillParameters {
+        var parameters = PrefillParameters()
+        parameters.stepSize = tuning.prefillStepSize
+        parameters.progress = { _, _ in
+            // Runs on the runtime's thread right after a chunk is submitted.
+            MLX.Stream.defaultStream.synchronize()
+        }
+        return parameters
+    }
+
     /// Runs one generation from prompt to last token on the runtime's thread.
     private func generateSynchronously(
         _ request: GenerationRequest,
         cancellation: GenerationCancellation,
+        timing: GenerationTiming?,
         emit: (String) -> Bool
     ) throws -> Completion {
         if cancellation.isCancelled {
@@ -421,10 +507,11 @@ public actor MLXLanguageModel: LocalLanguageModel {
             repetitionPenalty: plan.repetitionPenalty.map { Float($0) },
             seed: plan.seed
         )
-        parameters.prefill.stepSize = tuning.prefillStepSize
+        parameters.prefill = Self.prefillParameters(for: tuning)
 
         // Creating the iterator evaluates the prompt. mlx-swift-lm checks the task for
-        // cancellation between prefill chunks and throws `CancellationError`.
+        // cancellation between prefill chunks and throws `CancellationError`; each chunk is
+        // waited for before the next, so at most one chunk is in flight when that happens.
         var iterator: TokenIterator
         do {
             iterator = try autoreleasepool {
@@ -447,7 +534,13 @@ public actor MLXLanguageModel: LocalLanguageModel {
             tokenBudget: budget,
             nextToken: {
                 // One forward pass leaves hundreds of autoreleased objects; drain them per token.
-                autoreleasepool { iterator.next() }
+                let token = autoreleasepool { iterator.next() }
+                if token != nil {
+                    // The instant of the token itself, before the detokenizer and the think
+                    // filter decide whether it shows.
+                    timing?.recordToken()
+                }
+                return token
             },
             isStopToken: { stopTokens.contains($0) },
             detokenize: { token in
@@ -475,6 +568,75 @@ public actor MLXLanguageModel: LocalLanguageModel {
 
     private static func describe(_ error: Error) -> String {
         (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+    }
+}
+
+/// Reads a model directory into a `ModelContext`: the configuration, the weights and the tokenizer
+/// (through the loader it is handed). The runtime uses mlx-swift-lm's factory; the unit tests stand
+/// in a reader that needs no weights and never reaches MLX.
+protocol ModelContextLoading: Sendable {
+    func load(from directory: URL, using tokenizerLoader: any MLXLMCommon.TokenizerLoader) async throws -> sending ModelContext
+}
+
+/// mlx-swift-lm's `LLMModelFactory`.
+struct FactoryModelContextLoader: ModelContextLoading {
+    func load(from directory: URL, using tokenizerLoader: any MLXLMCommon.TokenizerLoader) async throws -> sending ModelContext {
+        try await LLMModelFactory.shared.load(from: directory, using: tokenizerLoader)
+    }
+}
+
+/// The outcome of one load, awaited by every caller that joined it.
+///
+/// It is resolved once: by the load when it ends, or earlier by `unload()` or a superseding
+/// load. Waiting ends with `CancellationError` when the waiting task is cancelled; the load
+/// itself goes on.
+final class LoadCompletion: Sendable {
+    private struct State: Sendable {
+        var result: Result<Void, any Error>?
+        var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    /// Settles the outcome and wakes every waiter. The first call wins; later ones do nothing.
+    func resolve(_ result: Result<Void, any Error>) {
+        let waiters = state.withLock { state -> [CheckedContinuation<Void, any Error>] in
+            guard state.result == nil else { return [] }
+            state.result = result
+            let all = Array(state.waiters.values)
+            state.waiters.removeAll()
+            return all
+        }
+        for waiter in waiters {
+            waiter.resume(with: result)
+        }
+    }
+
+    /// Waits for the outcome, or throws `CancellationError` as soon as the current task is
+    /// cancelled.
+    func wait() async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                let settled = state.withLock { state -> Result<Void, any Error>? in
+                    if let result = state.result {
+                        return result
+                    }
+                    if Task.isCancelled {
+                        // The handler below may have run before this waiter was registered.
+                        return .failure(CancellationError())
+                    }
+                    state.waiters[id] = continuation
+                    return nil
+                }
+                if let settled {
+                    continuation.resume(with: settled)
+                }
+            }
+        } onCancel: {
+            let waiter = state.withLock { $0.waiters.removeValue(forKey: id) }
+            waiter?.resume(throwing: CancellationError())
+        }
     }
 }
 
