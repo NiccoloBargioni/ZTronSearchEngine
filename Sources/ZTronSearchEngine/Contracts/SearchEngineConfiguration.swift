@@ -22,22 +22,35 @@ public enum RerankingMode: Sendable, Hashable {
     case off
 }
 
-/// The bounded-work limits of specification section 10.
+/// The bounded-work limits of specification section 10. Every limit keeps its floor whatever is
+/// assigned to it: the clamps of the initializer hold on every path.
 public struct SearchLimits: Sendable, Hashable {
-    /// At most this many lexical candidates are scored.
-    public var lexicalCandidates: Int
-    /// Fuzzy correction candidates per token.
-    public var fuzzyCandidatesPerToken: Int
-    /// Vocabulary terms the final token may expand to.
-    public var prefixExpansions: Int
-    /// Neighbours the semantic channel brings into fusion. A query with hard constraints asks
-    /// the index for four times as many (200 at most), because the constraints are applied to
-    /// what comes back; the list fused is still this long at most.
-    public var semanticNeighbours: Int
-    /// Entries each channel may bring into fusion (3 channels x 200 = 600 entries).
-    public var fusionEntriesPerChannel: Int
-    /// Hits kept for paging.
-    public var retainedHits: Int
+    /// At most this many lexical candidates are scored; at least 1.
+    public var lexicalCandidates: Int {
+        didSet { lexicalCandidates = max(1, lexicalCandidates) }
+    }
+    /// Fuzzy correction candidates per token; 0 switches the fuzzy channel off.
+    public var fuzzyCandidatesPerToken: Int {
+        didSet { fuzzyCandidatesPerToken = max(0, fuzzyCandidatesPerToken) }
+    }
+    /// Vocabulary terms the final token may expand to; at least 1.
+    public var prefixExpansions: Int {
+        didSet { prefixExpansions = max(1, prefixExpansions) }
+    }
+    /// Neighbours the semantic channel brings into fusion; at least 1. A query with hard
+    /// constraints asks the index for four times as many (200 at most), because the constraints
+    /// are applied to what comes back; the list fused is still this long at most.
+    public var semanticNeighbours: Int {
+        didSet { semanticNeighbours = max(1, semanticNeighbours) }
+    }
+    /// Entries each channel may bring into fusion (3 channels x 200 = 600 entries); at least 1.
+    public var fusionEntriesPerChannel: Int {
+        didSet { fusionEntriesPerChannel = max(1, fusionEntriesPerChannel) }
+    }
+    /// Hits kept for paging; at least 1.
+    public var retainedHits: Int {
+        didSet { retainedHits = max(1, retainedHits) }
+    }
 
     public init(
         lexicalCandidates: Int = 2_000,
@@ -122,24 +135,38 @@ public struct SearchEngineConfiguration: Sendable {
     public var semanticHardCap: TimeInterval
     /// Hard cap on the rerank stage; past it the fused order stands.
     public var rerankHardCap: TimeInterval
-    /// Consecutive breaches after which a channel is disabled for the session.
-    public var breachesBeforeDisable: Int
+    /// Consecutive breaches after which a channel is disabled for the session; at least 1.
+    public var breachesBeforeDisable: Int {
+        didSet { breachesBeforeDisable = max(1, breachesBeforeDisable) }
+    }
     /// Idle time after which the embedding model and the reranker unload.
     public var modelIdleUnload: TimeInterval
 
-    /// Queries shorter than this return an empty final snapshot. A query that carries tokens or
-    /// filters, or a character in a script without word spacing, is never too short.
-    public var minimumQueryLength: Int
-    /// Queries shorter than this skip the semantic and rerank phases.
-    public var minimumSemanticQueryLength: Int
-    /// The longest token must reach this length before the fuzzy channel runs.
-    public var minimumFuzzyTokenLength: Int
+    /// Queries shorter than this return an empty final snapshot; at least 1. A query that
+    /// carries tokens or filters, or a character in a script without word spacing, is never too
+    /// short.
+    public var minimumQueryLength: Int {
+        didSet { minimumQueryLength = max(1, minimumQueryLength) }
+    }
+    /// Queries shorter than this skip the semantic and rerank phases; at least 1.
+    public var minimumSemanticQueryLength: Int {
+        didSet { minimumSemanticQueryLength = max(1, minimumSemanticQueryLength) }
+    }
+    /// The longest token must reach this length before the fuzzy channel runs; at least 1.
+    public var minimumFuzzyTokenLength: Int {
+        didSet { minimumFuzzyTokenLength = max(1, minimumFuzzyTokenLength) }
+    }
 
     public var limits: SearchLimits
-    /// `.automatic` contexts scan up to this many documents and index above.
-    public var scanThreshold: Int
-    /// Rows per page when reading database sources.
-    public var databasePageSize: Int
+    /// `.automatic` contexts scan up to this many documents and index above; at least 0.
+    public var scanThreshold: Int {
+        didSet { scanThreshold = max(0, scanThreshold) }
+    }
+    /// Rows per page when reading database sources; at least 1 (a page of zero rows would
+    /// never advance).
+    public var databasePageSize: Int {
+        didSet { databasePageSize = max(1, databasePageSize) }
+    }
 
     /// Lets `NLLanguageRecognizer` hint the normalization locale for queries of 8 or more
     /// characters. Off by default: recognition costs more than the whole tokenization budget.

@@ -140,6 +140,18 @@ enum SearchPipeline {
         return hits
     }
 
+    /// One page of a retained list of `count` documents: from `offset`, at most `limit` hits,
+    /// and the cursor of the page after it. Clamped without overflow for any `limit` or
+    /// `offset`; a limit of zero or less yields an empty page and no cursor, since a page that
+    /// cannot advance has no next page (section 9, rule 8).
+    static func page(count: Int, offset: Int, limit: Int) -> (range: Range<Int>, nextCursor: SearchCursor?) {
+        let start = min(max(0, offset), count)
+        let remaining = count - start
+        guard limit > 0 else { return (start..<start, nil) }
+        let end = limit >= remaining ? count : start + limit
+        return (start..<end, end < count ? SearchCursor(offset: end) : nil)
+    }
+
     /// Field weights in `SearchField.ordinal` order.
     static func fieldWeights(_ profile: RankingProfile) -> [Double] {
         SearchField.ordered.map { profile.fieldWeights[$0] ?? 0 }

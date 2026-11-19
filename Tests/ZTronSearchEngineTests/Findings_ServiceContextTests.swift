@@ -288,9 +288,157 @@ final class Findings_ServiceContextTests: XCTestCase {
         let count = await service.count
         XCTAssertEqual(count, 501)
     }
+
+    // MARK: Report #10 — paging arithmetic with a huge limit and a cursor
+
+    func test_C1_s03_engine_api_05_hugeLimitWithACursorDoesNotTrap() async throws {
+        // The scan value type: a cursor from a page of two, then "no limit" from that cursor.
+        let index = ScanIndex<CatalogSchema>(items: TestSupport.catalog, locale: Locale(identifier: "en"), configuration: TestSupport.configuration())
+        var query = CatalogQuery(text: "harbor")
+        query.limit = 2
+        let page = index.snapshot(for: query)
+        XCTAssertEqual(page.hits.count, 2)
+        XCTAssertNotNil(page.nextCursor)
+        query.limit = .max
+        query.cursor = page.nextCursor
+        let rest = index.snapshot(for: query)
+        XCTAssertFalse(rest.hits.isEmpty, "the rest of the list from the cursor")
+        XCTAssertNil(rest.nextCursor)
+        XCTAssertEqual(page.hits.count + rest.hits.count, index.hits(for: CatalogQuery(text: "harbor")).count)
+
+        // The service: results(for:) with that cursor, and page(after:) on a retained query.
+        let service = await TestSupport.indexedService(TestSupport.catalog)
+        let fromCursor = await TestSupport.final(service, query)
+        XCTAssertEqual(fromCursor?.hits.count, rest.hits.count)
+        var unlimited = CatalogQuery(text: "harbor")
+        unlimited.limit = .max
+        let retained = await TestSupport.final(service, unlimited)
+        let generation = try XCTUnwrap(retained?.generation)
+        let paged = try await service.page(after: SearchCursor(offset: 1), generation: generation)
+        XCTAssertEqual(paged.hits.count, rest.hits.count + 1, "page(after:) from offset 1 with no limit")
+        XCTAssertNil(paged.nextCursor)
+
+        // Suggestions with "no limit".
+        let suggestions = await service.suggestions(for: "har", limit: .max)
+        XCTAssertFalse(suggestions.isEmpty)
+    }
+
+    // MARK: Report #11 — public setters keep the initializers' clamps
+
+    func test_C1_s02_retrieval_02_profileAndLimitSettersClamp() {
+        var profile = RankingProfile.default
+        profile.editorial.maximumPins = 6
+        XCTAssertEqual(profile.editorial.maximumPins, EditorialPolicy.pinCeiling, "at most 3 pins per query (section 8)")
+        profile.editorial.maximumPins = -1
+        XCTAssertEqual(profile.editorial.maximumPins, 0)
+        profile.rerank?.topN = 64
+        XCTAssertEqual(profile.rerank?.topN, RerankSpec.topNCeiling, "at most 32 reranked (section 7.4)")
+        profile.rerank?.topN = -1
+        XCTAssertEqual(profile.rerank?.topN, 1)
+        profile.rerank?.blend = 5
+        XCTAssertEqual(profile.rerank?.blend, 1)
+        profile.rerank?.blend = -0.5
+        XCTAssertEqual(profile.rerank?.blend, 0)
+
+        var limits = SearchLimits.default
+        limits.lexicalCandidates = 0
+        XCTAssertEqual(limits.lexicalCandidates, 1)
+        limits.prefixExpansions = 0
+        XCTAssertEqual(limits.prefixExpansions, 1)
+        limits.fuzzyCandidatesPerToken = -3
+        XCTAssertEqual(limits.fuzzyCandidatesPerToken, 0)
+        limits.semanticNeighbours = -1
+        XCTAssertEqual(limits.semanticNeighbours, 1)
+        limits.fusionEntriesPerChannel = 0
+        XCTAssertEqual(limits.fusionEntriesPerChannel, 1)
+        limits.retainedHits = -1
+        XCTAssertEqual(limits.retainedHits, 1)
+
+        var configuration = SearchEngineConfiguration.default
+        configuration.databasePageSize = 0
+        XCTAssertEqual(configuration.databasePageSize, 1, "LIMIT 0 would page forever")
+        configuration.breachesBeforeDisable = 0
+        XCTAssertEqual(configuration.breachesBeforeDisable, 1)
+        configuration.minimumQueryLength = 0
+        XCTAssertEqual(configuration.minimumQueryLength, 1)
+        configuration.minimumSemanticQueryLength = -2
+        XCTAssertEqual(configuration.minimumSemanticQueryLength, 1)
+        configuration.minimumFuzzyTokenLength = 0
+        XCTAssertEqual(configuration.minimumFuzzyTokenLength, 1)
+        configuration.scanThreshold = -5
+        XCTAssertEqual(configuration.scanThreshold, 0)
+    }
+
+    func test_C2_m01_text_index_05_zeroLimitsSetAfterInitDoNotTrapTheIndexedStrategy() async {
+        // "Switching prefix matching off" and "scoring no candidates" through the setters.
+        var configuration = TestSupport.configuration()
+        configuration.limits.prefixExpansions = 0
+        configuration.limits.lexicalCandidates = 0
+        let service = await TestSupport.indexedService(TestSupport.catalog, configuration: configuration)
+        let prefix = await TestSupport.final(service, "harb")
+        XCTAssertNotNil(prefix)
+        let exact = await TestSupport.final(service, "harbor")
+        XCTAssertNotNil(exact)
+        XCTAssertFalse(ids(exact).isEmpty, "at least one candidate is always scored")
+    }
+
+    // MARK: C2-m02-query-service-17 — a zero limit cannot page forever
+
+    func test_C2_m02_query_service_17_zeroLimitYieldsNoCursor() async throws {
+        var query = CatalogQuery(text: "harbor")
+        query.limit = 0
+        let scan = TestSupport.scanService(TestSupport.catalog)
+        let scanned = await TestSupport.final(scan, query)
+        XCTAssertEqual(scanned?.hits.count, 0)
+        XCTAssertNil(scanned?.nextCursor, "a page of zero hits cannot advance: there is no next page")
+
+        let indexed = await TestSupport.indexedService(TestSupport.catalog)
+        let final = await TestSupport.final(indexed, query)
+        XCTAssertEqual(final?.hits.count, 0)
+        XCTAssertNil(final?.nextCursor)
+        // A host paging until the cursor is nil terminates; a cursor it still holds does not loop.
+        let generation = try XCTUnwrap(final?.generation)
+        let page = try await indexed.page(after: SearchCursor(offset: 0), generation: generation)
+        XCTAssertNil(page.nextCursor)
+
+        let value = ScanIndex<CatalogSchema>(items: TestSupport.catalog, locale: Locale(identifier: "en"), configuration: TestSupport.configuration())
+        XCTAssertNil(value.snapshot(for: query).nextCursor)
+    }
 }
 
 // MARK: - Test doubles
+
+/// A strings catalog that records the languages it is asked to resolve. The resolver boundary is
+/// synchronous, so the record is guarded by a lock, as `RelevanceBlindSignals` does.
+final class CountingResolver: LocalizedStringResolving, @unchecked Sendable {
+    private let lock = NSLock()
+    private let languageOrder: [String]
+    private let strings: [String: [String: String]]
+    private var requested: [String] = []
+
+    init(languageOrder: [String], strings: [String: [String: String]]) {
+        self.languageOrder = languageOrder
+        self.strings = strings
+    }
+
+    /// Every language a key was resolved in, in call order.
+    var requestedLanguages: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return requested
+    }
+
+    func string(forKey key: String, table: String?, bundle: SearchBundleID, language: String) -> String? {
+        lock.lock()
+        requested.append(language)
+        lock.unlock()
+        return strings[language]?[key]
+    }
+
+    func languages(bundle: SearchBundleID, table: String?) -> [String] {
+        languageOrder
+    }
+}
 
 /// Forwards to a fake connection but can hold every read until the test lets it through, so a
 /// mutation can be placed deterministically inside a rebuild's database read: no sleeping.

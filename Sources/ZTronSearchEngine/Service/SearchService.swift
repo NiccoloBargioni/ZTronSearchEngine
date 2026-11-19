@@ -505,16 +505,15 @@ public actor SearchService<Schema: SearchSchema> {
     }
 
     private func snapshot(of state: Retained, from offset: Int, isFinal: Bool) async -> SearchSnapshot<Schema> {
-        let start = min(max(0, offset), state.documents.count)
-        let end = min(state.documents.count, start + max(0, state.query.limit))
-        let slice = state.documents[start..<end]
+        let page = SearchPipeline.page(count: state.documents.count, offset: offset, limit: state.query.limit)
+        let slice = state.documents[page.range]
         let descriptions = await describe(slice.map(\.id), matchTerms: state.matchTerms)
         return SearchSnapshot(
             query: state.query,
             generation: state.generation,
             phase: state.phase,
             hits: SearchPipeline.hits(slice, descriptions: descriptions, as: Schema.Kind.self),
-            nextCursor: isFinal && end < state.documents.count ? SearchCursor(offset: end) : nil,
+            nextCursor: isFinal ? page.nextCursor : nil,
             degraded: state.degraded,
             isFinal: isFinal,
             contextID: contextID
@@ -857,9 +856,11 @@ public actor SearchService<Schema: SearchSchema> {
     // MARK: Suggestions
 
     /// Autocomplete proposals for a typed prefix: titles that continue it, then vocabulary
-    /// terms that complete its last word. Empty below the minimum query length.
+    /// terms that complete its last word. Empty below the minimum query length. A picker shows a
+    /// handful; whatever `limit` says, at most ``maximumSuggestions`` come back.
     public func suggestions(for prefix: String, limit: Int) async -> [SearchSuggestion] {
         let typed = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        let limit = min(limit, Self.maximumSuggestions)
         guard limit > 0, typed.count >= configuration.minimumQueryLength || typed.contains(where: ScriptClass.isUnspaced) else { return [] }
         let language = languages.active
         let tokens = tokenizer.tokenize(prefix, language: language).filter { $0.kind == .word }
@@ -908,6 +909,9 @@ public actor SearchService<Schema: SearchSchema> {
         }
         return suggestions
     }
+
+    /// The most suggestions one call returns, whatever limit it was asked for.
+    public static var maximumSuggestions: Int { 1_024 }
 
     /// `true` when `title` holds `words` consecutively, the last one possibly as a prefix.
     private static func continues(_ title: [String], _ words: [String], lastIsPrefix: Bool) -> Bool {
