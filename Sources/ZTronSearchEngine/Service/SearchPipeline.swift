@@ -59,8 +59,9 @@ enum SearchPipeline {
             text: text,
             language: language,
             isEmpty: tooShort || nothingToMatch,
-            isSemanticEligible: hasFreeText && !parsed.isIdentifierOnly
-                && (parsed.characterCount >= configuration.minimumSemanticQueryLength || parsed.containsUnspacedScript)
+            // Section 9 rule 2 and section 10: shorter than the minimum, the semantic phase is
+            // skipped, in every script. Only the lexical minimum exempts unspaced scripts.
+            isSemanticEligible: hasFreeText && !parsed.isIdentifierOnly && parsed.characterCount >= configuration.minimumSemanticQueryLength
         )
     }
 
@@ -166,6 +167,9 @@ enum SearchPipeline {
     /// hit out of the head. Only the head is reordered; everything below keeps its fused order.
     static func reranked(_ documents: [FusedDocument], scores: [Float], spec: RerankSpec) -> [FusedDocument] {
         let headCount = min(spec.topN, documents.count, scores.count)
+        // A score that is not a number would break the ordering and the mapped scores: the
+        // fused order stands. The service reports the rerank as failed before it gets here.
+        guard scores.prefix(headCount).allSatisfy(\.isFinite) else { return documents }
         guard headCount > 1 else {
             var result = documents
             if headCount == 1 { result[0].channels.insert(.rerank) }
@@ -204,10 +208,19 @@ enum SearchPipeline {
     }
 
     /// The text a cross-encoder reads for a hit: title plus caption, or the first 64 tokens of
-    /// the text.
+    /// the text (section 7.4). Tokens are the tokenizer's words, so text in a script without
+    /// word spacing is cut like any other.
     static func passage(for document: SearchDocument) -> String {
         let headline = [document.title, document.caption].compactMap { SearchProjector.nonEmpty($0) }
         if !headline.isEmpty { return headline.joined(separator: "\n") }
-        return document.text.split(whereSeparator: \.isWhitespace).prefix(64).joined(separator: " ")
+        return passage(of: document.text, language: document.languages.text, tokens: 64)
+    }
+
+    static func passage(of text: String, language: String?, tokens limit: Int) -> String {
+        let words = TokenizerSession.threadLocal.tokenize(text, language: language).filter { $0.kind == .word }
+        guard words.count > limit, let end = words.dropFirst(limit - 1).first?.range.upperBound else {
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return String(text[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

@@ -37,9 +37,11 @@ public struct SearchLimits: Sendable, Hashable {
     public var prefixExpansions: Int {
         didSet { prefixExpansions = max(1, prefixExpansions) }
     }
-    /// Neighbours the semantic channel brings into fusion; at least 1. A query with hard
-    /// constraints asks the index for four times as many (200 at most), because the constraints
-    /// are applied to what comes back; the list fused is still this long at most.
+    /// Neighbours the semantic channel brings into fusion; at least 1. The neighbour search
+    /// cannot see the hard constraints, so when fewer than this many of a constrained query's
+    /// neighbours satisfy them, the index is asked again for four times as many, up to 16 times
+    /// this value; a query without constraints never asks for more than this, and the list fused
+    /// is still this long at most.
     public var semanticNeighbours: Int {
         didSet { semanticNeighbours = max(1, semanticNeighbours) }
     }
@@ -76,7 +78,9 @@ public struct SearchLimits: Sendable, Hashable {
 public enum SearchDiagnostic: Sendable, Hashable {
     /// A document's stored kind is unknown to the running build; the document was dropped.
     case unknownKind(id: SearchableID, rawKind: String)
-    /// A stored filter record is unknown to the running build; the record was ignored.
+    /// A stored filter record is unknown to the running build; the record was ignored. Reported
+    /// at projection for the item that carries it, and once per distinct record when a persisted
+    /// index is adopted, with ``persistedIndexID`` as the id.
     case unknownFilter(id: SearchableID, record: FilterRecord)
     /// Programmer error: an item's `Filter` type differs from the schema's; its filters were dropped.
     case filterTypeMismatch(id: SearchableID, itemFilter: String, schemaFilter: String)
@@ -108,6 +112,10 @@ public enum SearchDiagnostic: Sendable, Hashable {
     /// read, but a row moved across a page boundary by a concurrent delete may have been
     /// missed: call `refresh()` once the writes settle.
     case sourceChangedWhileReading(table: String)
+
+    /// The `id` of an ``unknownFilter(id:record:)`` found in a persisted index rather than on
+    /// one item.
+    public static let persistedIndexID = SearchableID("<persisted index>")
 
     /// `true` for the conditions the specification calls programmer errors (debug assertions).
     public var isProgrammerError: Bool {

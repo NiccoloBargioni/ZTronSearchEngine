@@ -94,7 +94,7 @@ extension SearchService {
             }
         }
         let hasDatabase = !databaseSources.isEmpty
-        let items = lastOccurrences(context.memoryItems)
+        let items = lastOccurrences(context.memoryItems, reporter: reporter)
         let wantsIndex: Bool
         switch context.strategy {
         case .scan: wantsIndex = false
@@ -130,6 +130,7 @@ extension SearchService {
            let data = try? FileIO.map(indexFileURL(in: directory, contextID: context.id)),
            let segment = try? IndexSegment(data: data),
            (try? LexicalIndex.validate(segment, expecting: metadata)) != nil {
+            reportUnknownFilterRecords(segment.filters, reporter: reporter)
             setup.storage = .indexed(LexicalIndex(segment: segment, metadata: metadata))
             var embeddings: [SearchableID: [Float]] = [:]
             if semantic != nil {
@@ -193,6 +194,16 @@ extension SearchService {
         return String(items.count, radix: 16) + "-" + String(sum, radix: 16) + "-" + String(mixed, radix: 16)
     }
 
+    /// Filter records of a persisted index that this build's `Schema.Filter` does not know
+    /// (section 4.1): each is logged once, under ``SearchDiagnostic/persistedIndexID``. A typed
+    /// query never produces such a record, so none of them matches; only the raw escape hatch of
+    /// a schema could, by equality on the record.
+    static func reportUnknownFilterRecords(_ records: [FilterRecord], reporter: DiagnosticReporter) {
+        for record in records where Schema.Filter(key: record.key, value: record.value) == nil {
+            reporter.report(.unknownFilter(id: SearchDiagnostic.persistedIndexID, record: record))
+        }
+    }
+
     /// The file of an indexed context: keyed by its id and `projectionVersion`.
     static func indexFileURL(in directory: URL, contextID: SearchContextID) -> URL {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
@@ -236,7 +247,7 @@ extension SearchService {
     private func replaceMemory(_ items: [AnySearchable<Schema.Kind>]) async {
         startObservers()
         let previous = Set(memoryPositions.keys)
-        memoryItems = Self.lastOccurrences(items)
+        memoryItems = Self.lastOccurrences(items, reporter: reporter)
         memoryPositions = Self.positions(of: memoryItems)
         let removed = Array(previous.subtracting(memoryPositions.keys))
         journal(.replace(memoryItems, removed: removed))
@@ -784,6 +795,7 @@ extension SearchService {
         let adoptedCount = await index.count
         guard strategy == .indexed || adoptedCount > configuration.scanThreshold else { return false }
         if case .database = indexStorage { databasePersistedRevision = await index.revision }
+        Self.reportUnknownFilterRecords(await index.storedFilterRecords(), reporter: reporter)
         storage = .indexed(index)
         languages = target
         tables = databaseSources.enumerated().flatMap { sourceIndex, source in

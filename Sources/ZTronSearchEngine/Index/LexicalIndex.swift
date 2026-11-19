@@ -177,6 +177,19 @@ public actor LexicalIndex {
         revision &+= 1
     }
 
+    /// Every distinct filter record the segments hold, live or not: what a loaded index is
+    /// checked against the running build's schema with (section 4.1).
+    func storedFilterRecords() -> [FilterRecord] {
+        var seen = Set<FilterRecord>()
+        var records: [FilterRecord] = []
+        for entry in entries {
+            for record in entry.segment.filters where seen.insert(record).inserted {
+                records.append(record)
+            }
+        }
+        return records
+    }
+
     /// The current index as one compact segment, for persistence outside a file.
     func compactedSegment() async -> IndexSegment? {
         await lock()

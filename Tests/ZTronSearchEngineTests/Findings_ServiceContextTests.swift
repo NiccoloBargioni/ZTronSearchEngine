@@ -623,6 +623,290 @@ final class Findings_ServiceContextTests: XCTestCase {
         XCTAssertNotNil(missing, "the context violates 'localizedStrings is required when any field is a localized key' (section 9.2): \(diagnostics)")
         XCTAssertEqual(missing?.isProgrammerError, true, "a debug assertion, like the other programmer errors")
     }
+
+    // MARK: C1-s01-contracts-07 — id collisions inside a context are reported
+
+    func test_C1_s01_contracts_07_idCollisionsInAContextAreReported() async {
+        let recorder = DiagnosticsRecorder()
+        let configuration = TestSupport.configuration(diagnostics: recorder.sink)
+        let clash: [AnySearchable<CatalogKind>] = [
+            AnySearchable(Tool(id: "dup", title: "Hammer", text: "A hammer for the harbor.")),
+            AnySearchable(MapItem(id: "dup", title: "Harbor", text: "The harbor and its hammer.")),
+        ]
+        // At creation, under both strategies, and on a wholesale replacement.
+        let scan = CatalogService(context: SearchContext(id: "scan", sources: [.memory(clash)], strategy: .scan, indexStorage: .inMemory), configuration: configuration)
+        let indexed = CatalogService(context: SearchContext(id: "indexed", sources: [.memory(clash)], strategy: .indexed, indexStorage: .inMemory), configuration: configuration)
+        let scanCount = await scan.count
+        let indexedCount = await indexed.count
+        XCTAssertEqual(scanCount, 1)
+        XCTAssertEqual(indexedCount, 1)
+        await scan.replace(items: clash)
+
+        // A later batch above 512 documents that reuses an id under another kind.
+        let big = await TestSupport.indexedService(tools(600), configuration: configuration)
+        let maps = (0..<600).map { MapItem(id: "m\($0)", title: "Map \($0)", text: "coast \($0)") } + [MapItem(id: "t7", title: "Impostor", text: "Claims a tool's id.")]
+        await big.index(maps)
+
+        let diagnostics = await recorder.finish()
+        let dup = diagnostics.filter { $0 == .duplicateID(id: "dup") }
+        XCTAssertEqual(dup.count, 3, "scan creation, indexed creation and replace(items:) each report the collision: \(diagnostics)")
+        XCTAssertTrue(diagnostics.contains(.duplicateID(id: "t7")), "a cross-kind collision in a batch above 512 documents is reported")
+        XCTAssertTrue(dup.allSatisfy(\.isProgrammerError), "a debug assertion (section 4)")
+    }
+
+    // MARK: C2-m02-query-service-14 — a non-finite cross-encoder score is a failed rerank
+
+    func test_C2_m02_query_service_14_aNonFiniteRerankScoreDegradesTheRerankInsteadOfPublishingNaN() async {
+        let semantic = StubSemantic()
+        await semantic.script("harbor", ["map-harbor", "image-harbor", "tip-doors"])
+        let reranker = StubReranker(enabled: true) { _, passages in
+            passages.indices.map { $0 == 1 ? Float.nan : Float(passages.count - $0) }
+        }
+        var configuration = TestSupport.configuration()
+        configuration.reranking = .on
+        let service = await TestSupport.indexedService(TestSupport.catalog, configuration: configuration, semantic: semantic, reranker: reranker)
+
+        let snapshots = await TestSupport.all(service, CatalogQuery(text: "harbor"))
+        let final = snapshots.last
+        XCTAssertEqual(final?.isFinal, true)
+        XCTAssertNotEqual(final?.phase, .reranked, "a reranker that answers NaN has failed; the fused order stands")
+        XCTAssertEqual(final?.degraded.contains(.rerank), true)
+        for hit in final?.hits ?? [] {
+            XCTAssertTrue(hit.score.isFinite, "\(hit.id) was published with score \(hit.score)")
+        }
+        let semanticSnapshot = snapshots.first { $0.phase == .semantic && !$0.isFinal }
+        XCTAssertEqual(final?.hits.map(\.id), semanticSnapshot?.hits.map(\.id), "the semantic order stands")
+
+        await reranker.setScorer { _, passages in passages.indices.map { $0 == 0 ? Float.infinity : 1 } }
+        let infinite = await TestSupport.final(service, "harbor")
+        XCTAssertEqual(infinite?.degraded.contains(.rerank), true)
+        XCTAssertTrue(infinite?.hits.allSatisfy { $0.score.isFinite } ?? false)
+    }
+
+    // MARK: C1-s02-retrieval-01 / C2-m03-semantic-13 — constrained semantic queries keep their matches
+
+    func test_C1_s02_retrieval_01_constrainedSemanticQueriesKeepTheirMatchesWithinTheBound() async {
+        // In the embedding space 230 maps outrank 30 tools; the words match nothing lexically.
+        let maps: [AnySearchable<CatalogKind>] = (0..<230).map { AnySearchable(MapItem(id: "m\($0)", title: "Map \($0)", text: "coast line \($0)")) }
+        let tools: [AnySearchable<CatalogKind>] = (0..<30).map { AnySearchable(Tool(id: "t\($0)", title: "Tool \($0)", text: "wrench \($0)")) }
+        let semantic = StubSemantic()
+        await semantic.script("ocean sunset", (maps + tools).map(\.searchID.rawValue))
+        let service = await TestSupport.indexedService(maps + tools, semantic: semantic)
+
+        var filtered = CatalogQuery(text: "ocean sunset", kinds: [.tool])
+        filtered.limit = 50
+        let hits = await TestSupport.final(service, filtered)
+        XCTAssertEqual(hits?.phase, .semantic)
+        XCTAssertEqual(Set(TestSupport.ids(hits)), Set(tools.map(\.searchID.rawValue)), "every semantic match that satisfies the hard constraint is kept (section 8)")
+        XCTAssertTrue(hits?.hits.allSatisfy { $0.kind == .tool } ?? false, "no hit violates the constraint")
+
+        // An unconstrained query asks the channel for the specification's 50 neighbours, once.
+        let before = await semantic.requestedLimits.count
+        var plain = CatalogQuery(text: "ocean sunset")
+        plain.limit = 50
+        let unconstrained = await TestSupport.final(service, plain)
+        XCTAssertEqual(unconstrained?.hits.count, 50)
+        let limits = await semantic.requestedLimits
+        XCTAssertEqual(Array(limits[before...]), [50], "section 10: 50 HNSW neighbours, no over-fetch without constraints")
+    }
+
+    // MARK: C1-s02-retrieval-04 — short unspaced-script queries skip the semantic phase
+
+    func test_C1_s02_retrieval_04_shortUnspacedQueriesSkipTheSemanticPhase() async {
+        let semantic = StubSemantic()
+        for text in ["港", "神殿", "沈んだ神殿"] { await semantic.script(text, ["map-harbor"]) }
+        let service = await TestSupport.indexedService(TestSupport.catalog, semantic: semantic)
+        for text in ["港", "神殿"] {
+            let snapshots = await TestSupport.all(service, CatalogQuery(text: text))
+            XCTAssertEqual(snapshots.count, 1, text)
+            XCTAssertEqual(snapshots.first?.phase, .lexical, text)
+            XCTAssertEqual(snapshots.first?.isFinal, true, text)
+            XCTAssertEqual(snapshots.first?.degraded.contains(.semantic), true, "\(text): shorter than 3 characters, the semantic phase is skipped with degraded set (section 9, rule 2)")
+        }
+        let encodes = await semantic.encodeCalls
+        XCTAssertEqual(encodes, 0, "a query shorter than 3 characters is never encoded (section 10)")
+        let long = await TestSupport.all(service, CatalogQuery(text: "沈んだ神殿"))
+        XCTAssertEqual(long.last?.phase, .semantic, "three characters or more: the semantic phase runs")
+        XCTAssertEqual(long.last?.degraded.contains(.semantic), false)
+    }
+
+    // MARK: C1-s02-retrieval-05 — the rerank passage of unspaced text is bounded
+
+    func test_C1_s02_retrieval_05_rerankPassageOfUnspacedTextIsTheFirstSixtyFourTokens() {
+        let sentence = "神殿の地図と宝箱の出現場所。"
+        let japanese = String(repeating: sentence, count: 180)
+        let document = SearchDocument(id: "ja", kind: "tip", text: japanese, languages: SearchFieldLanguages(uniform: "ja"))
+        let passage = SearchPipeline.passage(for: document)
+        XCTAssertLessThan(passage.count, japanese.count, "the passage is the first 64 tokens, not the whole text (section 7.4)")
+        XCTAssertLessThanOrEqual(passage.count, 64 * 4, "a token of Japanese is a few characters")
+        XCTAssertGreaterThan(passage.count, 32)
+        XCTAssertTrue(japanese.hasPrefix(passage))
+
+        let thai = String(repeating: "ตลาดน้ำริมคลองยามเช้า", count: 120)
+        let thaiPassage = SearchPipeline.passage(for: SearchDocument(id: "th", kind: "tip", text: thai, languages: SearchFieldLanguages(uniform: "th")))
+        XCTAssertLessThan(thaiPassage.count, thai.count)
+
+        // Latin text: still the first 64 words, and a short text is left whole.
+        let words = (0..<200).map { "w\($0)" }
+        let latin = SearchDocument(id: "la", kind: "tip", text: words.joined(separator: " "))
+        XCTAssertEqual(SearchPipeline.passage(for: latin), words.prefix(64).joined(separator: " "))
+        XCTAssertEqual(SearchPipeline.passage(for: SearchDocument(id: "s", kind: "tip", text: "a short text")), "a short text")
+    }
+
+    // MARK: C1-s01-contracts-06 — a locale change and the search in flight
+
+    func test_C1_s01_contracts_06_localeChangeCancelsTheSearchInFlightWhileNewSearchesUseTheOldIndex() async {
+        // Section 5.7 ("in-flight and new searches keep using the old index until the swap") and
+        // the liveness table of section 11 ("search tasks are cancelled on dismissal, reset and
+        // locale change") disagree about the search in flight; the liveness table decides. The
+        // stream in flight ends without a final snapshot, every search started during the rebuild
+        // is answered from the old index, and the rebuild is a new generation.
+        var items = TestSupport.catalog
+        items.append(AnySearchable(Tool(id: "probe", title: "Zyxquartz beacon", text: "The same in every language.")))
+        let service = await TestSupport.indexedService(items, configuration: TestSupport.configuration(lexicalDebounce: 0.2))
+        let inFlight = await service.results(for: CatalogQuery(text: "harbor"))
+        async let rebuild: Void = service.setLocale(Locale(identifier: "de"))
+        var received = 0
+        for await _ in inFlight { received += 1 }
+        XCTAssertEqual(received, 0, "the search in flight is cancelled and ends without a final snapshot")
+        let during = await TestSupport.final(service, "zyxquartz")
+        XCTAssertEqual(TestSupport.ids(during), ["probe"], "a search started while the rebuild runs is answered")
+        await rebuild
+        let after = await TestSupport.final(service, "zyxquartz")
+        XCTAssertEqual(TestSupport.ids(after), ["probe"])
+        let languages = await service.resolvedLanguages
+        XCTAssertEqual(languages.active, "de")
+    }
+
+    // MARK: C1-s01-contracts-10 — unknown filter records of an adopted index are logged
+
+    func test_C1_s01_contracts_10_unknownFilterRecordsOfAnAdoptedIndexAreLogged() async throws {
+        let directory = TestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let recorder = DiagnosticsRecorder()
+        let configuration = TestSupport.configuration(diagnostics: recorder.sink)
+        let languages = ResolvedLanguages(locale: configuration.locale, configuration: configuration)
+        let unknown = FilterRecord(key: "platform", value: "vr")
+        func withUnknownRecord(_ documents: [SearchDocument], on id: SearchableID) -> [SearchDocument] {
+            documents.map { document in
+                guard document.id == id else { return document }
+                return SearchDocument(
+                    id: document.id, kind: document.kind, language: document.language, title: document.title, text: document.text,
+                    keywords: document.keywords, filters: document.filters + [unknown], languages: document.languages
+                )
+            }
+        }
+
+        // A memory context whose file was written by a build that knew another platform.
+        let items = tools(600)
+        let documents = withUnknownRecord(CatalogService.project(items, languages: languages, reporter: DiagnosticReporter(configuration)).documents, on: "t5")
+        let index = LexicalIndex()
+        await index.upsert(documents)
+        await index.setMetadata(CatalogService.indexMetadata(languages: languages, semantic: nil, fingerprint: CatalogService.fingerprint(of: items)))
+        try await index.save(to: CatalogService.indexFileURL(in: directory, contextID: "catalog"))
+        let memory = CatalogService(context: SearchContext(id: "catalog", sources: [.memory(items)], indexStorage: .files(directory)), configuration: configuration)
+        let stored = await memory.document(for: "t5")
+        XCTAssertEqual(stored?.filters.contains(unknown), true, "the file was adopted")
+
+        // A database context whose persisted index holds the same record.
+        let connection = await connection(rows: 600)
+        let rows = withUnknownRecord(
+            (1...600).map { SearchDocument(id: SearchableID("tools#\($0)"), kind: "tool", language: "en", title: "Tool \($0)", text: "Body of tool number word\($0)x.", filters: [FilterRecord(key: "platform", value: "ios")]) },
+            on: "tools#9"
+        )
+        let persisted = LexicalIndex()
+        await persisted.upsert(rows)
+        await persisted.setMetadata(CatalogService.indexMetadata(languages: languages, semantic: nil, fingerprint: ""))
+        try await persisted.save(to: CatalogService.indexFileURL(in: directory, contextID: "tools-screen"))
+        let database = CatalogService(
+            context: SearchContext(id: "tools-screen", sources: [.database(connection, [toolsSource()])], indexStorage: .files(directory)),
+            configuration: configuration
+        )
+        await database.waitUntilReady()
+
+        let diagnostics = await recorder.finish()
+        let logged = diagnostics.filter { if case .unknownFilter(_, let record) = $0 { return record == unknown } else { return false } }
+        XCTAssertEqual(logged.count, 2, "section 4.1: an unknown filter record in a loaded index is logged, once per adoption: \(diagnostics)")
+    }
+
+    // MARK: Measurements (release build, ZTRON_MEASURE=1)
+
+    func test_measure_fingerprintCostOn100kSyntheticItems() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["ZTRON_MEASURE"] != nil, "a measurement for the report; run in a release build with ZTRON_MEASURE=1")
+        let items = SyntheticCorpus.combined(seed: 7, count: 100_000)
+        let languages = ResolvedLanguages(locale: Locale(identifier: "en"), configuration: TestSupport.configuration())
+        func seconds(_ work: () -> Void) -> Double {
+            let start = DispatchTime.now().uptimeNanoseconds
+            work()
+            return Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
+        }
+        var fingerprint = Double.infinity
+        for _ in 0..<5 { fingerprint = min(fingerprint, seconds { _ = CatalogService.fingerprint(of: items) }) }
+        let projection = seconds { _ = CatalogService.project(items, languages: languages, reporter: DiagnosticReporter(TestSupport.configuration())) }
+        print(String(format: "MEASURE fingerprint of %d items: %.1f ms (best of 5); projection of the same items: %.1f ms", items.count, fingerprint * 1000, projection * 1000))
+    }
+
+    func test_measure_rowProjectionOf10kRowsWith5Languages() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["ZTRON_MEASURE"] != nil, "a measurement for the report; run in a release build with ZTRON_MEASURE=1")
+        let languages = ["en", "it", "ja", "de", "fr"]
+        var strings: [String: [String: String]] = [:]
+        for language in languages {
+            var table: [String: String] = [:]
+            for id in 1...10_000 {
+                table["t.\(id)"] = "Title \(id) in \(language)"
+                table["b.\(id)"] = "Body of row \(id) in \(language), a few more words to tokenize."
+                table["k.\(id)"] = "alpha\(id % 50), beta\(id % 70), \(language)"
+            }
+            strings[language] = table
+        }
+        let connection = FakeSearchDatabaseConnection()
+        await connection.createTable("rows", columns: ["id", "title_key", "body_key", "tags_key", "updated"])
+        await connection.insert(into: "rows", rows: (1...10_000).map {
+            ["id": .int(Int64($0)), "title_key": .text("t.\($0)"), "body_key": .text("b.\($0)"), "tags_key": .text("k.\($0)"),
+             "updated": .text("2026-11-05T10:00:00.250")]
+        })
+        let source = SearchTableSource<CatalogSchema>(
+            table: .identifier("rows"), id: .column("id"), kind: .tool,
+            fields: [
+                SearchStringField(role: .title, expression: .column("title_key"), encoding: .localizedKey(table: "T", bundle: .main)),
+                SearchStringField(role: .text, expression: .column("body_key"), encoding: .localizedKey(table: "T", bundle: .main)),
+                SearchStringField(role: .keywords, expression: .column("tags_key"), encoding: .localizedKey(table: "T", bundle: .main), separator: ","),
+            ],
+            updatedAt: .column("updated")
+        )
+        // `.all` resolves every catalog language, which is what the projector did for every
+        // configuration before the fix; `.none` resolves the base language only.
+        for (label, secondary) in [("all 5 languages (the former cost)", SecondaryLanguages.all), ("needed languages only", .none)] {
+            var best = Double.infinity
+            for _ in 0..<3 {
+                let resolver = CountingResolver(languageOrder: languages, strings: strings)
+                let start = DispatchTime.now().uptimeNanoseconds
+                let service = CatalogService(
+                    context: SearchContext(id: "rows", sources: [.database(connection, [source])], localizedStrings: resolver, indexStorage: .inMemory),
+                    configuration: TestSupport.configuration(secondary: secondary)
+                )
+                await service.waitUntilReady()
+                best = min(best, Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9)
+                let count = await service.count
+                XCTAssertEqual(count, 10_000)
+                print(String(format: "MEASURE 10k rows, 3 keyed fields, %@: %.0f ms (resolver calls %d)", label, best * 1000, resolver.requestedLanguages.count))
+            }
+        }
+    }
+
+    func test_measure_textDateParsingOf10kValues() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["ZTRON_MEASURE"] != nil, "a measurement for the report; run in a release build with ZTRON_MEASURE=1")
+        let values = (0..<10_000).map { SearchBindingValue.text($0 % 2 == 0 ? "2026-11-05T10:00:00.250" : "2026-11-05 10:00:00") }
+        func seconds(_ work: () -> Void) -> Double {
+            let start = DispatchTime.now().uptimeNanoseconds
+            work()
+            return Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
+        }
+        let uncached = seconds { for value in values { _ = value.dateValue } }
+        var parser = SearchDateParser()
+        let cached = seconds { for value in values { _ = value.dateValue(using: &parser) } }
+        print(String(format: "MEASURE 10k text dates: formatter per value %.0f ms (%.0f us/value); one parser per pass %.0f ms (%.1f us/value)", uncached * 1000, uncached * 1e5, cached * 1000, cached * 1e5))
+    }
 }
 
 // MARK: - Test doubles
