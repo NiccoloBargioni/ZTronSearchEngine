@@ -45,19 +45,35 @@ public final class ZTronChatModel<Schema: SearchSchema>: ObservableObject {
     private var preparation: Task<Void, Never>?
     private var generation: Task<Void, Never>?
     private var turn: UInt64 = 0
+    private var preparationGeneration: UInt64 = 0
     private var didPrepare = false
+    /// Most entries the transcript keeps; the oldest exchanges go first.
+    public let transcriptLimit: Int
 
-    /// - Parameter chat: the facade's chat service. `nil` when either boundary is absent, for
-    ///   example below iOS 17 where no runtime is linked: readiness is then
-    ///   `.unavailable(.device)` and the host shows no entry point.
+    /// Entries the transcript keeps by default: 300. The default prompt budget of the chat
+    /// service (4,096 - 512 - 64 = 3,520 tokens) fits at most 270 history messages of one token
+    /// each once the template's 12 tokens per message are counted, so 300 entries hold everything
+    /// a prompt can ever carry, with a margin; the service's own session history is not affected.
+    public static var defaultTranscriptLimit: Int { 300 }
+
+    /// `true` while a preparation started by ``prepare(policy:)`` is being observed.
+    var isPreparing: Bool { preparation != nil }
+
+    /// - Parameters:
+    ///   - chat: the facade's chat service. `nil` when either boundary is absent, for example
+    ///     below iOS 17 where no runtime is linked: readiness is then `.unavailable(.device)`
+    ///     and the host shows no entry point.
+    ///   - transcriptLimit: most entries the transcript keeps, at least 2.
     public init(
         chat: ChatService<Schema>?,
         system: String? = nil,
-        grounding: ChatGrounding<Schema.Kind> = .corpus(topK: 6, kinds: nil)
+        grounding: ChatGrounding<Schema.Kind> = .corpus(topK: 6, kinds: nil),
+        transcriptLimit: Int = ZTronChatModel.defaultTranscriptLimit
     ) {
         self.chat = chat
         self.system = system
         self.grounding = grounding
+        self.transcriptLimit = max(2, transcriptLimit)
         readiness = chat == nil ? .unavailable(.device) : .checking
         if let chat {
             // The device gate is known without touching the asset provider.
@@ -77,17 +93,34 @@ public final class ZTronChatModel<Schema: SearchSchema>: ObservableObject {
     }
 
     /// Makes the model ready under a download policy, publishing every step.
+    ///
+    /// A preparation that is still running is joined, not restarted: a re-appearing screen calls
+    /// this again during a download, and the download must go on (specification sections 14.1
+    /// and 14.4). Once the previous preparation ended, in `.ready` or `.unavailable`, a new call
+    /// starts over, which is how a retry works.
     public func prepare(policy: DownloadPolicy) {
         guard let chat else { return }
         didPrepare = true
         gateCheck?.cancel()
-        preparation?.cancel()
+        if preparation != nil {
+            switch readiness {
+            case .ready, .unavailable:
+                // Ended, its task about to clear itself: a retry starts over.
+                preparation?.cancel()
+            case .checking, .downloading, .loading:
+                return
+            }
+        }
+        preparationGeneration &+= 1
+        let generation = preparationGeneration
         preparation = Task { [weak self] in
             for await state in await chat.prepare(policy: policy) {
                 guard let self, !Task.isCancelled else { return }
                 self.readiness = state
             }
-            self?.preparation = nil
+            // Only the task that is still the current one may clear the reference.
+            guard let self, self.preparationGeneration == generation else { return }
+            self.preparation = nil
         }
     }
 
@@ -101,6 +134,7 @@ public final class ZTronChatModel<Schema: SearchSchema>: ObservableObject {
         transcript.append(ChatTranscriptEntry(role: .user, text: text))
         let answer = ChatTranscriptEntry<Schema.Kind>(role: .assistant, text: "")
         transcript.append(answer)
+        trimTranscript()
         isGenerating = true
 
         generation = Task { [weak self] in
@@ -138,6 +172,16 @@ public final class ZTronChatModel<Schema: SearchSchema>: ObservableObject {
         if let existing = session { return existing }
         session = created
         return created
+    }
+
+    /// Drops the oldest entries past `transcriptLimit`, whole exchanges at a time, so the
+    /// transcript always opens on a user message. The newest exchange is always kept.
+    private func trimTranscript() {
+        guard transcript.count > transcriptLimit else { return }
+        transcript.removeFirst(transcript.count - transcriptLimit)
+        while transcript.count > 2, transcript.first?.role != .user {
+            transcript.removeFirst()
+        }
     }
 
     private func apply(_ event: ChatEvent<Schema.Kind>, to id: UUID) {
