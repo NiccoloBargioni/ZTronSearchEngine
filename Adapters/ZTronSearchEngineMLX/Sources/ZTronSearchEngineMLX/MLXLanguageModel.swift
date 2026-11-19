@@ -249,10 +249,6 @@ public actor MLXLanguageModel: LocalLanguageModel {
             let validated = try ModelDirectory(validating: directory)
             let generationConfig = try AssetGenerationConfig.load(from: validated.url)
 
-            if let limit = tuning.bufferCacheLimit {
-                MLX.Memory.cacheLimit = limit
-            }
-
             // The tokenizer loads while mlx-swift-lm reads the weights.
             let tokenizerTask = Task<any MLXLMCommon.Tokenizer, Error>.detached {
                 if let tokenizer = await standby?.value {
@@ -265,12 +261,13 @@ public actor MLXLanguageModel: LocalLanguageModel {
             do {
                 context = try await loader.load(
                     from: validated.url,
-                    using: SharedTokenizerLoader(task: tokenizerTask)
+                    using: SharedTokenizerLoader(task: tokenizerTask),
+                    bufferCacheLimit: tuning.bufferCacheLimit
                 )
             } catch {
                 guard pendingLoad?.id == id else {
                     // Overtaken while reading: whatever ended the read, the outcome is moot.
-                    MLX.Memory.clearCache()
+                    loader.releaseBuffers()
                     throw MLXLanguageModelError.loadSuperseded
                 }
                 if let error = error as? MLXLanguageModelError {
@@ -282,7 +279,7 @@ public actor MLXLanguageModel: LocalLanguageModel {
             guard pendingLoad?.id == id else {
                 // `unload()` or another `load` ran while the weights were being read. The context
                 // dies with this scope; hand its buffers back.
-                MLX.Memory.clearCache()
+                loader.releaseBuffers()
                 throw MLXLanguageModelError.loadSuperseded
             }
 
@@ -337,7 +334,7 @@ public actor MLXLanguageModel: LocalLanguageModel {
             return
         }
         loaded = nil
-        MLX.Memory.clearCache()
+        loader.releaseBuffers()
     }
 
     /// `true` while a model is loaded.
@@ -572,16 +569,37 @@ public actor MLXLanguageModel: LocalLanguageModel {
 }
 
 /// Reads a model directory into a `ModelContext`: the configuration, the weights and the tokenizer
-/// (through the loader it is handed). The runtime uses mlx-swift-lm's factory; the unit tests stand
-/// in a reader that needs no weights and never reaches MLX.
+/// (through the loader it is handed), and owns the MLX memory calls that go with a read. The
+/// runtime uses mlx-swift-lm's factory; the unit tests stand in a reader that needs no weights
+/// and never reaches MLX, which a build without the Metal shaders cannot even initialise.
 protocol ModelContextLoading: Sendable {
-    func load(from directory: URL, using tokenizerLoader: any MLXLMCommon.TokenizerLoader) async throws -> sending ModelContext
+    /// Reads the model. `bufferCacheLimit`, when not `nil`, is applied to MLX's buffer cache
+    /// before the read.
+    func load(
+        from directory: URL,
+        using tokenizerLoader: any MLXLMCommon.TokenizerLoader,
+        bufferCacheLimit: Int?
+    ) async throws -> sending ModelContext
+
+    /// Hands the buffers of a context that died back: MLX's buffer cache is emptied.
+    func releaseBuffers()
 }
 
 /// mlx-swift-lm's `LLMModelFactory`.
 struct FactoryModelContextLoader: ModelContextLoading {
-    func load(from directory: URL, using tokenizerLoader: any MLXLMCommon.TokenizerLoader) async throws -> sending ModelContext {
-        try await LLMModelFactory.shared.load(from: directory, using: tokenizerLoader)
+    func load(
+        from directory: URL,
+        using tokenizerLoader: any MLXLMCommon.TokenizerLoader,
+        bufferCacheLimit: Int?
+    ) async throws -> sending ModelContext {
+        if let bufferCacheLimit {
+            MLX.Memory.cacheLimit = bufferCacheLimit
+        }
+        return try await LLMModelFactory.shared.load(from: directory, using: tokenizerLoader)
+    }
+
+    func releaseBuffers() {
+        MLX.Memory.clearCache()
     }
 }
 
