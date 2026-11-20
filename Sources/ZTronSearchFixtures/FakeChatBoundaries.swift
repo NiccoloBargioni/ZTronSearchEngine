@@ -21,6 +21,8 @@ public actor FakeLanguageModel: LocalLanguageModel {
     private var failsLoad = false
     private var failsAfterTokens: Int?
     private var unloadCancelsGenerations = false
+    private var loadIgnoresCancellation = false
+    private var reportedGeneratedTokens: Int?
     /// The generations running now, by the id their stream was created with.
     private var generations: [UUID: Task<Void, Never>] = [:]
     /// Streams dropped before their generation was launched.
@@ -80,6 +82,15 @@ public actor FakeLanguageModel: LocalLanguageModel {
     /// Whether `unload()` interrupts the generations in flight, as the MLX runtime does: their
     /// streams then yield `.usage` and `.finished(.cancelled)` and end normally. Off by default.
     public func setUnloadCancelsGenerations(_ cancels: Bool) { unloadCancelsGenerations = cancels }
+
+    /// Whether a load runs for its whole delay however the calling task is cancelled, as a
+    /// runtime that cannot abort reading its weights (MLX) does. Off by default: the fake's load
+    /// then honours cancellation through `Task.sleep`.
+    public func setLoadIgnoresCancellation(_ ignores: Bool) { loadIgnoresCancellation = ignores }
+
+    /// The token count `.usage` reports for every generation instead of the number of deltas,
+    /// for a runtime that delivers several tokens in one delta. `nil` restores the count of deltas.
+    public func setReportedGeneratedTokens(_ count: Int?) { reportedGeneratedTokens = count }
     /// A generation throws after this many deltas. `nil` = never.
     public func setFailsAfterTokens(_ count: Int?) { failsAfterTokens = count }
     public func resetRequests() { requests = [] }
@@ -88,7 +99,17 @@ public actor FakeLanguageModel: LocalLanguageModel {
 
     public func load(from directory: URL) async throws {
         loadCalls += 1
-        if loadDelay > 0 { try await Task.sleep(nanoseconds: loadDelay) }
+        if loadDelay > 0 {
+            if loadIgnoresCancellation {
+                // Reading the weights cannot be aborted: wait the delay out in slices.
+                let deadline = DispatchTime.now().uptimeNanoseconds + loadDelay
+                while DispatchTime.now().uptimeNanoseconds < deadline {
+                    try? await Task.sleep(nanoseconds: 5_000_000)
+                }
+            } else {
+                try await Task.sleep(nanoseconds: loadDelay)
+            }
+        }
         if failsLoad { throw Failure("load failed") }
         loadedDirectories.append(directory)
         isLoaded = true
@@ -130,6 +151,8 @@ public actor FakeLanguageModel: LocalLanguageModel {
         let failsAfterTokens: Int?
         let promptTokens: Int
         let isLoaded: Bool
+        /// What `.usage` reports as generated, when it is not the number of deltas.
+        let reportedGenerated: Int?
     }
 
     private typealias Continuation = AsyncThrowingStream<GenerationEvent, Error>.Continuation
@@ -168,12 +191,12 @@ public actor FakeLanguageModel: LocalLanguageModel {
                 generated += 1
                 if script.tokenDelay > 0 { try await Task.sleep(nanoseconds: script.tokenDelay) }
             }
-            continuation.yield(.usage(prompt: script.promptTokens, generated: generated))
+            continuation.yield(.usage(prompt: script.promptTokens, generated: script.reportedGenerated ?? generated))
             continuation.yield(.finished(stop))
             _ = end(id, cancelled: false)
             continuation.finish()
         } catch is CancellationError {
-            continuation.yield(.usage(prompt: script.promptTokens, generated: generated))
+            continuation.yield(.usage(prompt: script.promptTokens, generated: script.reportedGenerated ?? generated))
             continuation.yield(.finished(.cancelled))
             // A generation the runtime's own unload interrupted ends normally, as MLX's does; one
             // whose consumer went away ends with the error.
@@ -197,7 +220,8 @@ public actor FakeLanguageModel: LocalLanguageModel {
         let counter = tokenCounter ?? { Self.tokens(in: $0) }
         return Script(
             deltas: deltas, tokenDelay: tokenDelay, firstTokenDelay: firstTokenDelay, failsAfterTokens: failsAfterTokens,
-            promptTokens: request.messages.reduce(0) { $0 + counter($1.content) }, isLoaded: isLoaded
+            promptTokens: request.messages.reduce(0) { $0 + counter($1.content) }, isLoaded: isLoaded,
+            reportedGenerated: reportedGeneratedTokens
         )
     }
 
@@ -235,6 +259,7 @@ public actor FakeModelAssetProvider: ModelAssetProviding {
 
     public nonisolated let directory: URL
     private var available: Bool
+    private var availabilityOverride: ModelAssetAvailability?
     private var verifiedBytes: Int64 = 0
     private var lastProgress: Int64 = 0
     private var scripts: [[Step]] = []
@@ -267,12 +292,18 @@ public actor FakeModelAssetProvider: ModelAssetProviding {
 
     public func setStepDelay(seconds: Double) { stepDelay = UInt64(seconds * 1_000_000_000) }
 
+    /// What `availability(of:)` answers instead of what the fake holds, for example the
+    /// `.failed(.offline)` a provider reports after an earlier fetch failed. `nil` restores the
+    /// fake's own answer. Fetching is not affected.
+    public func setAvailabilityOverride(_ availability: ModelAssetAvailability?) { availabilityOverride = availability }
+
     public func downloadedBytes() -> Int64 { verifiedBytes }
 
     // MARK: Boundary
 
     public func availability(of asset: ModelAsset) async -> ModelAssetAvailability {
         availabilityCalls += 1
+        if let availabilityOverride { return availabilityOverride }
         if available { return .available(directory) }
         if isFetching { return .downloading(bytes: verifiedBytes, of: asset.totalBytes) }
         return .missing
