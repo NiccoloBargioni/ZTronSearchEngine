@@ -34,6 +34,16 @@ public final class ZTronSearchResultsModel<Schema: SearchSchema>: ObservableObje
     private let backend: Backend
     /// Bumped by every change of query: the model's own generation.
     private var revision: UInt64 = 0
+    /// The configured page size (`pageSize`), kept apart from the query so that `reset()` and
+    /// a restarted search keep it (C2-m04-ui-02).
+    private var pageLimit = SearchQuery<Schema>(text: "").limit
+    /// How the current query was started, so that it can be started again the same way.
+    private var trigger: SearchTrigger = .typing
+    /// A query was started since init or the last reset.
+    private var hasStarted = false
+    /// The current query was already run once more after its stream ended without a final
+    /// snapshot (C1-s04-ui-13).
+    private var retriedAfterEarlyEnd = false
     private var searchTask: Task<Void, Never>?
     private var pageTask: Task<Void, Never>?
     /// Generation of the service snapshot the cursor belongs to.
@@ -64,7 +74,7 @@ public final class ZTronSearchResultsModel<Schema: SearchSchema>: ObservableObje
     /// generation. Returns early when the query did not change, so re-renders cost nothing.
     public func update(text: String, tokens: [ZTronSearchToken<Schema>]) {
         var next = SearchQuery<Schema>(text: text, tokens: tokens)
-        next.limit = query.limit
+        next.limit = pageLimit
         guard next != query else { return }
         start(next, trigger: .typing)
     }
@@ -74,10 +84,20 @@ public final class ZTronSearchResultsModel<Schema: SearchSchema>: ObservableObje
         start(query, trigger: .submit)
     }
 
-    /// Hits per page. Changing it takes effect with the next query.
+    /// Hits per page. Changing it runs the current query again at the new size: every snapshot
+    /// of a stream carries the limit it was started with, so the one in flight could never
+    /// publish at the new size, and an idle query shows the old page. `reset()` keeps the size.
     public var pageSize: Int {
-        get { query.limit }
-        set { query.limit = max(1, newValue) }
+        get { pageLimit }
+        set {
+            let size = max(1, newValue)
+            guard size != pageLimit else { return }
+            pageLimit = size
+            guard hasStarted else { return }
+            var next = query
+            next.limit = size
+            start(next, trigger: trigger)
+        }
     }
 
     /// Cancels everything in flight and clears the results.
@@ -87,6 +107,9 @@ public final class ZTronSearchResultsModel<Schema: SearchSchema>: ObservableObje
         searchTask = nil
         cancelPaging()
         query = SearchQuery<Schema>(text: "")
+        query.limit = pageLimit
+        hasStarted = false
+        retriedAfterEarlyEnd = false
         hits = []
         phase = nil
         degraded = []
@@ -98,10 +121,13 @@ public final class ZTronSearchResultsModel<Schema: SearchSchema>: ObservableObje
         }
     }
 
-    private func start(_ next: SearchQuery<Schema>, trigger: SearchTrigger) {
+    private func start(_ next: SearchQuery<Schema>, trigger: SearchTrigger, isRetry: Bool = false) {
         revision &+= 1
         let revision = revision
         query = next
+        self.trigger = trigger
+        hasStarted = true
+        if !isRetry { retriedAfterEarlyEnd = false }
         searchTask?.cancel()
         // A query change cancels any page in flight and clears the cursor.
         cancelPaging()
@@ -146,8 +172,28 @@ public final class ZTronSearchResultsModel<Schema: SearchSchema>: ObservableObje
         apply(snapshot, revision: revision)
     }
 
+    /// Ends the current stream as if the service had finished it without a final snapshot.
+    /// For tests of the UI boundary.
+    func streamEndedForTesting() {
+        streamEnded(revision: revision)
+    }
+
+    /// The stream of the current query finished while the model was still loading: no final
+    /// snapshot came. The service does that when it cancels on its own (a locale change) or
+    /// swallows a lexical failure, and what is published then belongs to an earlier query or
+    /// phase. The query is run once more; if that ends early too, nothing stale is left on
+    /// screen as settled (C1-s04-ui-13).
     private func streamEnded(revision: UInt64) {
         guard revision == self.revision, isLoading else { return }
+        if !retriedAfterEarlyEnd {
+            retriedAfterEarlyEnd = true
+            start(query, trigger: trigger, isRetry: true)
+            return
+        }
+        if !hits.isEmpty { hits = [] }
+        if phase != nil { phase = nil }
+        if !degraded.isEmpty { degraded = [] }
+        cancelPaging()
         isLoading = false
     }
 
