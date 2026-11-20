@@ -591,3 +591,151 @@ without a commit here.
 - `PrefetchHandle.cancel(after:)` is `package`-only. A public ordered release would let the
   bridge replace a hold without relying on the claim window between the new group's registration
   and its join.
+
+---
+
+# Second verification (TWO_LENS_VERIFICATION_2026-11-20.md)
+
+23 entries have their primary file under the two adapters (7 medium, 15 low, 1 info). Worked in
+severity order on the same branch; ZTronAssetKit stayed read-only. Machine shared with other
+agents; `uptime` load averages between 3 and 206 during this work. Nothing in the report's
+"Refuted findings" table was chased (it includes AG1-08, the unreported-writes list the spec
+allows).
+
+New tests: the `test_D…` methods in `Findings_SQLiteTests.swift` and `Findings_AssetKitTests.swift`,
+adapted from the report's probes. SQLite suite: 93 debug tests (2 release-only skipped), TSan clean,
+0 warnings. AssetKit suite: 120 debug tests, TSan clean (120, no ThreadSanitizer report), 0 warnings.
+
+Final runs on the finished code (2026-11-20, `uptime` shown): SQLite debug 93/0 (load 9.7); AssetKit
+debug 120/0 and TSan 120/0 with no report (load 9.7–9.8, 33 s and 31 s); SQLite release targets
+alone at load 4.9–5.0: context creation 151.5 ms (budget 250 ms here), one page p95 4.23 ms (6.67),
+incremental upsert p95 5.16 ms (8.33), round trip write 8.1 ms / load 1.75 ms (66.7 / 41.7), all
+within; adapter share of commit-to-searchable p95 3.1 ms: hooks+publication p95 0.023 ms, read 100
+rows p95 0.146 ms. The same release run made while the AssetKit TSan suite ran concurrently (load
+~10–11, my own contention) measured 482 ms and 248 ms, over; nothing was loosened, the targets were
+rerun alone.
+
+| D-id | sev | lens | pkg | test | failed before? | status |
+|---|---|---|---|---|---|---|
+| D21 | medium | both | SQLite | `test_D21_aViewSourceHearsOfChangesToItsTable` | no (already fixed) | covered by C2-m05-adapters-03 |
+| D44 | medium | A | AssetKit | `test_D44_aReFetchResumesWithinTheFile` | no (already fixed) | covered by C2-m05-adapters-02 |
+| D45 | medium | A | AssetKit | n.a. | n.a. | not fixable here (ZTronAssetKit feature); documented |
+| D46 | medium | A | AssetKit | n.a. | n.a. | not fixable here (ZTronAssetKit `NetworkAccess` per request); documented |
+| D61 | medium | A | AssetKit | n.a. | n.a. | documented limit (verified by provenance, not re-hashed) |
+| D162 | medium | B | SQLite | `test_D162_dropAndRecreateLeavesNoGhost`, `test_D162_dropLeavesNoRows` | yes (drop/recreate ghosts); rowid half covered by C2-m05-adapters-07 | fixed |
+| D168 | medium | B | AssetKit | `test_D168_evictDuringATransferLeavesNothingStored` | yes | fixed |
+| D29 | low | both | SQLite/CI | n.a. | n.a. | CI is the gates agent's; release command + profile already in this report |
+| D79 | low | A | AssetKit | n.a. | n.a. | documented (ZTronAssetKit fetches the manifest on the bulk lane) |
+| D118 | low | A | SQLite | count side via `test_D236_…` | yes (binds/reads cut at NUL) | documented in README; binding-count side fixed with D236 |
+| D119 | low | A | SQLite | — | n.a. | partial: AG1 probes and the §15.9 profile measure these; release CI is the gates agent's |
+| D236 | low | B | SQLite | `test_D236_parameterCountAgreesWithSQLiteOnNULAndBOM` | crash (SQLite.swift `bind` trap) | fixed |
+| D250 | low | B | AssetKit | `test_D250_anOverflowingDescriptorIsRefusedNotTrapped` | crash (arithmetic overflow) | fixed |
+| D251 | low | B | AssetKit | `test_D251_aFetchRequestedJustBeforeEvictIsStopped` | yes | fixed |
+| D252 | low | B | AssetKit | `test_D252_cancelledEvictStillPurges` | yes | fixed |
+| D253 | low | B | AssetKit | `test_D253_availabilityIsDownloadingWhileAFetchReplacesAFile` | yes | fixed |
+| D254 | low | B | AssetKit | `test_D254_D255_caseFoldingCollisionsAreRefused` | yes | fixed |
+| D255 | low | B | AssetKit | `test_D254_D255_caseFoldingCollisionsAreRefused` | yes | fixed |
+| D256 | low | B | AssetKit | `test_D256_aFetchThatCannotDownloadDoesNotPurge` | yes | fixed |
+| D257 | low | B | AssetKit | `test_D257_aReaderNeverSeesThePartialDirectory` | yes (under load) | fixed |
+| D258 | low | B | AssetKit | n.a. | n.a. | not fixed (documented): lane chosen before device conditions are known |
+| D269 | low | B | AssetKit/CI | n.a. | n.a. | CI is the gates agent's; job text already in this report's "Needed elsewhere" |
+| D274 | info | B | SQLite | n.a. | n.a. | covered by C2-m05-adapters-15 (comment already rewritten) |
+| D4 | high (cross-module) | both | core + resolver | n.a. | n.a. | reference resolver already returns `nil` for a missing key, never the key; core guard is the service branch's |
+
+## Fixed, with new code
+
+### D162 (medium) — drop/recreate leaves ghost documents
+Before: a DROP+CREATE+INSERT in one transaction reports only the re-inserted rowids (report's
+`Probe_find_B5_EndToEnd`/`Probe_find_B5_ChangeStream`), so the old documents stay; my
+`test_D162_dropAndRecreateLeavesNoGhost` fails on the unfixed tracker (count stays 3). Fix
+(`ConfinedConnection.authorize`, `ChangeTracker.tableSchemaChanged`): the authorizer reports a
+`SQLITE_DROP_TABLE`/`SQLITE_ALTER_TABLE` of a watched table (directly, or a base table of a watched
+view) and the tracker forces a whole-table change (`rowIDs: nil`) for the sources it feeds at the
+commit, so core re-reads and the removed rows leave the index. The rowid half was already fixed
+under C2-m05-adapters-07. `sqlite3_preupdate_hook` is still not used (exported at run time but in no
+SDK header, not exposed by SQLite.swift). VACUUM renumbering stays silent and is now in the README's
+`reportUnknownChanges` list.
+
+### D236 (low) — SQLParameterCounter on NUL and BOM
+Before: the counter scanned past a NUL and mis-tokenized a BOM, so `SELECT ?\0, ?` counted 2 vs
+SQLite's 1 and SQLite.swift's `bind` trapped (crash). Fix: `SQLParameterCounter` stops at the first
+NUL, and the session counts a template with any non-ASCII byte via `sqlite3_bind_parameter_count`
+from its own compile (a probe of SQLite 3.54.0 settled the subtle BOM behaviour — `\u{FEFF}$a`→1,
+`a\u{FEFF}b`→one identifier). `test_D236_…` asserts a throw where SQLite sees fewer parameters and a
+run where counts agree, for NUL, BOM and a non-ASCII identifier.
+
+### D250 (low) — descriptor size overflow
+Before: `ModelAssetPlan` bounded no total; a descriptor summing past `Int64.max` trapped in `fetch`
+(`plan.asset.totalBytes`). Fix: `ModelAssetPlan.init` sums with `addingReportingOverflow` and throws
+`InvalidDescriptor`, so `fetch`/`availability` answer `.checksum`.
+
+### D254 / D255 (low) — case-folding collisions
+Before: names compared with `lowercased()`, so `ß.json`/`ss.json` (D255) and `Weights`/`weights`
+(D254) passed; on APFS the first was `.diskFull` on every call, the second rebuilt every call. A
+probe confirmed `folding(options: [.caseInsensitive])` matches APFS (ß==ss, ﬁ==fi, café≠cafe). Fix:
+the plan folds every name and directory prefix, refuses names that fold together and a directory
+spelled two ways.
+
+### D256 (low) — purge before the policy is checked
+Before: `FetchOperation.run` purged a stale/damaged blob before resolving the lane, so a `.wifiOnly`
+fetch with no off-expensive lane deleted a file it could never re-fetch before failing `.policy`.
+Fix: the lane is resolved (and `.never` refused) before any purge.
+
+### D257 (low) — rebuild window
+Before: `rebuild` removed the old directory then moved the staged one in, so a reader could see it
+missing or half-built. Fix: an atomic `renamex_np(RENAME_SWAP)` (probe-confirmed), retried on a
+transient `EINTR`/`EBUSY`/`EAGAIN` before the non-atomic fallback. `test_D257_…` (a reader thread
+over 150 rebuilds) sees it complete every time; one first full-suite TSan run flaked before the
+retry was added, stable since.
+
+### D253 (low) — availability during a fetch with no progress yet
+Before: `FetchCoordinator.progress(of:)` skipped a running session with no value, so `availability`
+answered `.missing` during the pre-download phase. Fix: a running session with no progress counts as
+`.downloading(0, total)`. `test_D253_…` (a gating client) sees `.downloading` during the purge.
+
+### D251 (low) — a fetch requested just before evict
+Before: `fetch` attaches in an unstructured task; an `evict` right after ran `cancelFetches` before
+the session registered and did not stop the fetch. Fix: a lock-guarded per-asset eviction counter
+`fetch` captures and the fetch's work aborts on when it changes; `evict` bumps it synchronously.
+`test_D251_…` (40 iterations) sees every such fetch stopped.
+
+### D252 (low) — cancelled evict
+Before: `evict`'s unpin/purge inherited the caller's cancellation, so a cancelled evict kept the
+pins and purged nothing. Fix: unpin and purge run in a `Task` of their own (no inherited
+cancellation) and are awaited; `evict` then throws `CancellationError` if the caller was cancelled,
+after the purge committed. `test_D252_…` sees `present == 0` and `pinnedBytes == 0`.
+
+### D168 (medium) — evict purges before the fetch winds down
+Before: `evict` purged at once, so a file published by ZTronAssetKit after the purge stayed stored
+and the model came back available. Fix: `cancelFetches` returns the cancelled sessions' tasks;
+`evict` awaits them, then in its purge task re-reads `locations(of:)` and purges again while any
+re-stored file remains, bounded. `test_D168_…` (real engine) sees nothing stored and `.missing`.
+
+## Documented or decided (no code change)
+
+- **D45, D46 (medium).** Need a ZTronAssetKit feature the bridge cannot supply: per-asset byte
+  progress on the background session (D45); per-request `NetworkAccess` so `.wifiOnly` works under
+  `NetworkPolicy()`'s defaults (D46). README "The open question" / "Download policy" state them;
+  in the prior report's "Needed elsewhere" too.
+- **D61 (medium).** `.available` means the blob is named by the file's SHA-256 and the right size;
+  the bridge does not re-hash 968 MB per launch/fetch, by design. A same-size in-place corruption
+  passes until ZTronAssetKit's launch reconciliation (drops wrong-size) or `performMaintenance`
+  (re-hashes). Literal "a retry re-verifies" would mean hashing the whole model each retry — the
+  cost the design avoids. Documented limit; the spec wording is the tension.
+- **D79 (low).** A model fetch of an unlisted model makes ZTronAssetKit fetch the manifest on the
+  bulk lane, which under `.wifiOnly` may use cellular (model bytes stay off expensive networks).
+  README "Limits".
+- **D118 (low).** SQLite.swift binds/reads text as a C string, cutting at an embedded NUL; now
+  stated in the README next to "passed through untouched" with the `.blob` advice. The binding-count
+  side is fixed with D236.
+- **D119 (low).** Non-blocking, resident-memory and ranking-parity are measured by the AG1 probes
+  and the release profile added last cycle; the release CI step is the gates agent's (D29/D269).
+- **D258 (low).** `.allowCellular` maps to the bulk lane, parked in Low Power, so it can fail where
+  `.wifiOnly` downloads. A correct fix needs conditions-aware lane selection; the bridge picks the
+  lane before subscribing to conditions. Documented, not fixed.
+- **D29, D269 (low).** The workflow edits are the gates agent's; the release command and the full
+  AssetKit CI job text are in this report's "Needed elsewhere".
+- **D274 (info).** The `EndToEndTests` comment was already rewritten under C2-m05-adapters-15.
+- **D4 (high, cross-module).** Core's `SearchRowProjector` guard is the service branch's; the
+  adapter's `BundleLocalizedStringResolver` already returns `nil` for a missing key and never the
+  key (pinned by its tests and C2-m05-adapters-09). No adapter change.

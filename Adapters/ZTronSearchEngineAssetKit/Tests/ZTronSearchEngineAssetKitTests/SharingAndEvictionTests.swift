@@ -238,7 +238,12 @@ final class SharingAndEvictionTests: XCTestCase {
         let stored = await harness.client.storedIdentifiers
         XCTAssertTrue(stored.isEmpty)
         let calls = await harness.client.calls
-        XCTAssertEqual(Array(calls.suffix(2)), [.unpin(identifiers), .purge(.scope(.identifiers(identifiers)))])
+        // Unpin, then purge, then a check that the files are gone (`locations`), which they are:
+        // no second purge (D168).
+        let unpin = try XCTUnwrap(calls.firstIndex(of: .unpin(identifiers)))
+        let purge = try XCTUnwrap(calls.firstIndex(of: .purge(.scope(.identifiers(identifiers)))))
+        XCTAssertLessThan(unpin, purge, "the pins go before the files")
+        XCTAssertEqual(calls.filter { $0 == .purge(.scope(.identifiers(identifiers))) }.count, 1, "the store was empty after one purge")
         let availability = await harness.provider.availability(of: model.asset)
         XCTAssertEqual(availability, .missing)
     }

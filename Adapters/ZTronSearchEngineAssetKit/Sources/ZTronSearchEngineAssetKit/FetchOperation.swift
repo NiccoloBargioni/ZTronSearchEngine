@@ -146,10 +146,26 @@ struct FetchOperation: Sendable {
             diagnostics.report(.damagedBlob(identifier: entry.identifier, fileName: entry.file.name))
             replaced.insert(entry.identifier)
         }
-        if !replaced.isEmpty {
+
+        // The lane is resolved before any blob is deleted: a fetch that is not allowed to
+        // download (`.never`, or `.wifiOnly` with no lane that stays off expensive networks) must
+        // fail with `.policy` without first purging the stored copy it could never fetch again.
+        let willDownload = !replaced.isEmpty || plan.identifiers.contains { inspection.verified[$0] == nil }
+        var lane: DownloadLane?
+        if willDownload {
             guard policy != .never else {
                 return .failed(.policy)
             }
+            guard let resolved = DownloadLane.lane(for: policy, network: client.networkPolicy, power: client.powerPolicy) else {
+                if policy == .wifiOnly {
+                    diagnostics.report(.wifiOnlyNotEnforceable)
+                }
+                return .failed(.policy)
+            }
+            lane = resolved
+        }
+
+        if !replaced.isEmpty {
             if let error = await store.purge(replaced) {
                 return failure(.purge, error)
             }
@@ -162,10 +178,8 @@ struct FetchOperation: Sendable {
         if pending.isEmpty {
             return await link(inspection.verified)
         }
-        guard let lane = DownloadLane.lane(for: policy, network: client.networkPolicy, power: client.powerPolicy) else {
-            if policy == .wifiOnly {
-                diagnostics.report(.wifiOnlyNotEnforceable)
-            }
+        guard let lane else {
+            // `willDownload` was true whenever `pending` is non-empty, so the lane is set here.
             return .failed(.policy)
         }
         if Task.isCancelled {

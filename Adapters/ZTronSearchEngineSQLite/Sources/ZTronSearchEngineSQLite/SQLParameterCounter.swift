@@ -32,6 +32,12 @@ enum SQLParameterCounter {
         while index < end {
             let byte = bytes[index]
             switch byte {
+            case Byte.nul:
+                // SQLite compiles the template as a NUL-terminated C string, so it never sees a
+                // byte past the first NUL. The adapter routes a template with any non-ASCII byte
+                // (a BOM, say) through SQLite's own count; here only the NUL has to agree.
+                return highest
+
             case Byte.space, Byte.tab ... Byte.carriageReturn:
                 index += 1
 
@@ -137,6 +143,7 @@ enum SQLParameterCounter {
     }
 
     private enum Byte {
+        static let nul: UInt8 = 0x00
         static let tab: UInt8 = 0x09
         static let newline: UInt8 = 0x0A
         static let carriageReturn: UInt8 = 0x0D

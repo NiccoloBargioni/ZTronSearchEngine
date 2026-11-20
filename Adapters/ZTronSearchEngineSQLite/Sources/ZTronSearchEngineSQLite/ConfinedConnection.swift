@@ -202,7 +202,12 @@ final class ConfinedConnection {
             if collectingReads, let table = first { readTables.insert(table) }
         case SQLITE_UPDATE:
             if let table = first, let column = second { changes.statementUpdates(column: column, of: table) }
-        case SQLITE_CREATE_TABLE, SQLITE_CREATE_TEMP_TABLE, SQLITE_DROP_TABLE, SQLITE_DROP_TEMP_TABLE, SQLITE_ALTER_TABLE,
+        case SQLITE_DROP_TABLE, SQLITE_DROP_TEMP_TABLE, SQLITE_ALTER_TABLE:
+            // The rows a drop or a rebuild removes are not reported by the update hook: the
+            // source refreshes as a whole so they leave the index.
+            if let table = first { changes.tableSchemaChanged(table) }
+            schemaChanged = true
+        case SQLITE_CREATE_TABLE, SQLITE_CREATE_TEMP_TABLE,
              SQLITE_CREATE_VIEW, SQLITE_CREATE_TEMP_VIEW, SQLITE_DROP_VIEW, SQLITE_DROP_TEMP_VIEW,
              SQLITE_CREATE_VTABLE, SQLITE_DROP_VTABLE:
             schemaChanged = true
@@ -373,8 +378,9 @@ final class SQLiteSearchSession: SearchDatabaseWriter {
 
     /// Compiles the template and binds the values, untouched and in order.
     private func prepare(_ statement: SearchSQL) throws -> Statement {
-        let prepared = try live().prepare(statement.template)
-        let expected = SQLParameterCounter.parameterCount(in: statement.template)
+        let connection = try live()
+        let prepared = try connection.prepare(statement.template)
+        let expected = try parameterCount(of: statement.template, on: connection)
         guard expected == statement.bindings.count else {
             throw SQLiteSearchError.bindingCountMismatch(
                 expected: expected, provided: statement.bindings.count, statement: statement.template
@@ -382,5 +388,27 @@ final class SQLiteSearchSession: SearchDatabaseWriter {
         }
         guard !statement.bindings.isEmpty else { return prepared }
         return prepared.bind(statement.bindings.map(\.sqliteBinding))
+    }
+
+    /// How many parameters the statement has, the way SQLite counts them.
+    ///
+    /// `SQLParameterCounter` matches SQLite exactly for ASCII templates without an embedded NUL,
+    /// which is every statement the engine composes and every well-formed host template. A
+    /// template that carries a byte outside ASCII (a byte-order mark, say, which SQLite's
+    /// tokenizer treats unlike `SQLParameterCounter` does) is counted by SQLite itself: it is
+    /// compiled once more only to read `sqlite3_bind_parameter_count`, so a mismatched binding
+    /// count throws here instead of trapping in SQLite.swift's `bind`.
+    private func parameterCount(of template: String, on connection: Connection) throws -> Int {
+        guard template.utf8.contains(where: { $0 >= 0x80 }) else {
+            return SQLParameterCounter.parameterCount(in: template)
+        }
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        // SQLite stops at the first NUL, like SQLite.swift's own prepare above; the statement it
+        // compiled above proves the template is valid, so this compiles too.
+        guard sqlite3_prepare_v2(connection.handle, template, -1, &statement, nil) == SQLITE_OK else {
+            return SQLParameterCounter.parameterCount(in: template)
+        }
+        return Int(sqlite3_bind_parameter_count(statement))
     }
 }
