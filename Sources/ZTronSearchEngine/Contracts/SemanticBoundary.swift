@@ -39,12 +39,18 @@ public protocol SemanticSearching: Sendable {
     /// Switches to the vector set shipped for a locale, with base fallback, when the pipeline
     /// ships per-locale sets. Items are never re-embedded on device.
     func setLocale(_ languageTag: String) async
+    /// Loads the embedding model ahead of the first query, off the query's hard cap. The service
+    /// calls it when a search session starts and when the app comes to the foreground; the
+    /// default does nothing, and a provider that loads lazily keeps working, at the cost of its
+    /// first query (section 15.2: a reload costs up to 800 ms, the query cap is 300 ms).
+    func prepare() async
     /// Releases the embedding model. It reloads lazily on the next query.
     func unload() async
 }
 
 extension SemanticSearching {
     public func setLocale(_ languageTag: String) async {}
+    public func prepare() async {}
 }
 
 /// The boundary through which the cross-encoder stage is injected into core (section 7.4).
@@ -59,10 +65,14 @@ public protocol Reranking: Sendable {
     /// Called after three consecutive cap breaches: the verdict must be measured again at the
     /// next launch.
     func invalidateCalibration() async
+    /// Loads the model ahead of the first rerank, off the stage's hard cap. The service calls it
+    /// once the gate is enabled; the default does nothing.
+    func prepare() async
     /// Releases the model. It reloads lazily on the next rerank.
     func unload() async
 }
 
 extension Reranking {
     public func invalidateCalibration() async {}
+    public func prepare() async {}
 }

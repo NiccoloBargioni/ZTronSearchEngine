@@ -333,10 +333,39 @@ extension SearchService {
     /// launch. Only a context that keeps its index in a file of its own needs one. Thousands of
     /// items are fingerprinted off the actor.
     private func contentFingerprint() async -> String {
-        guard databaseSources.isEmpty, contextID != .default, case .files = indexStorage else { return "" }
+        guard databaseSources.isEmpty else { return sourcesIdentity }
+        guard contextID != .default, case .files = indexStorage else { return "" }
         let items = memoryItems
         guard items.count >= 2_000 else { return Self.fingerprint(of: items) }
         return await ContentDigest.fingerprint(of: items)
+    }
+
+    /// The identity a database context's persisted index carries: the context id and a digest of
+    /// its source declarations (tables, ids, kinds, fields and their encodings, filters,
+    /// predicates, identity schemes, rowids, dates). A persisted index is adopted only by the
+    /// context that wrote it, with the sources it was written for; contexts sharing a table prefix
+    /// or a file therefore never serve each other's documents, and a changed declaration rebuilds.
+    var sourcesIdentity: String {
+        Self.sourcesIdentity(contextID: contextID, sources: databaseSources)
+    }
+
+    static func sourcesIdentity(contextID: SearchContextID, sources: [DatabaseSource]) -> String {
+        var description = "context:" + contextID.rawValue
+        for source in sources {
+            for table in source.tables {
+                description += "|table:" + table.name + ";" + table.table.template + ";" + String(describing: table.table.bindings)
+                description += ";id:" + table.id.template + ";kind:" + table.kind.rawValue
+                for field in table.fields {
+                    description += ";field:" + field.role.rawValue + ":" + field.expression.template + ":" + String(describing: field.encoding) + ":" + (field.separator ?? "")
+                }
+                for filter in table.filters {
+                    description += ";filter:" + filter.key + ":" + filter.expression.template + ":" + (filter.separator ?? "")
+                }
+                description += ";predicate:" + (table.predicate?.template ?? "") + ";updatedAt:" + (table.updatedAt?.template ?? "")
+                description += ";identity:" + String(describing: table.identity) + ";rowid:" + (table.rowID?.template ?? "")
+            }
+        }
+        return "sources-" + String(ContentDigest.finalize(fnv1a(description)), radix: 16)
     }
 
     /// The memory items whose projection can depend on the locale, picked off the actor when
@@ -805,7 +834,8 @@ extension SearchService {
     /// and reconciles the index with what the sources hold now.
     private func adoptPersistedIndex(languages target: ResolvedLanguages) async -> Bool {
         guard strategy != .scan else { return false }
-        let expected = Self.indexMetadata(languages: target, semantic: semantic, fingerprint: "")
+        // Written by this context, for these sources, under these languages and this model.
+        let expected = Self.indexMetadata(languages: target, semantic: semantic, fingerprint: sourcesIdentity)
         let index = LexicalIndex()
         do {
             switch indexStorage {

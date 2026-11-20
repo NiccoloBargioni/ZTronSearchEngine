@@ -80,6 +80,11 @@ public actor SearchService<Schema: SearchSchema> {
     var rerankBreaches = 0
     var rerankDisabled = false
     var rerankGate: GateState = .unknown
+    /// `true` from a launch or an unload until the channel answered once: the first cap breach
+    /// in that state is a cold model load, reported but not counted (section 15.5 counts breaches
+    /// of the channel, and section 15.2 gives a reload 800 ms against a 300 ms query cap).
+    var semanticColdStart = true
+    var rerankColdStart = true
     var modelUse: UInt64 = 0
     var idleTask: Task<Void, Never>?
     var observersStarted = false
@@ -666,15 +671,24 @@ public actor SearchService<Schema: SearchSchema> {
             return .cancelled
         case .resolved(let documents):
             semanticBreaches = 0
+            semanticColdStart = false
             return .documents(documents)
         case .vector(let vector):
             semanticBreaches = 0
+            semanticColdStart = false
             guard case .scan(let engine) = storage else { return .failed }
             return .documents(engine.nearest(to: vector, limit: neighbours, constraints: prepared.constraints, phrases: phrases, session: tokenizer))
         }
     }
 
     private func recordSemanticBreach() {
+        if semanticColdStart {
+            // The first breach after a launch or an unload is the model loading, not the channel
+            // being too slow: skipped for this snapshot, not counted. The next one counts.
+            semanticColdStart = false
+            reporter.report(.channelDegraded(channel: .semantic, reason: "hard cap of \(Int(configuration.semanticHardCap * 1000)) ms breached while the model was loading; not counted"))
+            return
+        }
         semanticBreaches += 1
         reporter.report(.channelDegraded(channel: .semantic, reason: "hard cap of \(Int(configuration.semanticHardCap * 1000)) ms breached"))
         if semanticBreaches >= configuration.breachesBeforeDisable && !semanticDisabled {
@@ -722,6 +736,10 @@ public actor SearchService<Schema: SearchSchema> {
 
     private func setRerankGate(_ enabled: Bool) {
         rerankGate = enabled ? .enabled : .disabled
+        if enabled, let reranker {
+            // Ahead of the first rerank, off its cap.
+            maintenanceTasks.append(Task { await reranker.prepare() })
+        }
     }
 
     private enum RerankOutcome {
@@ -777,6 +795,7 @@ public actor SearchService<Schema: SearchSchema> {
         switch first {
         case .scores(let scores) where scores.count == passages.count && scores.allSatisfy(\.isFinite):
             rerankBreaches = 0
+            rerankColdStart = false
             return .scores(scores)
         case .scores(let scores):
             let reason = scores.count == passages.count ? "the reranker answered a score that is not a number" : "the reranker answered \(scores.count) scores for \(passages.count) passages"
@@ -790,6 +809,11 @@ public actor SearchService<Schema: SearchSchema> {
             return .cancelled
         case .timeout:
             work.cancel()
+            if rerankColdStart {
+                rerankColdStart = false
+                reporter.report(.channelDegraded(channel: .rerank, reason: "hard cap of \(Int(cap * 1000)) ms breached while the model was loading; not counted"))
+                return .breached
+            }
             rerankBreaches += 1
             reporter.report(.channelDegraded(channel: .rerank, reason: "hard cap of \(Int(cap * 1000)) ms breached"))
             if rerankBreaches >= configuration.breachesBeforeDisable && !rerankDisabled {
@@ -824,6 +848,8 @@ public actor SearchService<Schema: SearchSchema> {
 
     private func unloadModels(ifIdleSince use: UInt64) async {
         guard use == modelUse else { return }
+        semanticColdStart = true
+        rerankColdStart = true
         await semantic?.unload()
         await reranker?.unload()
     }
@@ -838,15 +864,28 @@ public actor SearchService<Schema: SearchSchema> {
         }
         // A local language model, when there is one, unloads before the embedding model.
         await memoryWarningPredecessor?()
+        semanticColdStart = true
+        rerankColdStart = true
         await semantic?.unload()
         await reranker?.unload()
     }
 
     /// The next foreground re-enables a semantic channel that breaches or a memory warning
-    /// disabled.
+    /// disabled, and warms the model ahead of the next query.
     public func handleForeground() {
         semanticDisabled = false
         semanticBreaches = 0
+        prepareModels()
+    }
+
+    /// Asks the channels to load their models ahead of the first query, off the per-query caps.
+    private func prepareModels() {
+        if let semantic {
+            maintenanceTasks.append(Task { await semantic.prepare() })
+        }
+        if let reranker, rerankGate == .enabled || configuration.reranking == .on {
+            maintenanceTasks.append(Task { await reranker.prepare() })
+        }
     }
 
     func setMemoryWarningPredecessor(_ predecessor: (@Sendable () async -> Void)?) {
@@ -858,6 +897,7 @@ public actor SearchService<Schema: SearchSchema> {
     func startObservers() {
         guard !observersStarted else { return }
         observersStarted = true
+        prepareModels()
         if semantic != nil || reranker != nil {
             observe("UIApplicationDidReceiveMemoryWarningNotification") { await $0.handleMemoryWarning() }
             observe("UIApplicationWillEnterForegroundNotification") { await $0.handleForeground() }

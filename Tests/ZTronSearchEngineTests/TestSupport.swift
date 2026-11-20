@@ -170,6 +170,8 @@ actor StubSemantic: SemanticSearching {
     /// The `limit` of every `nearest(to:limit:)` call, in order.
     private(set) var requestedLimits: [Int] = []
     private(set) var unloadCalls = 0
+    /// Calls to `prepare()`: the service asking for the model ahead of the first query.
+    private(set) var prepareCalls = 0
     private(set) var upserted: [SearchableID: [Float]] = [:]
     private(set) var removed: [SearchableID] = []
     private(set) var localeTags: [String] = []
@@ -215,6 +217,10 @@ actor StubSemantic: SemanticSearching {
         localeTags.append(languageTag)
     }
 
+    func prepare() async {
+        prepareCalls += 1
+    }
+
     func unload() async {
         unloadCalls += 1
     }
@@ -229,6 +235,8 @@ actor StubReranker: Reranking {
     private(set) var scoreCalls = 0
     private(set) var enabledCalls = 0
     private(set) var unloadCalls = 0
+    /// Calls to `prepare()`: the service asking for the model ahead of the first rerank.
+    private(set) var prepareCalls = 0
     private(set) var invalidations = 0
     private(set) var lastPassages: [String] = []
 
@@ -256,6 +264,10 @@ actor StubReranker: Reranking {
 
     func invalidateCalibration() async {
         invalidations += 1
+    }
+
+    func prepare() async {
+        prepareCalls += 1
     }
 
     func unload() async {
