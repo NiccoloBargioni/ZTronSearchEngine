@@ -58,6 +58,22 @@ final class Findings_TextIndexTests: XCTestCase {
         }
     }
 
+    /// The ids of the final snapshot of `query`, compared with `expected`.
+    private func assertHits(
+        _ service: CatalogService, _ query: CatalogQuery, _ expected: [String], _ message: String = "",
+        file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        let actual = TestSupport.ids(await TestSupport.final(service, query))
+        XCTAssertEqual(actual, expected, message, file: file, line: line)
+    }
+
+    private func assertHits(
+        _ service: CatalogService, _ text: String, _ expected: [String], _ message: String = "",
+        file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        await assertHits(service, CatalogQuery(text: text), expected, message, file: file, line: line)
+    }
+
     private func serialized(_ documents: [SearchDocument]) async -> Data {
         let index = LexicalIndex()
         await index.upsert(documents)
@@ -265,7 +281,7 @@ final class Findings_TextIndexTests: XCTestCase {
         XCTAssertEqual(after, expected, "the first page of a filter-only query must not depend on the segment order")
 
         let scan = TestSupport.scanService(early + bulk, configuration: configuration)
-        XCTAssertEqual(TestSupport.ids(await TestSupport.final(scan, query)), expected, "both strategies rank identically (section 9.1, rule 3)")
+        await assertHits(scan, query, expected, "both strategies rank identically (section 9.1, rule 3)")
     }
 
     // MARK: C2-m01-text-index-12 — candidate admission visits the heaviest field first
@@ -284,9 +300,9 @@ final class Findings_TextIndexTests: XCTestCase {
         var query = CatalogQuery(text: "zeta ")
         query.limit = 5
         let indexed = await TestSupport.indexedService(titles + ocr, configuration: configuration, profile: profile)
-        XCTAssertEqual(TestSupport.ids(await TestSupport.final(indexed, query)), expected, "the matches of the heaviest field are admitted before the cap is reached")
+        await assertHits(indexed, query, expected, "the matches of the heaviest field are admitted before the cap is reached")
         let scan = TestSupport.scanService(titles + ocr, configuration: configuration, profile: profile)
-        XCTAssertEqual(TestSupport.ids(await TestSupport.final(scan, query)), expected)
+        await assertHits(scan, query, expected)
     }
 
     // MARK: C1-s03-engine-api-07 — the scan checks cancellation every 1,000 postings
@@ -322,8 +338,8 @@ final class Findings_TextIndexTests: XCTestCase {
         let index = LexicalIndex()
         await index.upsert(documents)
         let indexed = CatalogService(index: index, configuration: TestSupport.configuration())
-        XCTAssertEqual(TestSupport.ids(await TestSupport.final(indexed, watchQuery)), [], "indexed: the stored record is unknown to this build")
-        XCTAssertEqual(TestSupport.ids(await TestSupport.final(indexed, tierQuery)), ["phone"])
+        await assertHits(indexed, watchQuery, [], "indexed: the stored record is unknown to this build")
+        await assertHits(indexed, tierQuery, ["phone"])
 
         let engine = ScanEngine(documents: documents, session: TokenizerSession())
         let scanned = try engine.search(request("", constraints: HardConstraints(watchQuery)), session: TokenizerSession())
@@ -343,8 +359,8 @@ final class Findings_TextIndexTests: XCTestCase {
             await TestSupport.indexedService(japanese, configuration: TestSupport.configuration(locale: "zh_CN")),
             TestSupport.scanService(japanese, configuration: TestSupport.configuration(locale: "zh_CN")),
         ] {
-            XCTAssertEqual(TestSupport.ids(await TestSupport.final(service, "地図")), ["ja-map"], "Japanese title under a Simplified Chinese engine")
-            XCTAssertEqual(TestSupport.ids(await TestSupport.final(service, "宝箱")), ["ja-chest"])
+            await assertHits(service, "地図", ["ja-map"], "Japanese title under a Simplified Chinese engine")
+            await assertHits(service, "宝箱", ["ja-chest"])
         }
         let chinese: [AnySearchable<CatalogKind>] = [
             MapItem(id: "zh-map", title: "地图", text: "x", language: "zh-Hans"),
@@ -354,12 +370,12 @@ final class Findings_TextIndexTests: XCTestCase {
             await TestSupport.indexedService(chinese, configuration: TestSupport.configuration(locale: "ja")),
             TestSupport.scanService(chinese, configuration: TestSupport.configuration(locale: "ja")),
         ] {
-            XCTAssertEqual(TestSupport.ids(await TestSupport.final(service, "地图")), ["zh-map"], "Simplified title under a Japanese engine")
-            XCTAssertEqual(TestSupport.ids(await TestSupport.final(service, "地圖")), ["tw-map"], "Traditional title under a Japanese engine")
+            await assertHits(service, "地图", ["zh-map"], "Simplified title under a Japanese engine")
+            await assertHits(service, "地圖", ["tw-map"], "Traditional title under a Japanese engine")
         }
         let simplified = await TestSupport.indexedService(chinese, configuration: TestSupport.configuration(locale: "zh_CN"))
-        XCTAssertEqual(TestSupport.ids(await TestSupport.final(simplified, "地圖")), ["tw-map"], "Traditional title under a Simplified engine")
-        XCTAssertEqual(TestSupport.ids(await TestSupport.final(simplified, "地图")), ["zh-map"], "same-language queries keep working")
+        await assertHits(simplified, "地圖", ["tw-map"], "Traditional title under a Simplified engine")
+        await assertHits(simplified, "地图", ["zh-map"], "same-language queries keep working")
     }
 
     // MARK: C1-s01-contracts-05 — script and regional variants reach localizedAlt
@@ -452,8 +468,8 @@ final class Findings_TextIndexTests: XCTestCase {
         XCTAssertEqual(Set(all.localizedAlt), ["Frozen Harbor", "Layout of the harbor.", "凍った港", "港の地図。"])
 
         let italian = await TestSupport.indexedService([harbor].erased(), configuration: TestSupport.configuration(locale: "it"))
-        XCTAssertEqual(TestSupport.ids(await TestSupport.final(italian, "porto ghiacciato")), ["harbor"])
-        XCTAssertEqual(TestSupport.ids(await TestSupport.final(italian, "frozen harbor")), [], "under .none the shadowed base is not indexed")
+        await assertHits(italian, "porto ghiacciato", ["harbor"])
+        await assertHits(italian, "frozen harbor", [], "under .none the shadowed base is not indexed")
     }
 
     // MARK: C2-m01-text-index-10 — the dotless-i step is kept, and here is why
@@ -474,6 +490,344 @@ final class Findings_TextIndexTests: XCTestCase {
         // Everything else is exactly the recipe.
         for (string, locale) in [("Résumé", english), ("Straße", english), ("ＡＢＣ", english), ("Ångström", turkish), ("ﬁne", english)] {
             XCTAssertEqual(SearchNormalizer.normalize(string, locale: locale), recipe(string, locale), string)
+        }
+    }
+
+    // MARK: C2-m01-text-index-11 — queries overlap a locale rebuild and never wait for it
+
+    /// A database context re-reads its rows through the connection on a locale change, and the
+    /// gated fake holds that read open, so the rebuild is demonstrably in progress while the
+    /// queries below are answered: from the old index, without waiting. No sleep decides
+    /// anything; a watchdog only turns a hang into a failure.
+    func test_C2_m01_text_index_11_queriesAreAnsweredFromTheOldIndexWhileTheRebuildIsHeldOpen() async throws {
+        let base = FakeSearchDatabaseConnection()
+        await base.createTable("maps", columns: ["id", "title_key", "body"])
+        await base.insert(into: "maps", rows: [
+            ["id": .int(1), "title_key": .text("map.harbor"), "body": .text("Layout of the harbor.")],
+            ["id": .int(2), "title_key": .text("map.temple"), "body": .text("The temple layout.")],
+        ])
+        let gated = GatedConnection(base: base)
+        let resolver = FakeLocalizedStringResolver(
+            languageOrder: ["en", "it"],
+            strings: ["en": ["map.harbor": "Frozen Harbor", "map.temple": "Sunken Temple"], "it": ["map.harbor": "Porto Ghiacciato", "map.temple": "Tempio Sommerso"]],
+            table: "Maps"
+        )
+        let source = SearchTableSource<CatalogSchema>(
+            table: .identifier("maps"), id: .column("id"), kind: .map,
+            fields: [
+                SearchStringField(role: .title, expression: .column("title_key"), encoding: .localizedKey(table: "Maps", bundle: .main)),
+                SearchStringField(role: .text, expression: .column("body"), encoding: .literal(language: "en")),
+            ]
+        )
+        let service = CatalogService(
+            context: SearchContext(id: "maps", sources: [.database(gated, [source])], strategy: .indexed, localizedStrings: resolver, indexStorage: .inMemory),
+            configuration: TestSupport.configuration(locale: "en")
+        )
+        await service.waitUntilReady()
+        await assertHits(service, "frozen", ["maps#1"])
+        await assertHits(service, "porto", [])
+
+        await gated.closeGate()
+        let reads = await gated.reads
+        async let rebuild: Void = service.setLocale(Locale(identifier: "it"))
+        await gated.waitForRead(after: reads)
+        // From here the rebuild sits inside its held read. If a query waited for it, the loop
+        // below would hang; the watchdog then opens the gate and the test fails on `fired`.
+        let watchdog = Task { () -> Bool in
+            do {
+                try await Task.sleep(nanoseconds: 20_000_000_000)
+            } catch {
+                return false
+            }
+            await gated.openGate()
+            return true
+        }
+        for _ in 0..<5 {
+            await assertHits(service, "frozen", ["maps#1"], "answered from the old index while the rebuild is held")
+            await assertHits(service, "porto", [], "the new index is not in place before the swap")
+        }
+        watchdog.cancel()
+        let fired = await watchdog.value
+        XCTAssertFalse(fired, "a query waited for the rebuild")
+        let languagesDuring = await service.resolvedLanguages
+        XCTAssertEqual(languagesDuring.active, "en", "the generation changes at the swap, not before")
+
+        await gated.openGate()
+        await rebuild
+        let languagesAfter = await service.resolvedLanguages
+        XCTAssertEqual(languagesAfter.active, "it")
+        await assertHits(service, "porto", ["maps#1"], "the new index answers after the swap")
+        await assertHits(service, "tempio", ["maps#2"])
+    }
+
+    // MARK: - Second verification (TWO_LENS_VERIFICATION_2026-11-20)
+
+    // MARK: D134 — payload corruption the open check cannot see is caught where it is read
+
+    func test_D134_offsetTablesAndAFullIDTableAreRejectedAtOpen() async throws {
+        let data = await serialized(Self.sample)
+        let segment = try IndexSegment(data: data)
+        // The finder's open-time probe: two offsets far past their sections and a full id table.
+        var copy = data
+        patch(&copy, segment, .idOffsets, word: 1, width: 4, value: 0x7FFF_FFF0)
+        XCTAssertThrowsError(try IndexSegment(data: copy), "idOffsets[1] far past the id bytes")
+        copy = data
+        patch(&copy, segment, .postingOffsets, word: 1, width: 4, value: 0x7FFF_FFF0)
+        XCTAssertThrowsError(try IndexSegment(data: copy), "postingOffsets[1] far past the postings")
+        copy = data
+        for slot in 0..<segment.idHashSlots { patch(&copy, segment, .idHash, word: slot, width: 4, value: 1) }
+        XCTAssertThrowsError(try IndexSegment(data: copy), "an id table without an empty slot would make every miss loop forever")
+    }
+
+    func test_D134_aPostingNamingADocumentPastTheSegmentThrowsInsteadOfReadingOutOfBounds() async throws {
+        let data = await serialized(Self.sample)
+        let segment = try IndexSegment(data: data)
+        let payloadStart = segment.withView { view -> Int in
+            let term = view.find("harbor")!
+            return view.postingRange(term: term, field: SearchField.title.ordinal)!.start
+        }
+        let position = segment.sectionRange(.postings).lowerBound + payloadStart
+        // A first gap of documentCount + 1 names ordinal documentCount; a first gap of 0 names -1.
+        for gap in [UInt8(segment.documentCount + 1), 0] {
+            var copy = data
+            copy[copy.startIndex + position] = gap
+            let corrupt = try IndexSegment(data: copy)
+            let index = LexicalIndex(segment: corrupt, metadata: IndexMetadata())
+            do {
+                _ = try await index.search(request("harbor", fuzzy: false))
+                XCTFail("a posting past the documents must be reported, gap \(gap)")
+            } catch let error as SearchError {
+                if case .corruptIndex = error {} else { XCTFail("expected corruptIndex, got \(error)") }
+            }
+            // The other paths over the same list survive it too.
+            _ = try? await index.search(request("harbor tempel"))
+            await index.remove(["apple"])
+            await index.compact()
+        }
+    }
+
+    func test_D134_trigramRunsNamingTermsPastTheVocabularyAreIgnored() async throws {
+        let data = await serialized(Self.sample)
+        let segment = try IndexSegment(data: data)
+        var copy = data
+        for position in segment.sectionRange(.trigramPostings) {
+            copy[copy.startIndex + position] = 0x7F
+        }
+        let corrupt = try IndexSegment(data: copy)
+        let index = LexicalIndex(segment: corrupt, metadata: IndexMetadata())
+        // Every trigram run now names ordinals far past the vocabulary: the fuzzy channel finds
+        // nothing through them and nothing is written outside its scratch tables.
+        let response = try await index.search(request("harbr"))
+        XCTAssertTrue(response.fuzzyRan)
+        XCTAssertTrue(response.fuzzy.isEmpty)
+        await index.compact()
+        let count = await index.count
+        XCTAssertEqual(count, Self.sample.count)
+    }
+
+    // MARK: D148 — untrusted lengths and counts never reach a trapping conversion
+
+    func test_D148_hugeVarintLengthsInTheMetadataAndTheStoreThrowInsteadOfTrapping() async throws {
+        let index = LexicalIndex()
+        await index.upsert(Self.sample)
+        await index.setMetadata(IndexMetadata(localeTag: "en-US", secondaryLanguages: ["it"], embeddingModelID: "model"))
+        let data = await index.serialized()
+        let segment = try IndexSegment(data: data)
+        XCTAssertEqual(segment.metadata?.localeTag, "en-US")
+
+        // A ten-byte varint of 2^63 as the locale tag's length.
+        var copy = data
+        let metadata = segment.sectionRange(.metadata).lowerBound
+        for byte in 0..<9 { copy[copy.startIndex + metadata + byte] = 0x80 }
+        copy[copy.startIndex + metadata + 9] = 0x01
+        XCTAssertThrowsError(try IndexSegment(data: copy)) { error in XCTAssertTrue(error is SearchError, "\(error)") }
+
+        // The same value as the keyword count of a stored document: the record decodes to nothing.
+        let (recordStart, countOffset) = segment.withView { view -> (Int, Int) in
+            let ordinal = view.ordinal(ofID: "apple")!
+            let store = view.storeBuffer(ordinal)
+            var reader = ByteReader(store)
+            _ = try? reader.string()          // id
+            _ = try? reader.string()          // kind
+            _ = try? reader.optionalString()  // language
+            _ = try? reader.optionalString()  // title
+            _ = try? reader.string()          // text
+            return (store.baseAddress! - view.base - segment.sectionRange(.storeBytes).lowerBound, reader.offset)
+        }
+        copy = data
+        let position = segment.sectionRange(.storeBytes).lowerBound + recordStart + countOffset
+        for byte in 0..<9 { copy[copy.startIndex + position + byte] = 0x80 }
+        copy[copy.startIndex + position + 9] = 0x01
+        let corrupt = try IndexSegment(data: copy)
+        let reopened = LexicalIndex(segment: corrupt, metadata: IndexMetadata())
+        let stored = await reopened.document(for: "apple")
+        XCTAssertNil(stored, "a record with an impossible count cannot be decoded, and must not trap")
+        let others = await reopened.document(for: "banana")
+        XCTAssertNotNil(others)
+    }
+
+    // MARK: D136 — admission follows what a document can score, never its storage position
+
+    private func filler(_ index: Int) -> AnySearchable<CatalogKind> {
+        // "harbor" once in a long text: a low BM25F score for the query `harbor`.
+        let text = "harbor " + (0..<40).map { "filler\($0 % 7) word\($0 % 11)" }.joined(separator: " ")
+        return AnySearchable(Tool(id: String(format: "doc-%04d", index), title: "Item \(index)", text: text))
+    }
+
+    func test_D136_theBestMatchIsAdmittedWhateverTheSegmentLayout() async {
+        var configuration = TestSupport.configuration()
+        configuration.limits.lexicalCandidates = 50
+        let best = AnySearchable<CatalogKind>(Tool(id: "best", title: "Best", text: "harbor"))
+        let fillers = (0..<80).map(filler)
+        // Fresh: everything in one upsert, the best document first. Incremental: the same live
+        // documents, the best one upserted afterwards, into a later segment.
+        let fresh = await TestSupport.indexedService([best] + fillers, configuration: configuration)
+        let incremental = await TestSupport.indexedService(fillers, configuration: configuration)
+        await incremental.index([best])
+        let scan = TestSupport.scanService([best] + fillers, configuration: configuration)
+        let query = CatalogQuery(text: "harbor ")
+        let freshIDs = TestSupport.ids(await TestSupport.final(fresh, query))
+        let incrementalIDs = TestSupport.ids(await TestSupport.final(incremental, query))
+        let scanIDs = TestSupport.ids(await TestSupport.final(scan, query))
+        XCTAssertEqual(freshIDs.first, "best")
+        XCTAssertEqual(scanIDs.first, "best")
+        XCTAssertEqual(incrementalIDs.first, "best", "same live documents, same query: the best match must not depend on the layout")
+        XCTAssertEqual(incrementalIDs, freshIDs, "the admitted set is the same whatever the upsert history")
+    }
+
+    // MARK: D38 — the lexical list is the same with and without the fuzzy channel
+
+    func test_D38_fuzzyCorrectionsNeverPushExactMatchesOutOfTheLexicalList() async throws {
+        // 120 titles hold "man", a one-edit neighbour of the typed "map"; 30 texts hold "map".
+        var documents = (0..<120).map { SearchDocument(id: SearchableID("man-\($0)"), kind: "tool", title: "man \($0)", text: "plain text") }
+        documents += (0..<30).map { SearchDocument(id: SearchableID("map-\($0)"), kind: "tool", title: "item \($0)", text: "a map of the area") }
+        let index = LexicalIndex()
+        await index.upsert(documents)
+        var limits = SearchLimits()
+        limits.lexicalCandidates = 100
+        func request(fuzzy: Bool) -> LexicalRequest {
+            LexicalRequest(
+                parsed: QueryParser.parse(text: "map ", phrases: [], language: "en", minimumFuzzyLength: 3, session: TokenizerSession()),
+                constraints: HardConstraints(), profile: .default, limits: limits, fuzzyEnabled: fuzzy, minimumFuzzyLength: 3
+            )
+        }
+        let withFuzzy = try await index.search(request(fuzzy: true))
+        let withoutFuzzy = try await index.search(request(fuzzy: false))
+        XCTAssertTrue(withFuzzy.fuzzyRan)
+        XCTAssertEqual(withFuzzy.lexical.map(\.id), withoutFuzzy.lexical.map(\.id), "section 7: the channels are independent")
+        XCTAssertEqual(withFuzzy.lexical.map(\.score), withoutFuzzy.lexical.map(\.score))
+        XCTAssertEqual(withFuzzy.lexical.count, 30, "every document that holds the typed word is in the lexical list")
+        XCTAssertEqual(withFuzzy.fuzzy.count, min(limits.fusionEntriesPerChannel, 100), "the corrections take the slots the exact matches leave")
+    }
+
+    // MARK: D152 — filter-only lists do not depend on storage order
+
+    func test_D152_matchAllListsAreTheSameForEveryUpsertHistory() async {
+        var configuration = TestSupport.configuration()
+        configuration.limits.lexicalCandidates = 50
+        let all = (0..<70).map { index in
+            AnySearchable<CatalogKind>(Tool(id: String(format: "doc-%04d", index), title: "Item \(index)", text: "text \(index)"))
+        }
+        let incremental = await TestSupport.indexedService(Array(all[10...]), configuration: configuration)
+        await incremental.index(Array(all[..<10]))
+        let fresh = await TestSupport.indexedService(all, configuration: configuration)
+        let scan = TestSupport.scanService(all, configuration: configuration)
+        var query = CatalogQuery(text: "", kinds: [.tool])
+        query.limit = 60
+        let incrementalIDs = TestSupport.ids(await TestSupport.final(incremental, query))
+        let freshIDs = TestSupport.ids(await TestSupport.final(fresh, query))
+        let scanIDs = TestSupport.ids(await TestSupport.final(scan, query))
+        XCTAssertEqual(freshIDs.prefix(3).map { $0 }, ["doc-0000", "doc-0001", "doc-0002"])
+        XCTAssertEqual(incrementalIDs, freshIDs, "equal scores, ties by id: the order must not depend on storage")
+        XCTAssertEqual(incrementalIDs, scanIDs.prefix(incrementalIDs.count).map { $0 })
+    }
+
+    // MARK: D154, D155 — limits of any size cost memory for what is found, not for the cap
+
+    func test_D154_D155_hugeCandidateAndExpansionLimitsNeitherTrapNorReserveByTheCap() async throws {
+        var configuration = TestSupport.configuration()
+        configuration.limits.lexicalCandidates = .max
+        configuration.limits.prefixExpansions = .max
+        let items: [AnySearchable<CatalogKind>] = [
+            Tool(id: "t1", title: "Harbor tracker", text: "x"), Tool(id: "t2", title: "Harbour guide", text: "y"),
+        ].erased()
+        let service = await TestSupport.indexedService(items, configuration: configuration)
+        // t2 follows through the fuzzy channel ("harbour" is one edit from "harbor").
+        await assertHits(service, "harbor tracker", ["t1", "t2"], "an uncapped candidate limit scores every candidate")
+        await assertHits(service, "harb", ["t1", "t2"], "prefix expansion with an uncapped limit")
+        let index = LexicalIndex()
+        await index.upsert([SearchDocument(id: "d", kind: "tool", title: "Harbor harbour", text: "x")])
+        let completions = await index.completions(of: "harb", limit: 1 << 43)
+        XCTAssertEqual(completions.map(\.term), ["harbor", "harbour"])
+        let selector = TopSelector<Int>(limit: .max) { $0 > $1 }
+        XCTAssertEqual(selector.elements, [])
+    }
+
+    // MARK: D22, D52, D149, D231 — covered by the fixes above, asserted on their own scenarios
+
+    func test_D22_scriptAndRegionalVariantsOfEarlierPreferencesStaySecondary() {
+        XCTAssertEqual(ResolvedLanguages(active: "pt-BR", secondary: ["pt-BR", "pt-PT"]).secondary, ["pt-PT"])
+        XCTAssertEqual(ResolvedLanguages(active: "zh-Hans", secondary: ["zh-Hans", "zh-Hant"]).secondary, ["zh-Hant"])
+        XCTAssertEqual(ResolvedLanguages(active: "en-US", secondary: ["en-US", "en-GB"]).secondary, ["en-GB"])
+        XCTAssertEqual(ResolvedLanguages(active: "it", secondary: ["en-US", "en-GB", "en-US"]).secondary, ["en-US", "en-GB"])
+    }
+
+    func test_D52_theChainRejectsWhatApplesMatcherRejects() {
+        XCTAssertEqual(LanguageTag.chain(available: ["zh-Hans"], preference: "zh-Hant-TW"), [])
+        XCTAssertEqual(LanguageTag.chain(available: ["zh"], preference: "zh-Hant-TW"), [])
+        XCTAssertEqual(LanguageTag.chain(available: ["sr-Latn"], preference: "sr-Cyrl-RS"), [])
+        XCTAssertEqual(LanguageTag.chain(available: ["zh-Hans", "zh-Hant"], preference: "zh-TW"), ["zh-Hant"])
+        let item = MapItem(id: "m", title: "Map", text: "x", localizations: ["zh-Hans": SearchLocalization(title: "地图"), "sr-Latn": SearchLocalization(title: "Mapa")])
+        XCTAssertEqual(SearchProjector.project(item, locale: Locale(identifier: "zh_TW")).title, "Map", "the base surface wins over another script")
+        XCTAssertEqual(SearchProjector.project(item, locale: Locale(identifier: "sr_Cyrl_RS")).title, "Map")
+        XCTAssertEqual(SearchProjector.project(item, locale: Locale(identifier: "sr_Latn_RS")).title, "Mapa")
+    }
+
+    func test_D149_anIDInAnotherNormalizationFormReplacesAndRemovesTheStoredDocument() async {
+        let index = LexicalIndex()
+        await index.upsert([SearchDocument(id: SearchableID("caf\u{00E9}"), kind: "tool", title: "First", text: "one")])
+        await index.upsert([SearchDocument(id: SearchableID("cafe\u{0301}"), kind: "tool", title: "Second", text: "two")])
+        let count = await index.count
+        XCTAssertEqual(count, 1, "the NFD spelling replaces the NFC document")
+        let stored = await index.document(for: SearchableID("caf\u{00E9}"))
+        XCTAssertEqual(stored?.title, "Second")
+        await index.remove([SearchableID("cafe\u{0301}")])
+        let afterRemoval = await index.count
+        XCTAssertEqual(afterRemoval, 0, "the NFD spelling removes the document")
+    }
+
+    func test_D231_plansPastSixtyFourClausesKeepEveryMatchedDocument() async {
+        // The same scenario as C2-m01-text-index-09, through the scan value type as well.
+        let scalars = (0x30A1...0x30F6).map { Character(Unicode.Scalar($0)!) }
+        let query = String(scalars)
+        let bigrams = (0..<(scalars.count - 1)).map { String([scalars[$0], scalars[$0 + 1]]) }
+        let items: [MapItem] = [
+            MapItem(id: "head", title: bigrams.prefix(70).joined(separator: " "), text: "head", language: "ja"),
+            MapItem(id: "tail", title: bigrams.suffix(2).joined(separator: " "), text: "tail", language: "ja"),
+        ]
+        let scan = ScanIndex<CatalogSchema>(items: items, locale: Locale(identifier: "ja"))
+        XCTAssertEqual(Set(scan.hits(for: CatalogQuery(text: query)).map(\.id.rawValue)), ["head", "tail"])
+    }
+
+    // MARK: D194 — one localizedAlt element per keyword
+
+    func test_D194_shadowedAndSecondaryKeywordsStayOneElementEach() async {
+        let tool = Tool(
+            id: "mask", title: "Gas mask", text: "Protects.", keywords: ["frozen", "harbor"],
+            localizations: ["it": SearchLocalization(title: "Maschera", keywords: ["porto", "ghiaccio"]), "de": SearchLocalization(keywords: ["hafen", "eis"])]
+        )
+        let configuration = TestSupport.configuration(locale: "it", secondary: .explicit(["en", "de"]))
+        let document = SearchProjector(languages: ResolvedLanguages(locale: configuration.locale, configuration: configuration)).project(tool)
+        XCTAssertEqual(document.keywords, ["porto", "ghiaccio"])
+        XCTAssertEqual(document.localizedAlt, ["Gas mask", "frozen", "harbor", "hafen", "eis"], "no element joins two keywords")
+        XCTAssertEqual(document.languages.localizedAlt, ["en", "en", "en", "de", "de"])
+        for service in [
+            await TestSupport.indexedService([tool].erased(), configuration: configuration),
+            TestSupport.scanService([tool].erased(), configuration: configuration),
+        ] {
+            await assertHits(service, "harbor", ["mask"], "each keyword is still searchable")
+            await assertHits(service, CatalogQuery(text: "", tokens: [.phrase("frozen harbor")]), [], "a phrase never matches across two keywords")
+            await assertHits(service, CatalogQuery(text: "", tokens: [.phrase("hafen eis")]), [])
         }
     }
 }
