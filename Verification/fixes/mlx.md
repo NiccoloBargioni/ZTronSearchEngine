@@ -294,6 +294,57 @@ Summary of the 15.6 measures over the three runs (M3, load averages 100-900 thro
 | Resident memory, full-window prompt | 1.8 GB | 1.96 GB | 2.53 GB | misses by 0.16-0.7 GB depending on the baseline; not load-related |
 | Download / verification | SHA-256 verified | pass | pass | meets |
 
+### 1.9 Run 4, 2026-11-20, the least loaded run (load 6.7 / 13.5 / 34.3 at start, 9.3 / 11.4 / 28.3 at the end)
+
+Both model classes after the second verification's fixes (section 4), 10:09:21 → 10:13:18.
+
+Cancellation during the prefill of a 3,512-token prompt, with the load at each row's start:
+
+| Step | Load (1/5/15 min) | TTFT 512 | Prefill 3,512 | Cancel → `.finished` | Tokens generated when cancelled |
+|---|---|---:|---:|---|---|
+| nil (model's 512) | 6.9 / 13.4 / 34.1 | 827 ms | 5,077 ms | 189, 311, 341 ms | 0, 0, 0 |
+| 256 | 7.5 / 13.3 / 33.7 | 750 ms | 5,377 ms | 9, 309, 13 ms | 0, 0, 0 |
+| 128 | 7.3 / 12.9 / 33.2 | 956 ms | 5,724 ms | 177, 142, 12 ms | 0, 0, 0 |
+| **64 (default)** | 7.3 / 12.7 / 32.8 | 959 ms | 6,300 ms | **3, 81, 92 ms** | 0, 0, 0 |
+| 32 | 9.0 / 12.7 / 32.3 | 1,064 ms | 7,314 ms | 21, 1, 40 ms | 0, 0, 0 |
+
+The machine was not saturated, so the test asserted the 150 ms budget and passed: 92 ms at
+worst for the default step (the 15 default-step cancellations over runs 2-4 read 3-176 ms, the
+176 at a load average above 300). The cost of the chunking is visible at this load: the prefill
+of 3,512 tokens took 6.3 s with 64-token chunks against 5.1 s with the model's step (+24%), and
+7.3 s with 32-token chunks (+44%); the time to first token of a 512-token prompt moved from
+750-830 ms to 960 ms, inside the run-to-run noise but in the same direction. That is the price of
+the per-chunk wait (graph construction no longer overlaps the GPU), paid for a bounded
+cancellation; the 15.6 TTFT target (2 s p95) keeps more than a 2× margin (p95 0.95 s in this run).
+
+Footprint (`test_C2_m05_adapters_06_…`, baseline 142 MB, the cleanest process state so far):
+after load 1,114 MB; after the warm-up 1,144 MB; prefill peak **1,892 MB**; decode peak 1,703 MB
+(on deltas 1,694 MB); after the generation 1,571 MB; after unload 176 MB (1,394 MB released).
+The decode phase is inside the 1.8 GB budget here; the prefill peak exceeds it by 92 MB (by 148
+MB less than with the 512-token chunks of run 1 and about the same as run 3's 162 MB). The
+existing deltas-only test read 2.257 GB later in the same process. Conclusion as in 1.7: the
+budget is met or missed by a few hundred megabytes at a full-window prompt depending on the
+process's state; a decision for the owners of the window and the KV-cache representation.
+
+The 15.6 rows of `Qwen3IntegrationTests` at this load: first load 0.898 s, warm 1.022, **1.218**,
+0.803 s (one of three warm loads over the 1 s target; at load 160-265 in run 1 the warm loads were
+0.53-0.55 s, so this is the file cache, not CPU: with eight agents on 24 GB the weights file does
+not stay cached between loads); calibration after load 0.846 s / 45.9 tokens/s; TTFT p50 0.910 s,
+p95 0.952 s (pass); decode p50 41.7 tokens/s, slowest of 20 runs 34.1 tokens/s (pass, with
+margin); decode-phase cancellation 21-30 ms (pass). `Executed 41 tests, with 3 failures`: the warm
+load and the two footprint tests.
+
+Updated summary over the four runs (M3, load averages 6-900):
+
+| Measure | Target | Best | Worst | Verdict here |
+|---|---|---|---|---|
+| Load cold / warm | 4 s / 1 s | 0.56 / 0.53 s | 1.17 / 2.19 s | cold meets; warm depends on the file cache on this shared machine |
+| TTFT 512, p95 | 2 s | 0.90 s | 1.85 s | meets, all runs |
+| Decode p50 / slowest of 20 | 12 / 8 tokens/s | 41.7 / 34.1 | 19.9 / 5.09 | meets when the load is below ~250; the slow tail misses only at load > 300 |
+| Cancellation in decode | 150 ms | 21-30 ms | 22-70 ms | meets |
+| Cancellation in prefill, default step | 150 ms | 3-92 ms | 64-176 ms | meets at every load below saturation; one 176 ms at load > 300; 189-1,283 ms with the model's step |
+| Resident memory, full-window prompt | 1.8 GB | 1.89 GB | 2.53 GB | misses by 0.09-0.7 GB depending on the process's baseline; not load-related |
+
 ## 2. Build systems: what the README now says and what CI could do
 
 - With the Metal Toolchain component installed, `xcodebuild`, `swift build` and `swift test`
@@ -465,6 +516,342 @@ sampler on its own thread, windows from the call to `generate` to the first delt
 
 Remove the "absolute path" note, correct the test count (counted at the end), rewrite the build-system
 section with what A3 found, and fold in the changes above.
+
+## 4. Second verification (2026-11-20): the new entries
+
+`Verification/TWO_LENS_VERIFICATION_2026-11-20.md`; the 16 entries whose primary file is in this
+package (`Verification/fixes/new-findings/mlx.md`) plus the cross-module ones D15, D43, D47 and
+D272. Work started from the integration branch `findings-fixes` (merged into this branch, fast
+forward: it carried one commit on this package, `MLXLanguageModel.chatMLTemplateOverhead` through
+the descriptor, and the chat agent's fixed calibration request in core). Base state after the
+merge: `Executed 179 tests, with 21 tests skipped and 0 failures`, zero package warnings. Load
+averages 20-125 throughout (seven other agents).
+
+### Status table
+
+Whole-target result after the changes (xcodebuild, no model): `Executed 191 tests, with 23 tests
+skipped and 0 failures`, zero package warnings; the same under Thread Sanitizer; `swift test
+--build-system native` with the model directory: 191 tests, 18 skipped, 0 failures, no MLX call
+from a unit test. With the model (load 6.7-9.3, the cleanest run of all): 41 tests, 38 passed; the
+three that failed are the two footprint-budget tests and one warm load, as in section 1.9.
+
+| D-id | severity | lens | test (`Findings_MLXTests`) | failed before? | status |
+|---|---|---|---|---|---|
+| D43 | medium | A | `test_D43_aDeviceSoldAs6GBClearsTheMemoryFloorAndA4GBDeviceDoesNot` | yes (`6442450944 > 5928000000`) | fixed: floor 4.5 GiB |
+| D166 | medium | B | `test_D166_aReloadOfTheSameDirectoryAfterAnUnloadDuringTheLoadWaitsForTheAbandonedRead` | no on the merged base (yes on the audited commit, via C2-m05-adapters-11's test) | covered by C2-m05-adapters-11 (partial there: the abandoned read's bytes stay until it ends) |
+| D167 | medium | B | `test_D167_digestsAndVerificationFollowSymbolicLinks`, `test_D167_thePinnedManifestVerifiesASnapshotOfSymbolicLinksToTheModelFiles`, `test_D167_thePinScriptAcceptsASnapshotOfSymbolicLinks`; `testDirectoryIsThePinnedRevision` on a snapshot | yes: the script exited 1 ("changed while it was being read" for all four files) and the integration test failed on the snapshot | fixed |
+| D62 | low | A | — | n.a. | not fixable here (mlx-swift-lm ships no tokenizer); README states the departure from the §2 table; spec table to be amended |
+| D75 | low | A | — (`test_D15_…` pins the adapter's request) | n.a. | documented: core now issues an equivalent request of its own; README corrected |
+| D76 | low | A | `test_D76_aCancellationDuringA3000TokenPrefillStopsWithinOne64TokenChunk` | no on the merged base (1.28 s on the audited commit) | covered by C2-m05-adapters-05 |
+| D245 | low | B | `test_D245_byteCountsThatOverflowTheTotalAreRefusedAndTheTotalNeverTraps` | crash (validate/asset accepted, then the runner died on `totalBytes`) | fixed |
+| D246 | low | B | `test_D246_blankOrUnusableChatTemplatesAreRefusedBeforeTheWeightsLoad` | yes (7 of 8 unusable templates accepted) | fixed |
+| D247 | low | B | `test_D247_theTokenCountBeforeTheFirstLoadBoundsATokenizerThatNormalizesFirst` | yes (3 ≠ 6, 2 ≠ 4; real tokenizer 4 > 3, 3 > 2, 11 > 8) | fixed |
+| D248 | low | B | `test_D248_extremeSamplingValuesAreSanitizedAfterNarrowingToFloat` | n.a. (new properties; the mechanism is asserted in the test) | fixed |
+| D249 | low | B | `test_D249_anArbitrarySHA256NextToTheCopiedBlobIDIsRefused` | no on the merged base (yes on the audited commit) | covered by C2-m05-adapters-08 |
+| D125 | info | A | — | — | covered by C2-m05-adapters-04 |
+| D126 | info | A | — | — | info-documented (no iOS harness; what one needs is listed) |
+| D127 | info | A | — | — | info-documented (disclosure = `asset.totalBytes`; spec figure is the weights) |
+| D128 | info | A | — | — | covered by C2-m05-adapters-13 (documented) |
+| D129 | info | A | — | — | covered by C2-m05-adapters-17 |
+| D15 (adapter side) | medium | both | `test_D15_theCalibrationRequestIsFixedAndIgnoresHostOptions` | no (fixed request from the start) | covered by design; core fixed by the chat agent |
+| D47 | medium | A | — | — | not fixable here: the harness lives in `ZTronSearchFixtures`, not a product; what is needed is listed |
+| D272 | info | B | — | — | info-documented: what the workflow job needs is listed for the gates agent |
+
+### Designs (written before implementing)
+
+#### D43 (medium): the memory floor
+
+iOS reports less than the marketed size: the repository's fixtures (RerankCalibrationGateTests)
+record 2,104,541,184 / 2,960,523,264 / 3,952,000,000 bytes for devices sold as 2 / 3 / 4 GB, i.e.
+86-98% of the binary size and 92-99% of the decimal one; the verification scaled the 4 GB figure
+by 1.5 for a 6 GB device (5,928,000,000). The specification's "6 GB" is the marketed size, and a
+floor of 6 × 1024³ = 6,442,450,944 bytes refuses every such device.
+
+1. `MLXLanguageModel.minimumPhysicalMemory`: 4.5 GiB = 4,831,838,208 bytes, the midpoint between
+   what a device sold as 4 GB reports (≤ 4.0e9) and what one sold as 6 GB reports (≥ 5.5e9): a
+   4 GB device stays 18% below it, a 6 GB one clears it by 14% or more. Why not the rerank gate's
+   `wholeGigabytes` rounding: 5.68e9 bytes (a 6 GB iPhone) is 5.29 GiB and rounds to 5, so that
+   rule has the same defect (noted for the semantic owner). Why not a decimal 6e9: a 6 GB device
+   reports less than that too. The floor stays a byte count because the gate compares bytes.
+2. Docs and README: "a device sold with 6 GB" and the reasoning.
+3. Tests: `test_D43_…` (the probe's 6 GB device clears, the 4 GB fixture does not, nor 4 GiB,
+   nor the iPhone 6s); `testDescriptorValues` expects the new constant.
+
+#### D167 (medium): symbolic links
+
+1. `Scripts/pin-qwen3-asset.swift` `digests(of:)`: take the size from the opened file
+   (`FileHandle.seekToEnd()`, which follows the link) instead of `attributesOfItem` (which does
+   not), and keep the "changed while read" check against that size.
+2. `Qwen3IntegrationTests.testDirectoryIsThePinnedRevision`: measure each file with
+   `ModelFileDigest(contentsOf:)` (one read, follows links) instead of `URL.fileSizeKey` plus the
+   test helpers.
+3. Tests: `test_D167_digestsAndVerificationFollowSymbolicLinks` (a Hugging Face-style snapshot of
+   relative links in a temporary directory), `test_D167_thePinnedManifestVerifiesASnapshotOf…`
+   and `test_D167_thePinScriptAcceptsASnapshotOfSymbolicLinks` (a snapshot of links to the real
+   files; the latter runs the script in a child process and compares its output with
+   `pinnedManifestJSON`).
+
+#### D245 (low): byte counts whose sum does not fit
+
+1. `ModelAssetManifest.validate()`: sum the sizes with `addingReportingOverflow`; refuse an
+   overflow and a total above `Int64.max / 2` (the free-disk rule doubles it) with a new
+   `ManifestError.invalidByteTotal`.
+2. `totalBytes`: saturating, like core's `ModelAsset.totalBytes` now is, so an unvalidated
+   manifest never traps.
+3. Test: the probe's two 5e18-byte files; a single file of `Int64.max / 2 + 1`; `Int64.max / 2`
+   still passes.
+
+#### D246 (low): unusable templates
+
+1. `ModelDirectory.chatTemplate(in:tokenizerConfig:)`: one rule in every branch: a string
+   template must contain a non-whitespace character; a list must hold an entry named `default`
+   whose `template` is such a string (the entry swift-transformers renders without tools).
+   Anything else is `missingChatTemplate`, before any MLX state exists.
+2. Test: the probe's five cases plus blank variants; the usable shapes still pass.
+
+#### D247 (low): the count before the first load
+
+1. `MLXLanguageModel.countTokens` without a tokenizer: the UTF-8 byte count of the NFC form
+   (`precomposedStringWithCanonicalMapping`), which bounds a byte-level BPE that normalizes to NFC
+   first, as Qwen3's does (each byte of the normalized text starts one symbol; merges only reduce;
+   added tokens only reduce). Docs and README reworded.
+2. Test: U+0F73 → 6 (was 3), U+0344 → 4 (was 2), ASCII and composed text unchanged; with the real
+   tokenizer, its counts exceed the old bound and stay within the new one.
+
+#### D248 (low): narrowing to Float
+
+1. `SamplingPlan.mlxTemperature` / `mlxTopP` (`Float`): narrow, then sanitize: a temperature
+   that is not finite becomes `Float.greatestFiniteMagnitude`; one that is positive but
+   subnormal, or whose reciprocal is not finite, becomes 0 (greedy, which such a value means);
+   a top-p that narrows to less than `Float.ulpOfOne` is raised to it (below that `1 - topP` is 1
+   in Float and the nucleus is empty), one that narrows to 1 or more is 1 (off).
+2. `generateSynchronously` hands those to `GenerateParameters`.
+3. Test: the probe's values (1e-40, 1e39, top-p 1e-50) and ordinary values pass through.
+
+#### Covered by earlier fixes (tests named after the entry assert the entry's own scenario)
+
+- D166 → C2-m05-adapters-11: `test_D166_…` (unload during a load, then a reload of the same
+  directory: one read at a time; the unload still returns at once, by design).
+- D249 → C2-m05-adapters-08: `test_D249_…` (the probe's 64 `d`s).
+- D76 → C2-m05-adapters-05: `test_D76_…` (a 3,000-token prefill, default tuning).
+- D15 (adapter side) → `ChatCalibration.options()` was fixed from the start; `test_D15_…`.
+- D125 → C2-m05-adapters-04; D128 → C2-m05-adapters-13; D129 → C2-m05-adapters-17.
+
+### Decisions on the entries that need no code
+
+- **D62 (low, A1-03): swift-transformers beyond the §2 dependency list.** Not fixable here:
+  mlx-swift-lm 3.x ships no tokenizer, so a tokenizer and a Jinja renderer must come from
+  somewhere, and vendoring a BPE tokenizer with a chat-template engine is a new component, not a
+  fix. The README's dependency table has named swift-transformers and its transitive packages
+  from the start; it now says in so many words that this departs from the §2 table and why. What
+  is needed elsewhere: the §2 table should name the tokenizer dependency (spec owner).
+- **D75 (low, A14-12): the README said core repeats `ChatCalibration`'s measurement.** After the
+  chat agent's fix for D15, core's `ChatService.calibrationRequest()` issues a request equivalent
+  to `ChatCalibration`'s (a passage of at least 512 tokens by `countTokens`, the same instruction,
+  temperature 0, top-p 1, 64 tokens, seed 0, thinking off) and measures through the boundary
+  (first `.delta`, `.finished`), while the runtime's `calibrate()` measures the tokens themselves.
+  The README's calibration section now describes both, says which one core runs, and no longer
+  calls the adapter's request "the request for core to issue itself". No code; documented.
+- **D125 (info): covered by C2-m05-adapters-04** (`Qwen3Asset.asset()`,
+  `test_C2_m05_adapters_04_…`); the two values are the ones the entry computed (507a6701…,
+  253153d0…).
+- **D126 (info): no iOS harness for §15.6.** Documented, not built: the measurements need an
+  Xcode app or test host target on a device, which a SwiftPM package cannot carry. What exists is
+  iOS-ready: `Findings_MLXTests`' footprint sampler reads `task_info`, which iOS has, and the
+  integration tests take the model directory from `ZTRON_QWEN3_DIR`; only the existing
+  `proc_pid_rusage` test is `#if os(macOS)`. A host app that bundles the model directory and runs
+  the two test classes on an A17 Pro-class iPhone is the missing piece.
+- **D127 (info): 979,513,507 bytes, not 968 MB.** The README has documented the difference since
+  the first version; the disclosure a host shows should be `asset.totalBytes` (the §14.4 text's
+  968 MB is the weights file). For the spec owner.
+- **D128 (info): covered by C2-m05-adapters-13** (documented as a deliberate reading of 14.2).
+- **D129 (info): covered by C2-m05-adapters-17** (the note is gone).
+- **D272 (info, cross-module; the gates agent edits the workflow).** What a job that runs the
+  real-model tests needs, from what was measured here:
+  1. A macOS runner whose Xcode has the Metal Toolchain component (`xcodebuild -showComponent
+     MetalToolchain`; `xcodebuild -downloadComponent MetalToolchain` installs it). With it, plain
+     `swift test` builds the shaders and runs the model tests (section 1.3); without it only
+     `--build-system native` builds, and every MLX test skips.
+  2. The model directory: the four files of `mlx-community/Qwen3-1.7B-4bit` at
+     `3b1b1768f8f8cf8351c712464f906e86c2b8269e` (979,513,507 bytes; `curl -L -C -` from
+     `https://huggingface.co/mlx-community/Qwen3-1.7B-4bit/resolve/<revision>/<file>`, no token),
+     cached across runs with a key on the revision, verified with
+     `Qwen3Asset.pinnedManifest.verify(contentsOf:)` or the pin script before use.
+  3. `ZTRON_QWEN3_DIR=<directory> swift test` (or `TEST_RUNNER_ZTRON_QWEN3_DIR` with xcodebuild).
+     About six minutes for the 21 model tests on an M3; a 15-minute timeout.
+  4. What to expect: the two footprint tests fail on the 1.8 GB budget at a full-window prompt
+     (section 1.7) and the timing tests are load-sensitive (sections 1.4, 1.7, 1.8), so the job
+     should be allowed to fail those without blocking, or run only the deterministic model tests
+     (`testDirectoryIsThePinnedRevision`, `test_report08_…`, `test_C2_m05_adapters_08_thePinned…`,
+     `testGenerationStreamsTextThenUsageThenFinished`, `testExplicitSeedReproducesTheOutput`,
+     `testThinkingModeNeverLeaksThinkBlocks`, the context-window tests) as the gate, and publish
+     the rest as a report.
+  5. Visibility: without the variable the model tests skip; a job that wants to notice can assert
+     that `Executed … tests, with 21 tests skipped` is not the outcome when the variable is set.
+- **D47 (medium, cross-module): grounded answers against the real model.** The chat agent's
+  `ChatGoldenHarness`, `ChatGoldenSet` and `GoldenCorpus` live in `ZTronSearchFixtures`, which
+  the root `Package.swift` does not export as a product (its products are the three libraries),
+  so this package's test target cannot depend on them, and a test that imports them cannot be
+  compiled here; none was written, rather than guessing at an API behind `#if canImport`. What
+  the adapter-side run needs: `.library(name: "ZTronSearchFixtures", targets:
+  ["ZTronSearchFixtures"])` in the root manifest (core owner) and `.product(name:
+  "ZTronSearchFixtures", package: "ZTronSearchEngine")` in this package's test target. The test
+  is then twenty lines on the pattern of core's `Findings_ChatTests` golden-set test: a
+  `SearchService<CatalogSchema>` over `GoldenCorpus.items`, `ZTronSearch(search:, assets: an
+  available provider for the model directory, languageModel: MLXLanguageModel(asset:
+  Qwen3Asset.asset()), chat: ChatConfiguration(availability: .on, diagnostics: log.sink))`,
+  `ChatGoldenHarness.run(through:)`, `score(_:unknownCitations:)`, `meets(.specification)`; it
+  should be opt-in (an environment variable next to `ZTRON_QWEN3_DIR`), because 100 turns of the
+  real model are 20-40 minutes on this machine as loaded. Until then the three rates of 15.6 are
+  measured only against the fake runtime's oracle. Not fixable here.
+
+### Per-finding records (second verification)
+
+"Before" lines are copied from the xcodebuild logs of the runs on the merged base
+(`day2-before-batch.log`, `day2-before-d245.log`, `day2-before-pinned-symlinks.log` in the
+scratch logs), load averages 8-10 / 35-52 / 50-59 at the time. "After" results are from the
+chain described at the end of this section.
+
+#### D43 (medium, A14-06): the memory floor excludes 6 GB iPhones
+
+- Test: `test_D43_aDeviceSoldAs6GBClearsTheMemoryFloorAndA4GBDeviceDoesNot`.
+- Before: `XCTAssertLessThanOrEqual failed: ("6442450944") is greater than ("5928000000") - a
+  device sold as 6 GB (reporting 5928000000 bytes) is refused by a floor of 6442450944` and
+  `("6442450944") is greater than ("5500000000") - margin for 6 GB models that report less than
+  the scaled fixture`.
+- Fix: `MLXLanguageModel.minimumPhysicalMemory` = 4.5 GiB (4,831,838,208 bytes), documented with
+  the fixtures' figures and the reason a rounded-gigabyte rule was not used; README updated;
+  `testDescriptorValues` expects the new value. Nothing changes in core: the gate still compares
+  bytes with `>=`.
+- After: passes (`191 tests, 23 skipped, 0 failures` for the target).
+- Needed elsewhere: none for the gate. For the semantic owner: `RerankCalibrationGate.wholeGigabytes`
+  rounds 5.29 GiB (a 6 GB iPhone) to 5, the same defect for its `minimumMemoryGigabytes`.
+
+#### D166 (medium, B7-01): covered by C2-m05-adapters-11
+
+- Test: `test_D166_aReloadOfTheSameDirectoryAfterAnUnloadDuringTheLoadWaitsForTheAbandonedRead`
+  (the entry's scenario: unload during the read, then a reload of the same directory, with a
+  reader that has no cancellation point, like mlx-swift-lm's).
+- Before (on the merged base, which already carries the C2-m05-adapters-11 fix): passes. On the
+  audited commit the same scenario was shown by `test_C2_m05_adapters_11_aLoadAfterAnUnload…`:
+  `("2") is not equal to ("1") - two copies of the weights were being read at once`.
+- Decision on the entry's alternative ("have unload() await the abandoned load"): not taken.
+  `unload()` keeps returning at once, which the memory-warning handler needs; what it guarantees
+  is that no second copy is read while the abandoned read runs, that the callers learn at once,
+  and that the abandoned read's result is dropped the moment it ends. The bytes already read stay
+  until then (library limit, see the C2-m05-adapters-11 record).
+- After: passes: `starts 2`, `maxInFlight 1`, the first caller got `loadSuperseded`.
+
+#### D167 (medium, B7-02): symbolic links
+
+- Tests: `test_D167_digestsAndVerificationFollowSymbolicLinks` (no model),
+  `test_D167_thePinnedManifestVerifiesASnapshotOfSymbolicLinksToTheModelFiles` and
+  `test_D167_thePinScriptAcceptsASnapshotOfSymbolicLinks` (model files), plus
+  `Qwen3IntegrationTests.testDirectoryIsThePinnedRevision` run with `ZTRON_QWEN3_DIR` pointing at
+  a snapshot of four symbolic links to the model files.
+- Before: the script test: `XCTAssertEqual failed: ("1") is not equal to ("0") - error: …/snapshot-…
+  is not mlx-community/Qwen3-1.7B-4bit at 3b1b1768…: - config.json: config.json changed while it
+  was being read - model.safetensors: … - tokenizer.json: … - tokenizer_config.json: …`; the same
+  four lines from the script run by hand on the snapshot (exit 1). `testDirectoryIsThePinnedRevision`
+  on the snapshot: `Executed 1 test, with 1 failure`. The two package-API tests passed already:
+  `ModelFileDigest(contentsOf:)` (added for C2-m05-adapters-08) opens the file the link points to
+  and takes the size from the handle, so `verify(contentsOf:)` was never affected.
+- Fix: `Scripts/pin-qwen3-asset.swift` `digests(of:)` takes the size from the opened handle
+  (`seekToEnd`), not from `attributesOfItem`; `testDirectoryIsThePinnedRevision` measures each
+  file with `ModelFileDigest`. By hand after the fix: `verified 4 files (979513507 bytes) …
+  newly pinned SHA-256: config.json, tokenizer_config.json`, exit 0, output identical to
+  `Scripts/qwen3-1.7b-4bit.manifest.json`.
+- After: all three pass with the model; `testDirectoryIsThePinnedRevision` and
+  `test_C2_m05_adapters_08_thePinnedManifestDescribesTheLocalCopy` pass on the snapshot of links
+  (`Executed 2 tests, with 0 failures`); the script test printed `exit 0`.
+
+#### D245 (low, B7-03): byte counts whose sum does not fit
+
+- Test: `test_D245_byteCountsThatOverflowTheTotalAreRefusedAndTheTotalNeverTraps`.
+- Before (run alone, as the protocol asks for a trap): `Findings_MLXTests.swift:963: error: …
+  XCTAssertThrowsError failed: did not throw an error - two sizes whose sum overflows Int64
+  passed validation`, `:966 … XCTAssertThrowsError failed: did not throw an error` (`asset()`),
+  then `Restarting after unexpected exit, crash, or test timeout`: the runner died reading
+  `totalBytes` (`Executed 0 tests` in the relaunch).
+- Fix: `validate()` adds the sizes with `addingReportingOverflow` and refuses an overflow or a
+  total above `Int64.max / 2` with `ManifestError.invalidByteTotal` (core doubles the total for
+  the free-disk rule); `totalBytes` saturates at `Int64.max` like core's `ModelAsset.totalBytes`.
+- After: passes: `invalidByteTotal` for both manifests, `totalBytes == Int64.max` without a trap,
+  `Int64.max / 2` still accepted, the pinned manifest still valid.
+
+#### D246 (low, B7-04): unusable chat templates
+
+- Test: `test_D246_blankOrUnusableChatTemplatesAreRefusedBeforeTheWeightsLoad`.
+- Before: seven `XCTAssertThrowsError failed: did not throw an error` lines: a blank inline
+  template, an empty `chat_template.jinja`, a blank one, a `chat_template.json` whose template is
+  empty, a list without a `default`, a list of junk, a list whose default is blank; only the empty
+  inline string was refused.
+- Fix: `ModelDirectory.chatTemplate(in:tokenizerConfig:)` applies one rule to every source
+  (`usableTemplate`, `hasUsableDefault`), so the loader and the pre-check agree and a broken
+  template fails before MLX is touched.
+- After: passes: the eight unusable shapes are `missingChatTemplate`, the three usable ones load.
+
+#### D247 (low, B7-05): the count before the first load
+
+- Test: `test_D247_theTokenCountBeforeTheFirstLoadBoundsATokenizerThatNormalizesFirst`.
+- Before: `("3") is not equal to ("6") - U+0F73 is 3 UTF-8 bytes but 6 after NFC`, `("2") is not
+  equal to ("4") - U+0344 …`, and with the real tokenizer: `("4") is greater than ("3")`, `("3")
+  is greater than ("2")`, `("11") is greater than ("8") - the NFC byte count bounds the real
+  tokenizer` (printed: `U+0F73: utf8 3, real tokens 4, bound 3`; `U+0344: utf8 2, real tokens 3,
+  bound 2`).
+- Fix: the fallback returns `text.precomposedStringWithCanonicalMapping.utf8.count`; docs and
+  README say why that is the bound.
+- After: passes; with the real tokenizer: `U+0F73: utf8 3, real tokens 4, bound 6`, `U+0344: utf8
+  2, real tokens 3, bound 4`, `U+0F73 U+0F73 U+0344: utf8 8, real tokens 11, bound 16`.
+
+#### D248 (low, B7-06): narrowing to Float
+
+- Test: `test_D248_extremeSamplingValuesAreSanitizedAfterNarrowingToFloat`.
+- Before: n.a., the properties did not exist. The mechanism is asserted in the test itself:
+  `Float(1e-40) > 0` with a non-finite reciprocal, `Float(1e39)` not finite, `Float(1e-50) == 0`.
+- Fix: `SamplingPlan.mlxTemperature` and `mlxTopP`; `generateSynchronously` hands them to
+  `GenerateParameters`. A top-p below `Float.ulpOfOne` is raised to it rather than treated as
+  off: a nucleus that small means the most likely token, and `1 - topP` must stay below 1.
+- After: passes.
+
+#### D249 (low, B7-07): covered by C2-m05-adapters-08
+
+- Test: `test_D249_anArbitrarySHA256NextToTheCopiedBlobIDIsRefused` (the probe's 64 `d`s).
+- Before: passes on the merged base; on the audited commit the same lie was accepted
+  (`test_C2_m05_adapters_08_…`: `did not throw an error - an invented SHA-256 next to a copied
+  blob id was accepted`).
+- After: passes (`fileMismatch(file: "config.json", field: "sha256")`).
+
+#### D76 (low, A14-13): covered by C2-m05-adapters-05
+
+- Test: `test_D76_aCancellationDuringA3000TokenPrefillStopsWithinOne64TokenChunk`.
+- Before: passes on the merged base; on the audited commit the real-model test read 1.28 s for
+  the same cancellation.
+- After: passes (five chunks of 64 ran, none after the cancellation).
+
+#### D15 (medium, cross-module; adapter side)
+
+- Test: `test_D15_theCalibrationRequestIsFixedAndIgnoresHostOptions`. The adapter's
+  `ChatCalibration.options()` has been `temperature 0, topP 1, maxNewTokens 64, seed 0, thinking
+  false` since the package was written, and `request(for:)` takes no host options; core's side
+  was fixed by the chat agent (`ChatService.calibrationRequest()`).
+- Before: passes. After: passes.
+
+#### Chain after the fixes (2026-11-20, 10:08-10:14, load averages 5.7-10.7 / 11-14 / 27-35)
+
+1. `xcodebuild test` (no model): `Executed 191 tests, with 23 tests skipped and 0 failures`, zero
+   warnings from the package's sources and tests (22 s).
+2. `testDirectoryIsThePinnedRevision` and `test_C2_m05_adapters_08_thePinnedManifestDescribesTheLocalCopy`
+   with `ZTRON_QWEN3_DIR` pointing at the snapshot of four symbolic links: `Executed 2 tests, with
+   0 failures`.
+3. Both model test classes with the model directory: `Executed 41 tests, with 3 failures`: the two
+   footprint-budget tests and one warm load (section 1.9); the prefill-cancellation test ran its
+   absolute assertion this time (load 7.3 at the default row) and passed.
+4. `xcodebuild test … -enableThreadSanitizer YES` (no model): `Executed 191 tests, with 23 tests
+   skipped and 0 failures`; no `WARNING: ThreadSanitizer` line in the log (the actor's
+   `countTokens`, the load path and `SamplingPlan` were touched).
+5. `ZTRON_QWEN3_DIR=… swift test --build-system native`: `Executed 191 tests, with 18 tests skipped
+   and 0 failures`, no MLX error (the unit tests stay off MLX), the deprecation warning as before.
 
 ### Per-finding records
 
