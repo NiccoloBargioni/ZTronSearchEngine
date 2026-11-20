@@ -118,6 +118,13 @@ enum TestSupport {
         FileManager.default.temporaryDirectory.appendingPathComponent("ztron-search-tests-\(UUID().uuidString)", isDirectory: true)
     }
 
+    /// `true` when the Thread Sanitizer runtime is loaded into the process (`swift test
+    /// --sanitize=thread`): every actor hop and task switch is then many times slower, so the
+    /// timing figures of the liveness tests are printed rather than asserted.
+    static var isThreadSanitizerActive: Bool {
+        dlsym(UnsafeMutableRawPointer(bitPattern: -2), "__tsan_init") != nil
+    }
+
     /// A small hand-written catalog with every kind, filters and localizations.
     static let catalog: [AnySearchable<CatalogKind>] = {
         let tools = [
@@ -171,7 +178,7 @@ actor StubSemantic: SemanticSearching {
     private var fails = false
     private var gated = false
     private var parked: [(ticket: UInt64, continuation: CheckedContinuation<Void, Error>)] = []
-    private var parkWaiters: [CheckedContinuation<Void, Never>] = []
+    private var parkWaiters: [CheckedContinuation<UInt64, Never>] = []
     private var nextTicket: UInt64 = 0
     private(set) var encodeCalls = 0
     private(set) var nearestCalls = 0
@@ -198,22 +205,27 @@ actor StubSemantic: SemanticSearching {
     func setFails(_ fails: Bool) { self.fails = fails }
     func setVector(_ vector: [Float]) { self.vector = vector }
 
-    /// Gate mode: every `encodeQuery` parks until ``release()`` lets it go, instead of sleeping.
-    /// The wait honours cancellation: a cancelled encode throws `CancellationError` at once (only
-    /// that encode: others stay parked) and is counted in `encodeCancellations`. Deterministic
-    /// parking for the stale-snapshot test: a producer is known to be inside its semantic phase,
-    /// and nothing is timed.
+    /// Gate mode: every `encodeQuery` parks until it is released by ticket, instead of sleeping.
+    /// Encodes get tickets in order of arrival at the gate; a test waits for the next ticket
+    /// (``waitForParkedEncode(after:)``) and releases exactly that encode
+    /// (``release(ticket:)``), so two producers in flight at once (the superseded one and its
+    /// successor) can never be confused. The wait honours cancellation: a cancelled encode throws
+    /// `CancellationError` at once (only that encode: others stay parked) and is counted in
+    /// `encodeCancellations`. Deterministic parking for the stale-snapshot test: a producer is
+    /// known to be inside its semantic phase, and nothing is timed.
     func setGated(_ gated: Bool) {
         self.gated = gated
         if !gated { releaseAll() }
     }
 
-    /// Lets the longest-parked encode go on. Nothing is banked: with no encode parked, this does
-    /// nothing, so a producer that was cancelled on its way to the gate cannot hand its release
-    /// to the next one.
-    func release() {
-        guard !parked.isEmpty else { return }
-        parked.removeFirst().continuation.resume()
+    /// Lets the encode with this ticket go on, if it is still parked. Nothing is banked: a
+    /// cancelled or already released encode makes this a no-op, so a release can never reach
+    /// another producer's encode.
+    @discardableResult
+    func release(ticket: UInt64) -> Bool {
+        guard let position = parked.firstIndex(where: { $0.ticket == ticket }) else { return false }
+        parked.remove(at: position).continuation.resume()
+        return true
     }
 
     /// Lets every parked encode go on.
@@ -225,10 +237,15 @@ actor StubSemantic: SemanticSearching {
     /// Encodes parked at the gate right now.
     var parkedCount: Int { parked.count }
 
-    /// Returns once an encode is parked at the gate (at once when one already is).
-    func waitForParkedEncode() async {
-        if !parked.isEmpty { return }
-        await withCheckedContinuation { parkWaiters.append($0) }
+    /// The ticket of the encode that parked last (parked encodes that were since released or
+    /// cancelled count too).
+    private(set) var lastParkedTicket: UInt64 = 0
+
+    /// Returns the ticket of the first encode to park after `ticket`: at once when one already
+    /// has, otherwise when the next encode arrives at the gate.
+    func waitForParkedEncode(after ticket: UInt64) async -> UInt64 {
+        if lastParkedTicket > ticket { return lastParkedTicket }
+        return await withCheckedContinuation { parkWaiters.append($0) }
     }
 
     func encodeQuery(_ text: String, locale: Locale?) async throws -> [Float] {
@@ -259,7 +276,8 @@ actor StubSemantic: SemanticSearching {
                     continuation.resume(throwing: CancellationError())
                 } else {
                     parked.append((ticket, continuation))
-                    for waiter in parkWaiters { waiter.resume() }
+                    lastParkedTicket = ticket
+                    for waiter in parkWaiters { waiter.resume(returning: ticket) }
                     parkWaiters.removeAll()
                 }
             }

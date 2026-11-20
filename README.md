@@ -231,13 +231,18 @@ average of about 6 (`Verification/REPORT.md`, C2-m06-tests-gates-02 and -09):
   against 110 MB, before any vector or graph; the memory-mapped configuration is within budget.
 
 Load-sensitive checks. On a shared machine these fail without a regression and pass on a quiet
-one; read a failure next to the `uptime` the CI job prints: scan context creation of 500
-catalog-sized documents (8.2 ms against 8.33 ms allowed when quiet), the section 15.9 database
-upsert p95 (a second-worst-of-40 measurement, 2.7 ms median against 8.33 ms allowed, over
-intermittently), context creation from 10k rows (190-260 ms against 250 ms), RRF fusion
-(0.068 ms against 0.083 ms), and the semantic and reranked snapshot totals, which include the
-debounce timer's overshoot (printed on its own). The relevance gates and the deadlock guard are
-not load-sensitive.
+one; read a failure next to the `uptime` the CI job prints. At a load average of about 6 they
+pass; at 120-220 (other builds on the same Mac, 2026-11-20) these failed: the first lexical
+snapshot (3.7 ms against 2.0 ms allowed; 1.1 ms when quiet), its Japanese and bigram-fallback
+query sets, RRF fusion (0.20 ms against 0.083 ms; 0.068 ms when quiet), scan context creation
+(2.4 ms and 57 ms against 0.83 ms and 8.33 ms for 40 and 500 settings entries; 0.5 ms and
+6.2 ms when quiet) and of 500 catalog-sized documents (45 ms against 8.33 ms; 8.2 ms when quiet),
+the section 15.9 database upsert p95 (a second-worst-of-40 measurement, 2.7-3.7 ms median against
+8.33 ms allowed, over intermittently), context creation from 10k rows (190-260 ms against 250 ms),
+and the semantic and reranked snapshot totals (504.5 and 768.6 ms against 500 and 750 ms), which
+include the timers' overshoot: 12 ms for the debounce and 12-17 ms for each sleeping fake under
+that load, against engine shares of 0.9 and 1.5 ms (printed on their own). The relevance gates,
+the memory checks and the deadlock guard are not load-sensitive.
 
 Baselines on the device. `PerformanceTests` carries `XCTClockMetric` and `XCTMemoryMetric`
 baselines (`testBaselineLexicalQuery`, `testBaselineIndexingTenThousandItems`). The class skips

@@ -79,28 +79,31 @@ public enum ReferenceDevice {
     }
 
     /// The benchmark's best-of-five time on the machine the factor 6 was estimated on: an Apple M3
-    /// (Mac15,5, Xcode 27.0, release build), measured on 2026-11-19 at a load average above 100,
-    /// so the figure is an upper bound of that machine's quiet time. The A9's time is unknown.
-    public static let anchorBenchmarkSeconds: TimeInterval = 0.0120
+    /// (Mac15,5, Xcode 27.0, Swift 6.4, release build), 78.9 ms on 2026-11-20 at a load average of
+    /// 11, so the figure may be a little above that machine's quiet time. The A9's time is unknown.
+    public static let anchorBenchmarkSeconds: TimeInterval = 0.0789
 
     /// Runs the micro-benchmark five times and reports the best time next to the anchor's.
     public static func calibrate() -> Calibration {
         var best = TimeInterval.infinity
-        for _ in 0..<5 {
+        var checksums: UInt64 = 0
+        for run in 0..<5 {
             let start = DispatchTime.now().uptimeNanoseconds
-            let checksum = benchmark()
+            // Seeded per run, so the optimizer cannot hoist one evaluation out of the loop (it
+            // did, in a release build, and timed nothing).
+            checksums ^= benchmark(seed: UInt64(run + 1))
             let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
-            // The checksum is part of the result so the loop is not optimized away.
-            if checksum != 0 { best = min(best, elapsed) }
+            best = min(best, elapsed)
         }
-        return Calibration(benchmarkSeconds: best, anchorSeconds: anchorBenchmarkSeconds, slowdown: slowdown)
+        // The checksums are part of what is returned, so the runs cannot be optimized away either.
+        return Calibration(benchmarkSeconds: checksums == 0 ? 0 : best, anchorSeconds: anchorBenchmarkSeconds, slowdown: slowdown)
     }
 
     /// A dependency chain of 64-bit mixes with a floating-point step: 8 million iterations, one
-    /// core, no memory traffic. Deterministic; the result depends on every iteration.
+    /// core, no memory traffic. Deterministic for a seed; the result depends on every iteration.
     @inline(never)
-    static func benchmark() -> UInt64 {
-        var state: UInt64 = 0x9E37_79B9_7F4A_7C15
+    static func benchmark(seed: UInt64) -> UInt64 {
+        var state: UInt64 = 0x9E37_79B9_7F4A_7C15 ^ seed
         var accumulator: Double = 1
         for _ in 0..<8_000_000 {
             state ^= state >> 12
