@@ -429,8 +429,50 @@ keep an invisible element is a device question, not changed here.
 
 ### Parity package build and tests
 
-(filled in below)
+Build (load 143): `cd ParityHost && xcodebuild build -scheme ZTronSearchEngineUIParity -destination "generic/platform=iOS Simulator" -derivedDataPath .derived/package` → `** BUILD SUCCEEDED **`, no warnings in the package's own sources.
+Tests (load 237 at start, 687 during): `xcodebuild test -scheme ZTronSearchEngineUIParity -destination "platform=iOS Simulator,id=C4BF18DC-8F0C-4315-83C1-8DEE20E43083" -derivedDataPath .derived/package`
+(the stock iPhone 16 Pro on iOS 18.6, by id because two carry the name; shut down afterwards with
+`xcrun simctl shutdown`) →
+```
+ComparatorTests: Executed 19 tests, with 0 failures
+FindingsParityTests: Executed 8 tests, with 0 failures (0 unexpected) in 74.510 seconds
+HostCapabilityTests: Executed 1 test, with 0 failures
+Executed 28 tests, with 0 failures (0 unexpected) in 77.059 (77.080) seconds
+** TEST SUCCEEDED **
+```
+(`test_C1_s04_ui_08` took 74 s: a `UIWindow` and a real `UISearchBar` in the xctest process under
+that load.) `test_C1_s04_ui_09_thePackageBundleCarriesTheArabicLabels` passed on iOS: the package's
+resource bundle as the iOS build packages it has `ar.lproj/Localizable.strings` with the reference's
+labels, so the English labels of the parity run are not a packaging gap of the string table.
 
 ## Parity re-run needed
 
-(filled in below)
+Nothing here was run against a simulator-driven matrix; the parity agent's run is on the audited
+code. On the merged result, these cells and runs decide the device-only remainders above:
+
+1. `Tools/sample.sh --os 17.5,18.6` (re-sample the behavior profile): the clone's records of
+   `blur-with-selected-token` (C2-m04-ui-03) and `tap-text-deselects` (C2-m04-ui-04) should now
+   match the reference's; then set the expected lists in
+   `FindingsParityTests.test_C2_m04_ui_05_theCommittedSamplesRecordTheKnownDivergencesAndNoOthers`
+   to empty. The sample also carries the new clone (fonts with an explicit weight, the label probe).
+2. Right to left, every script: `--os 17.5,18.6 --devices "iPhone 15,iPhone 15 Pro Max" --directions rtl --sizes L`
+   (C1-s04-ui-09: the Arabic labels through the environment locale, the token height 26.33 and
+   top 5; the accessibility labels `مسح النص`, `إلغاء`). If the labels still come out English
+   there, the cause is in the host app's packaging of the package bundle, not in the lookup: the
+   package test `test_C1_s04_ui_09_thePackageBundleCarriesTheArabicLabels` shows the table is
+   shipped on iOS.
+3. Left to right, every appearance, L, both inputs, all scripts, on iPhone 15 for 17.5 and 18.6:
+   the view changed for every cell (explicit font weight, the hidden label probe, the labels as
+   `Text`, the gate without `.disabled`, the deselect path), so the 18/20 passing groups must be
+   seen to stay at 18/20, and bold-text to stay at 18 fail (no bold sample yet: C1-s04-ui-07).
+4. The four new scripts everywhere they can run: `--scripts binding-insert,binding-remove,deletion-veto,programmatic-conversion`
+   (C2-m04-ui-05). Expect `programmatic-conversion` to be the one to watch: the clone now selects
+   and reports the host-made token where `conversionSelectsToken` says so; whether UIKit logs
+   `didChangeSelection` for a host's `replaceTextualPortion` call made outside a callback is what
+   the run will tell.
+5. The accessibility-size cells with content (AX5, every script with tokens or text): the
+   metrics side should no longer fail on `glyph (reference only)` (C1-s04-ui-08); the
+   accessibility comparator may still report the reference's hidden glyph element.
+6. The hardware-input cells with a `backspace` step: `summary.md` should now count the cells whose
+   initial checkpoint failed as failures, not as not runnable (C2-m04-ui-11); `gate.py`'s verdict
+   is unchanged by it.
