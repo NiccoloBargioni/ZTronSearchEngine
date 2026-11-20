@@ -110,10 +110,14 @@ final class SnapshotPipelineTests: XCTestCase {
     }
 
     func testDebounceTimersStartAtTheKeystroke() async {
+        // A long lexical debounce next to a short semantic one separates the two timers: a
+        // semantic pause measured from the keystroke lands at about 0.25 s, one measured from the
+        // lexical snapshot at about 0.45 s. The earlier bounds (0.08 / 0.25, accepted in
+        // [0.25, 0.45)) could not tell them apart (D218).
         let stub = await semantic()
         let service = await TestSupport.indexedService(
             TestSupport.catalog,
-            configuration: TestSupport.configuration(lexicalDebounce: 0.08, semanticDebounce: 0.25),
+            configuration: TestSupport.configuration(lexicalDebounce: 0.20, semanticDebounce: 0.25),
             semantic: stub
         )
         let started = Date()
@@ -122,11 +126,11 @@ final class SnapshotPipelineTests: XCTestCase {
             arrivals.append(Date().timeIntervalSince(started))
         }
         XCTAssertEqual(arrivals.count, 2)
-        XCTAssertGreaterThanOrEqual(arrivals[0], 0.08)
-        XCTAssertLessThan(arrivals[0], 0.2)
+        XCTAssertGreaterThanOrEqual(arrivals[0], 0.20)
+        XCTAssertLessThan(arrivals[0], 0.32)
         // The semantic pause is measured from the keystroke, not from the lexical snapshot.
         XCTAssertGreaterThanOrEqual(arrivals[1], 0.25)
-        XCTAssertLessThan(arrivals[1], 0.45)
+        XCTAssertLessThan(arrivals[1], 0.35, "a semantic timer started at the lexical snapshot would arrive at about 0.45 s (\(arrivals))")
     }
 
     func testSubmitRunsEveryPhaseImmediately() async {

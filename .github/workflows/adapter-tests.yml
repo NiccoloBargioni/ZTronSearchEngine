@@ -1,10 +1,20 @@
 # Adapter integration tests (specification section 16, "Adapter integration", and package 32).
 #
-# The adapter is a package of its own with its own test target, the only one that depends on
-# SQLite.swift.
+# Two adapters, each a package of its own with its own test target:
+#   - ZTronSearchEngineSQLite, the only package that depends on SQLite.swift. Its debug suite
+#     runs twice (resolved and oldest allowed SQLite.swift) and under Thread Sanitizer; the
+#     section 15.9 targets over a real database (`DatabaseTargetsTests`) skip themselves in a
+#     debug build, so they get a release step of their own (report #14). That step is
+#     load-sensitive on a shared runner (the 15.9 upsert p95 is a second-worst-of-40
+#     measurement): read a failure next to the `uptime` lines.
+#   - ZTronSearchEngineAssetKit, which depends on a sibling checkout of ZTronAssetKit. Nothing ran
+#     its 103 tests in CI before (C2-m05-adapters-12); the job below checks both repositories out
+#     side by side and points the adapter at the checkout with ZTRON_ASSETKIT_PATH.
 #
-# The runner's Xcode has to ship Swift 6.1 or later: SQLite.swift declares
-# `swift-tools-version: 6.1` from 0.16 on.
+# Runner and Xcode are pinned (aging risk F2): `macos-26` with Xcode 26.6 selected by path. The
+# SQLite adapter needs Swift 6.1 or later (SQLite.swift declares `swift-tools-version: 6.1` from
+# 0.16 on); the AssetKit adapter and ZTronAssetKit declare tools version 6.3 and use `@concurrent`,
+# so they need Swift 6.3 or later, which the selected Xcode provides (the Toolchain step prints it).
 name: Adapter tests
 
 on:
@@ -12,12 +22,14 @@ on:
     branches: [main]
     paths:
       - "Adapters/ZTronSearchEngineSQLite/**"
+      - "Adapters/ZTronSearchEngineAssetKit/**"
       - "Sources/ZTronSearchEngine/**"
       - "Package.swift"
       - ".github/workflows/adapter-tests.yml"
   pull_request:
     paths:
       - "Adapters/ZTronSearchEngineSQLite/**"
+      - "Adapters/ZTronSearchEngineAssetKit/**"
       - "Sources/ZTronSearchEngine/**"
       - "Package.swift"
       - ".github/workflows/adapter-tests.yml"
@@ -26,11 +38,14 @@ concurrency:
   group: adapter-tests-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  XCODE_APP: /Applications/Xcode_26.6.app
+
 jobs:
   sqlite-adapter:
     name: ZTronSearchEngineSQLite (SQLite.swift ${{ matrix.sqlite-swift }})
-    runs-on: macos-latest
-    timeout-minutes: 20
+    runs-on: macos-26
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -43,6 +58,9 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s "$XCODE_APP"
 
       - name: Toolchain
         run: swift --version
@@ -60,4 +78,57 @@ jobs:
       # The specification asks for Thread Sanitizer in CI. The adapter wraps a connection that
       # is not thread-safe behind one serial queue, which is exactly what this run checks.
       - name: Test under Thread Sanitizer
+        run: swift test --sanitize=thread
+
+      # The section 15.9 targets over a real SQLite file in WAL mode (specification 15.9; the
+      # milestone 2 gate). Budgets are divided by the reference device's slowdown; the test skips
+      # itself in a debug build, which is why the two steps above never ran it.
+      - name: Load before the section 15.9 targets
+        run: uptime
+      - name: Section 15.9 targets over SQLite (release build)
+        run: swift test -c release -Xswiftc -enable-testing --filter DatabaseTargetsTests
+      - name: Load after the section 15.9 targets
+        run: uptime
+
+  assetkit-adapter:
+    name: ZTronSearchEngineAssetKit
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      # Both repositories under the workspace, side by side: the adapter's manifest looks for
+      # ZTronAssetKit next to the ZTronSearchEngine checkout by default, and ZTRON_ASSETKIT_PATH
+      # names it explicitly anyway. The remote and branch are those of the local checkout this
+      # workflow was written against (git remote `origin` of /Users/admin/Documents/ZTronAssetKit,
+      # branch `feature/asset-kit`). If the repository is private, give the checkout a token with
+      # read access to it (`token: ${{ secrets.ZTRON_ASSETKIT_TOKEN }}`): the default token reaches
+      # the repository the workflow runs in only.
+      - name: Check out ZTronSearchEngine
+        uses: actions/checkout@v4
+        with:
+          path: ZTronSearchEngine
+
+      - name: Check out ZTronAssetKit
+        uses: actions/checkout@v4
+        with:
+          repository: NiccoloBargioni/ZTronAssetKit
+          ref: feature/asset-kit
+          path: ZTronAssetKit
+
+      - name: Select Xcode
+        run: sudo xcode-select -s "$XCODE_APP"
+
+      - name: Toolchain (Swift 6.3 or later is required)
+        run: swift --version
+
+      - name: Test
+        working-directory: ZTronSearchEngine/Adapters/ZTronSearchEngineAssetKit
+        env:
+          ZTRON_ASSETKIT_PATH: ${{ github.workspace }}/ZTronAssetKit
+        run: swift test
+
+      # The bridge coordinates downloads and the engine's observers across tasks (D89).
+      - name: Test under Thread Sanitizer
+        working-directory: ZTronSearchEngine/Adapters/ZTronSearchEngineAssetKit
+        env:
+          ZTRON_ASSETKIT_PATH: ${{ github.workspace }}/ZTronAssetKit
         run: swift test --sanitize=thread

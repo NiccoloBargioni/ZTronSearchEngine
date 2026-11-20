@@ -25,6 +25,11 @@ extension GoldenQueryClass {
 
 extension GoldenQuery {
     /// The metric the query's class is gated on, for one ranked list.
+    ///
+    /// For the constrained class the metric is precision over the hard constraints, and an empty
+    /// list is not a precise answer: when the query has judged relevant items (every golden query
+    /// does), returning nothing is a miss and scores 0. Before this rule an empty list scored 1, so
+    /// a regression that emptied constrained results passed the gate (report #22).
     func gatedValue(ranked: [SearchableID], allowed: @autoclosure () -> Set<SearchableID>) -> Double {
         switch queryClass {
         case .exactTitle, .localizedTitle:
@@ -36,7 +41,11 @@ extension GoldenQuery {
         case .keyword:
             return RelevanceMetrics.ndcg(ranked, judgments: judgments, at: 10)
         case .filterAndKind:
-            return RelevanceMetrics.precision(ranked, allowed: allowed())
+            guard let precision = RelevanceMetrics.precision(ranked, allowed: allowed()) else {
+                let judgedRelevant = judgments.values.contains { $0 > 0 }
+                return judgedRelevant ? 0 : 1
+            }
+            return precision
         }
     }
 }
@@ -46,6 +55,14 @@ extension GoldenQuery {
 /// This is the pessimistic case for a ranking: real popularity and real affinity tend to agree
 /// with relevance, and a signal that agrees with it cannot cost a class anything. Weights that
 /// hold every gate against these hold it against signals that carry information.
+///
+/// Invariant behind `@unchecked Sendable` (the only such declaration in test code; the lint
+/// `LintTests.testNoUncheckedSendableInTestCodeBeyondTheOneDocumentedHelper` allows this file
+/// alone): the four mutable fields are read and written only under `lock`, every other member is
+/// immutable, and the providers' protocols are synchronous, so neither an actor nor an immutable
+/// struct can replace it while `SignalTuningTests` reconfigures one instance per seed
+/// (`SearchService` has no way to swap signal providers). On the iOS 15 floor there is no
+/// checked lock type (D64).
 final class RelevanceBlindSignals: PopularityProvider, PersonalizationProvider, EditorialProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var seed: UInt64

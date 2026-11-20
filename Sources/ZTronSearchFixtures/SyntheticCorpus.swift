@@ -24,11 +24,26 @@ import ZTronSearchEngine
 ///
 /// Item `n` depends only on the seed and on `n`: a corpus of 1,000 items is the beginning of
 /// the corpus of 100,000 items with the same seed.
+///
+/// Those rules make every distractor an easy negative: it may share common words with a golden
+/// item, never a title word, a prefix or a typo neighbour of one, so the gated relevance figures
+/// are the same among 5,000 and among 100,000 distractors (C2-m06-tests-gates-08). The
+/// hard-negative mode (`hardNegatives: true`) replaces one distractor in ``hardNegativeShare`` by a
+/// near miss: its title carries, past the first word, either an English lemma that golden titles
+/// are made of or a typo neighbour of one (one substitution past the third letter, not a lexicon
+/// word). Such an item matches title-prefix, exact-title, typo and keyword-free queries lexically,
+/// and sits one concept from a golden item in the fake embedding space, while staying unjudged by
+/// the golden set's own rules: its title does not start with the prefix (title-prefix judgments
+/// look at the start), it carries no golden keyword (keyword judgments need the tag), and at most
+/// one of its words is a concept (paraphrase judgments need two shared title concepts). The other
+/// items of a hard-negative corpus are byte for byte those of the default corpus.
 public struct SyntheticCorpus: Sendable {
     /// The seed the corpus was generated from.
     public let seed: UInt64
     /// Number of distractors.
     public let count: Int
+    /// Whether one distractor in ``hardNegativeShare`` is a near miss of the golden items.
+    public let hardNegatives: Bool
     /// The distractors, in index order. Kinds rotate: map, tip, tool, game, image.
     public let items: [AnySearchable<CatalogKind>]
 
@@ -36,22 +51,36 @@ public struct SyntheticCorpus: Sendable {
     public static let idPrefix = "syn-"
     /// Distinct pseudo-words the generator draws from.
     public static var pseudoWordCount: Int { SyntheticVocabulary.latinCount }
+    /// In hard-negative mode, one distractor in this many is a near miss: 5,000 of 100,000.
+    public static let hardNegativeShare = 20
 
     /// Generates `count` distractors from a seed. A negative count is treated as zero.
-    public init(seed: UInt64, count: Int) {
+    public init(seed: UInt64, count: Int, hardNegatives: Bool = false) {
         self.seed = seed
         self.count = max(0, count)
-        self.items = SyntheticGenerator.items(seed: seed, range: 0..<max(0, count))
+        self.hardNegatives = hardNegatives
+        self.items = SyntheticGenerator.items(seed: seed, range: 0..<max(0, count), hardNegatives: hardNegatives)
     }
 
     /// The golden corpus followed by `count` distractors.
-    public static func combined(seed: UInt64, count: Int) -> [AnySearchable<CatalogKind>] {
-        GoldenCorpus.items + SyntheticCorpus(seed: seed, count: count).items
+    public static func combined(seed: UInt64, count: Int, hardNegatives: Bool = false) -> [AnySearchable<CatalogKind>] {
+        GoldenCorpus.items + SyntheticCorpus(seed: seed, count: count, hardNegatives: hardNegatives).items
     }
 
     /// The distractor at one index of the corpus generated from `seed`.
-    public static func item(seed: UInt64, index: Int) -> AnySearchable<CatalogKind> {
-        SyntheticGenerator.items(seed: seed, range: index..<(index + 1))[0]
+    public static func item(seed: UInt64, index: Int, hardNegatives: Bool = false) -> AnySearchable<CatalogKind> {
+        SyntheticGenerator.items(seed: seed, range: index..<(index + 1), hardNegatives: hardNegatives)[0]
+    }
+
+    /// `true` for the indexes that are near misses in hard-negative mode.
+    public static func isHardNegative(index: Int) -> Bool {
+        index % hardNegativeShare == 0
+    }
+
+    /// The words a hard negative's title may carry: lemmas of golden title concepts that no golden
+    /// keyword carries, and one typo neighbour per lemma.
+    public static var hardNegativeAnchors: (lemmas: [String], typoNeighbours: [String]) {
+        (SyntheticVocabulary.shared.lemmaAnchors, SyntheticVocabulary.shared.neighbourAnchors)
     }
 
     /// `true` for the ids of distractors.
@@ -91,6 +120,9 @@ enum SyntheticGenerator {
     private static let identifierShare = 100
     /// One item in this many carries localizations.
     private static let localizedShare = 5
+    /// Salt of the generator stream that decides a hard negative's anchor, so the main stream of
+    /// an item stays aligned with the default corpus.
+    private static let hardNegativeSalt: UInt64 = 0x4841_5244_4E45_4700
 
     private static let platforms: [Platform] = Platform.allCases
     private static let categories: [ZTronSearchFixtures.Category] = ZTronSearchFixtures.Category.allCases
@@ -100,7 +132,7 @@ enum SyntheticGenerator {
     private static let sentenceEnd: [UInt8] = Array("。".utf8)
     private static let idPrefix: [UInt8] = Array(SyntheticCorpus.idPrefix.utf8)
 
-    static func items(seed: UInt64, range: Range<Int>) -> [AnySearchable<CatalogKind>] {
+    static func items(seed: UInt64, range: Range<Int>, hardNegatives: Bool = false) -> [AnySearchable<CatalogKind>] {
         guard !range.isEmpty else { return [] }
         let vocabulary = SyntheticVocabulary.shared
         var result: [AnySearchable<CatalogKind>] = []
@@ -115,17 +147,21 @@ enum SyntheticGenerator {
         vocabulary.kanaFrequencies.thresholds.withUnsafeBufferPointer { kanaThresholds in
         vocabulary.kanaFrequencies.aliases.withUnsafeBufferPointer { kanaAliases in
         vocabulary.lexiconBytes.withUnsafeBufferPointer { lexiconBytes in
+        vocabulary.anchorBytes.withUnsafeBufferPointer { anchorBytes in
             var writer = Writer(
                 latin: Words(bytes: latinBytes, offsets: latinOffsets, thresholds: latinThresholds, aliases: latinAliases),
                 kana: Words(bytes: kanaBytes, offsets: kanaOffsets, thresholds: kanaThresholds, aliases: kanaAliases),
                 lexiconBytes: lexiconBytes,
-                lexiconOffsets: vocabulary.lexiconOffsets
+                lexiconOffsets: vocabulary.lexiconOffsets,
+                anchorBytes: anchorBytes,
+                lemmaAnchorOffsets: vocabulary.lemmaAnchorOffsets,
+                neighbourAnchorOffsets: vocabulary.neighbourAnchorOffsets
             )
             defer { writer.deallocate() }
             for index in range {
-                result.append(writer.item(seed: seed, index: index))
+                result.append(writer.item(seed: seed, index: index, hardNegatives: hardNegatives))
             }
-        }}}}}}}}}
+        }}}}}}}}}}
         return result
     }
 
@@ -150,16 +186,25 @@ enum SyntheticGenerator {
         let kana: Words
         let lexiconBytes: UnsafeBufferPointer<UInt8>
         let lexiconOffsets: [[UInt32]]
+        let anchorBytes: UnsafeBufferPointer<UInt8>
+        let lemmaAnchorOffsets: [UInt32]
+        let neighbourAnchorOffsets: [UInt32]
 
         private var buffer: UnsafeMutablePointer<UInt8>
         private var capacity: Int
         private var length = 0
 
-        init(latin: Words, kana: Words, lexiconBytes: UnsafeBufferPointer<UInt8>, lexiconOffsets: [[UInt32]]) {
+        init(
+            latin: Words, kana: Words, lexiconBytes: UnsafeBufferPointer<UInt8>, lexiconOffsets: [[UInt32]],
+            anchorBytes: UnsafeBufferPointer<UInt8>, lemmaAnchorOffsets: [UInt32], neighbourAnchorOffsets: [UInt32]
+        ) {
             self.latin = latin
             self.kana = kana
             self.lexiconBytes = lexiconBytes
             self.lexiconOffsets = lexiconOffsets
+            self.anchorBytes = anchorBytes
+            self.lemmaAnchorOffsets = lemmaAnchorOffsets
+            self.neighbourAnchorOffsets = neighbourAnchorOffsets
             capacity = 4_096
             buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
         }
@@ -260,6 +305,29 @@ enum SyntheticGenerator {
             return take()
         }
 
+        /// The title of a hard negative: the usual 2 to 5 pseudo-words, one of them, never the
+        /// first, replaced by an anchor drawn from the hard stream. The main stream's draws are kept
+        /// (the replaced word's rank is drawn and dropped), so everything after the title is what
+        /// the default corpus has for this item.
+        private mutating func hardTitle(_ generator: inout SeededGenerator, _ hard: inout SeededGenerator) -> String {
+            let count = 2 + generator.index(below: 4)
+            let position = 1 + hard.index(below: count - 1)
+            let offsets = hard.index(below: 2) == 0 ? lemmaAnchorOffsets : neighbourAnchorOffsets
+            for word in 0..<count {
+                if word > 0 { put(0x20) }
+                let start = length
+                if word == position, offsets.count >= 2 {
+                    _ = latin.rank(&generator)
+                    let anchor = hard.index(below: offsets.count - 1)
+                    put(anchorBytes, from: Int(offsets[anchor]), to: Int(offsets[anchor + 1]))
+                } else {
+                    putWord(latin, &generator)
+                }
+                capitalize(at: start)
+            }
+            return take()
+        }
+
         /// A text of `count` words in sentences, with identifiers and, from word `lexiconFrom`
         /// on, a share of lexicon words.
         private mutating func text(language: Int, count: Int, lexiconFrom: Int, _ generator: inout SeededGenerator) -> String {
@@ -345,7 +413,7 @@ enum SyntheticGenerator {
 
         // MARK: Items
 
-        mutating func item(seed: UInt64, index: Int) -> AnySearchable<CatalogKind> {
+        mutating func item(seed: UInt64, index: Int, hardNegatives: Bool = false) -> AnySearchable<CatalogKind> {
             var generator = SeededGenerator.stream(seed: seed, UInt64(index))
             let kind = CatalogKind.allCases[index % CatalogKind.allCases.count]
 
@@ -357,7 +425,13 @@ enum SyntheticGenerator {
             }
             let id = take()
 
-            let title = self.title(language: 0, &generator)
+            let title: String
+            if hardNegatives && SyntheticCorpus.isHardNegative(index: index) {
+                var hard = SeededGenerator.stream(seed: seed ^ SyntheticGenerator.hardNegativeSalt, UInt64(index))
+                title = hardTitle(&generator, &hard)
+            } else {
+                title = self.title(language: 0, &generator)
+            }
             // Base surfaces: lexicon words only past the stretch that is embedded, and none in
             // captions, so a distractor shares words with golden items but never a meaning.
             let body = text(language: 0, count: bodyLength(&generator), lexiconFrom: SyntheticGenerator.semanticWindow, &generator)

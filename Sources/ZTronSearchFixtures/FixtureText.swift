@@ -85,8 +85,11 @@ public enum FixtureText {
     /// Splits text into folded Latin tokens and runs of Japanese scalars, in reading order.
     ///
     /// Everything that is not a letter separates tokens and is dropped, digits included. The
-    /// buffers handed to `body` are only valid during the call.
+    /// buffers handed to `body` are only valid during the call. The text is composed first (NFC):
+    /// a combining mark is not a letter and used to end a token, so NFD "Brücke" scanned as
+    /// "bru", "cke" and matched no concept while its NFC form matched "bridge" (D223).
     static func scan(_ text: String, _ body: (Piece) -> Void) {
+        let text = text.precomposedStringWithCanonicalMapping
         var token: [UInt8] = []
         token.reserveCapacity(32)
         var run: [UInt32] = []

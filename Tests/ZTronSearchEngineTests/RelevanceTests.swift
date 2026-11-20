@@ -6,9 +6,14 @@ import ZTronSearchFixtures
 ///
 /// The corpus is the golden corpus among synthetic distractors: 5,000 by default, which keeps a
 /// debug `swift test` quick, and the reference 100,000 with `ZTRON_FULL_CORPUS=1` (meant for a
-/// release build). The production embedding model and cross-encoder are open questions of the
-/// specification, so the semantic channel is the deterministic fake of the fixtures: 384
-/// dimensions, reading a mistyped or unfinished word the way a subword model does.
+/// release build). The distractors are easy negatives by construction; `ZTRON_HARD_NEGATIVES=1`
+/// replaces one in twenty by a near miss of a golden title (`SyntheticCorpus`, hard-negative
+/// mode), which is the only way a distractor reaches the head of a title query. The production
+/// embedding model and cross-encoder are open questions of the specification, so the semantic
+/// channel is the deterministic fake of the fixtures: 384 dimensions, reading a mistyped or
+/// unfinished word the way a subword model does. That fake is an oracle built from the lexicon
+/// the queries come from; `ZTRON_NON_ORACLE=1` runs the semantic and reranked stages once more
+/// with an embedding that knows nothing but tokens, to show which gates need a model.
 ///
 /// A gate that fails here fails the build.
 final class RelevanceTests: XCTestCase {
@@ -37,17 +42,29 @@ final class RelevanceTests: XCTestCase {
         static let shared = Evaluation()
 
         private var outcomes: [Stage: [String: Outcome]] = [:]
+        private var nonOracleOutcomes: [Stage: [String: Outcome]] = [:]
         private var corpus: [AnySearchable<CatalogKind>]?
         private var searcher: FakeSemanticSearcher?
+        private var hashingSearcher: FakeSemanticSearcher?
 
         static var distractorCount: Int {
             if let requested = ProcessInfo.processInfo.environment["ZTRON_RELEVANCE_DISTRACTORS"].flatMap(Int.init) { return max(0, requested) }
             return ProcessInfo.processInfo.environment["ZTRON_FULL_CORPUS"] != nil ? 100_000 : 5_000
         }
 
+        /// `ZTRON_HARD_NEGATIVES=1`: one distractor in twenty is a near miss of a golden title.
+        static var hardNegatives: Bool {
+            ProcessInfo.processInfo.environment["ZTRON_HARD_NEGATIVES"] != nil
+        }
+
+        /// What the RELEVANCE lines name the corpus.
+        static var corpusDescription: String {
+            "\(distractorCount) distractors" + (hardNegatives ? " (hard negatives: one in \(SyntheticCorpus.hardNegativeShare) a near miss of a golden title)" : "")
+        }
+
         func items() -> [AnySearchable<CatalogKind>] {
             if let corpus { return corpus }
-            let built = SyntheticCorpus.combined(seed: 2026, count: Self.distractorCount)
+            let built = SyntheticCorpus.combined(seed: 2026, count: Self.distractorCount, hardNegatives: Self.hardNegatives)
             corpus = built
             return built
         }
@@ -61,8 +78,44 @@ final class RelevanceTests: XCTestCase {
             return created
         }
 
+        /// The non-oracle space: tokens hashed, no lexicon.
+        private func hashingSemantic() async -> FakeSemanticSearcher {
+            if let hashingSearcher { return hashingSearcher }
+            let created = FakeSemanticSearcher(embedding: HashingEmbeddingProvider())
+            await created.index(items())
+            hashingSearcher = created
+            return created
+        }
+
+        /// A cross-encoder that knows nothing but tokens: the share of the query's folded Latin
+        /// tokens a passage contains.
+        private static func tokenOverlapReranker() async -> FakeReranker {
+            let reranker = FakeReranker(modelID: "token-overlap-reranker")
+            await reranker.setScoring { query, passages in
+                let wanted = Set(FixtureText.latinTokens(query))
+                guard !wanted.isEmpty else { return [Float](repeating: 0, count: passages.count) }
+                return passages.map { Float(wanted.intersection(FixtureText.latinTokens($0)).count) / Float(wanted.count) }
+            }
+            return reranker
+        }
+
         func outcomes(_ stage: Stage) async -> [String: Outcome] {
             if let cached = outcomes[stage] { return cached }
+            let result = await evaluate(stage, semantic: stage == .lexical ? nil : await semantic(), reranker: stage == .reranked ? FakeReranker() : nil)
+            outcomes[stage] = result
+            return result
+        }
+
+        /// The semantic or reranked stage with the hashing embedding and the token-overlap
+        /// reranker in place of the oracle fakes.
+        func nonOracleOutcomes(_ stage: Stage) async -> [String: Outcome] {
+            if let cached = nonOracleOutcomes[stage] { return cached }
+            let result = await evaluate(stage, semantic: await hashingSemantic(), reranker: stage == .reranked ? await Self.tokenOverlapReranker() : nil)
+            nonOracleOutcomes[stage] = result
+            return result
+        }
+
+        private func evaluate(_ stage: Stage, semantic: FakeSemanticSearcher?, reranker: FakeReranker?) async -> [String: Outcome] {
             let items = items()
             var result: [String: Outcome] = [:]
             for locale in ["en", "it", "de", "ja"] {
@@ -83,8 +136,8 @@ final class RelevanceTests: XCTestCase {
                 }
                 let service = SearchService<CatalogSchema>(
                     index: LexicalIndex(),
-                    semantic: stage == .lexical ? nil : await semantic(),
-                    reranker: stage == .reranked ? FakeReranker() : nil,
+                    semantic: semantic,
+                    reranker: reranker,
                     profile: profile,
                     signals: signals,
                     configuration: configuration
@@ -100,7 +153,6 @@ final class RelevanceTests: XCTestCase {
                     )
                 }
             }
-            outcomes[stage] = result
             return result
         }
     }
@@ -112,10 +164,21 @@ final class RelevanceTests: XCTestCase {
         query.gatedValue(ranked: ranked, allowed: allowed ?? [])
     }
 
-    private func mean(_ queryClass: GoldenQueryClass, _ outcomes: [String: Outcome], items: [AnySearchable<CatalogKind>]) -> Double {
+    /// The queries a class is gated on: every query of the class, except that the typo gate is
+    /// defined on tokens of six or more characters (15.3), so typo queries that corrupt a shorter
+    /// word are reported on their own (D83).
+    private func gatedQueries(_ queryClass: GoldenQueryClass) -> [GoldenQuery] {
         let queries = GoldenSet.queries(of: queryClass)
+        return queryClass == .typo ? queries.filter { !$0.typoCorruptsAShortToken } : queries
+    }
+
+    private func mean(_ queryClass: GoldenQueryClass, _ outcomes: [String: Outcome], items: [AnySearchable<CatalogKind>]) -> Double {
+        mean(of: gatedQueries(queryClass), outcomes, items: items)
+    }
+
+    private func mean(of queries: [GoldenQuery], _ outcomes: [String: Outcome], items: [AnySearchable<CatalogKind>]) -> Double {
         let values = queries.map { query -> Double in
-            let allowed = queryClass == .filterAndKind ? query.allowedIDs(in: items) : nil
+            let allowed = query.queryClass == .filterAndKind ? query.allowedIDs(in: items) : nil
             return value(of: query, ranked: outcomes[query.id]?.ranked ?? [], allowed: allowed)
         }
         return RelevanceMetrics.mean(values)
@@ -143,7 +206,7 @@ final class RelevanceTests: XCTestCase {
         let measured = mean(queryClass, outcomes, items: items)
         XCTAssertGreaterThanOrEqual(
             measured, threshold,
-            "\(queryClass.rawValue), \(stage.rawValue) stage, \(Evaluation.distractorCount) distractors: \(String(format: "%.4f", measured)) is below the gate of \(threshold). \(failures(queryClass, outcomes, items: items))",
+            "\(queryClass.rawValue), \(stage.rawValue) stage, \(Evaluation.corpusDescription): \(String(format: "%.4f", measured)) is below the gate of \(threshold). \(failures(queryClass, outcomes, items: items))",
             file: file, line: line
         )
     }
@@ -165,13 +228,58 @@ final class RelevanceTests: XCTestCase {
     func testEveryStageReportsItsNumbers() async {
         let evaluation = Evaluation.shared
         let items = await evaluation.items()
-        print("RELEVANCE \(GoldenSet.queries.count) golden queries among \(Evaluation.distractorCount) distractors")
+        let shortTypos = GoldenSet.queries(of: .typo).filter(\.typoCorruptsAShortToken)
+        print("RELEVANCE \(GoldenSet.queries.count) golden queries among \(Evaluation.corpusDescription); the typo gate covers \(gatedQueries(.typo).count) of \(GoldenSet.queries(of: .typo).count) typo queries (the others corrupt a word shorter than six characters)")
         for stage in Stage.allCases {
             let outcomes = await evaluation.outcomes(stage)
             let cells = GoldenQueryClass.allCases.map { queryClass in
                 "\(queryClass.rawValue) \(String(format: "%.4f", mean(queryClass, outcomes, items: items)))"
             }
-            print("RELEVANCE \(stage.rawValue): \(cells.joined(separator: ", "))")
+            print("RELEVANCE \(stage.rawValue): \(cells.joined(separator: ", ")); typo on short words (informational, \(shortTypos.count) queries) \(String(format: "%.4f", mean(of: shortTypos, outcomes, items: items)))")
+        }
+    }
+
+    // MARK: What the gates measure without an oracle
+
+    /// The semantic and reranked stages with an embedding that knows nothing but tokens and a
+    /// cross-encoder that scores token overlap, in place of the lexicon-driven fakes
+    /// (C2-m06-tests-gates-11). What holds here is carried by the lexical channels, the hard
+    /// constraints or shared tokens; what fails here needs a model that understands the query. The
+    /// paraphrase and cross-language gates must fail here: their queries share no token with their
+    /// items by construction, so a token hasher that passed them would mean the gate measures
+    /// lexical leakage, not meaning. Everything is printed as RELEVANCE lines for the record.
+    ///
+    ///     ZTRON_NON_ORACLE=1 swift test --filter RelevanceTests/testANonOracleEmbeddingShowsWhichGatesNeedAModel
+    func testANonOracleEmbeddingShowsWhichGatesNeedAModel() async throws {
+        guard ProcessInfo.processInfo.environment["ZTRON_NON_ORACLE"] != nil else {
+            throw XCTSkip("two more evaluation passes: run with ZTRON_NON_ORACLE=1 (the CI quality job does)")
+        }
+        let evaluation = Evaluation.shared
+        let items = await evaluation.items()
+        let oracle = await evaluation.outcomes(.semantic)
+        let semantic = await evaluation.nonOracleOutcomes(.semantic)
+        let reranked = await evaluation.nonOracleOutcomes(.reranked)
+        for (name, outcomes) in [("semantic", semantic), ("reranked", reranked)] {
+            let cells = GoldenQueryClass.allCases.map { queryClass in
+                "\(queryClass.rawValue) \(String(format: "%.4f", mean(queryClass, outcomes, items: items)))"
+            }
+            print("RELEVANCE non-oracle \(name) (hashing embedding, token-overlap reranker): \(cells.joined(separator: ", "))")
+        }
+        let ndcgCells = GoldenQueryClass.allCases.map { queryClass in
+            "\(queryClass.rawValue) \(String(format: "%.4f", ndcg(queryClass, semantic))) -> \(String(format: "%.4f", ndcg(queryClass, reranked)))"
+        }
+        print("RELEVANCE non-oracle NDCG@10 fused -> reranked: \(ndcgCells.joined(separator: ", "))")
+        // The hard constraints are applied to whatever the channels return: precision 1.0 holds
+        // with any embedding.
+        XCTAssertGreaterThanOrEqual(mean(.filterAndKind, semantic, items: items), 1.0, "filter and kind precision does not depend on the embedding")
+        // The gates that need a model: a token hasher must not pass them.
+        for queryClass in [GoldenQueryClass.paraphrase, .crossLanguage] {
+            let measured = mean(queryClass, semantic, items: items)
+            let withOracle = mean(queryClass, oracle, items: items)
+            XCTAssertLessThan(
+                measured, queryClass.gate,
+                "\(queryClass.rawValue): \(String(format: "%.4f", measured)) with a token hasher reaches the gate of \(queryClass.gate) that the oracle meets with \(String(format: "%.4f", withOracle)): the gate would be measuring lexical leakage, not meaning"
+            )
         }
     }
 
@@ -197,7 +305,9 @@ final class RelevanceTests: XCTestCase {
 
     func testNoHitEverViolatesAHardConstraint() async {
         // Precision 1.0 is asked of every query that carries a kind, a filter or a phrase,
-        // whatever its class and whichever snapshot is final.
+        // whatever its class and whichever snapshot is final. An empty list violates nothing, and
+        // answers nothing: for a query with judged relevant items it is a miss, not a pass
+        // (report #22).
         let evaluation = Evaluation.shared
         let items = await evaluation.items()
         for stage in Stage.allCases {
@@ -208,6 +318,9 @@ final class RelevanceTests: XCTestCase {
                 let ranked = outcomes[query.id]?.ranked ?? []
                 let violations = ranked.filter { !allowed.contains($0) }
                 XCTAssertEqual(violations, [], "\(query.id) «\(query.text)», \(stage.rawValue) stage")
+                if query.judgments.values.contains(where: { $0 > 0 }) {
+                    XCTAssertFalse(ranked.isEmpty, "\(query.id) «\(query.text)», \(stage.rawValue) stage: nothing returned for a query with judged relevant items")
+                }
                 checked += 1
             }
             XCTAssertGreaterThan(checked, 60)

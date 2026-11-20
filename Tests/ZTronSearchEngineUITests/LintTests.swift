@@ -10,6 +10,10 @@ final class LintTests: XCTestCase {
         SourceLint.swiftFiles(in: root.appendingPathComponent("Sources").appendingPathComponent(target))
     }
 
+    private func tests(_ target: String) -> [URL] {
+        SourceLint.swiftFiles(in: root.appendingPathComponent("Tests").appendingPathComponent(target))
+    }
+
     private func assertEmpty(_ findings: [SourceLint.Finding], _ message: String, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(findings.isEmpty, "\(message):\n" + findings.map(\.description).joined(separator: "\n"), file: file, line: line)
     }
@@ -73,6 +77,23 @@ final class LintTests: XCTestCase {
             SourceLint.uncheckedConcurrency(in: sources("ZTronSearchEngineSemantic"), allowing: ["HNSWWrapper.swift"]),
             "@unchecked Sendable outside the HNSW wrapper"
         )
+    }
+
+    /// Test code is held to the same rule, with one documented exception: `RelevanceBlindSignals`
+    /// in `GoldenGates.swift`, whose doc comment states the lock invariant (D64). Any other
+    /// `@unchecked Sendable` or `nonisolated(unsafe)` under Tests/ fails here.
+    func testNoUncheckedSendableInTestCodeBeyondTheOneDocumentedHelper() throws {
+        for target in ["ZTronSearchEngineTests", "ZTronSearchEngineUITests", "ZTronSearchFixturesTests", "ZTronSearchEngineSemanticTests"] {
+            let files = tests(target)
+            XCTAssertGreaterThan(files.count, 2, "\(target) has test files")
+            assertEmpty(
+                SourceLint.uncheckedConcurrency(in: files, allowing: ["GoldenGates.swift"]),
+                "@unchecked Sendable or nonisolated(unsafe) in test code (\(target))"
+            )
+        }
+        let gates = try XCTUnwrap(tests("ZTronSearchEngineTests").first { $0.lastPathComponent == "GoldenGates.swift" })
+        let text = try String(contentsOf: gates, encoding: .utf8)
+        XCTAssertTrue(text.contains("Invariant behind `@unchecked Sendable`"), "the one allowed helper documents its invariant")
     }
 
     func testNothingBlocksTheCooperativePool() {

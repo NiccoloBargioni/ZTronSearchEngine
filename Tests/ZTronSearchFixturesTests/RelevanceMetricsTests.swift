@@ -70,11 +70,13 @@ final class RelevanceMetricsTests: XCTestCase {
         XCTAssertFalse(RelevanceMetrics.isRankOne([], judgments: judgments, minimumGrade: 1))
     }
 
-    func testPrecision() {
-        XCTAssertEqual(RelevanceMetrics.precision(["a", "b", "c", "d"], allowed: ["a", "c", "d"]), 0.75, accuracy: 1e-12)
+    func testPrecision() throws {
+        XCTAssertEqual(try XCTUnwrap(RelevanceMetrics.precision(["a", "b", "c", "d"], allowed: ["a", "c", "d"])), 0.75, accuracy: 1e-12)
         XCTAssertEqual(RelevanceMetrics.precision(["a", "c"], allowed: ["a", "c", "d"]), 1)
         XCTAssertEqual(RelevanceMetrics.precision(["x"], allowed: ["a"]), 0)
-        XCTAssertEqual(RelevanceMetrics.precision([], allowed: ["a"]), 1, "no hit violates anything")
+        // Precision is undefined on an empty list: nothing was returned to be precise about. A
+        // gate decides what that means; for a judged query it is a miss (report #22).
+        XCTAssertNil(RelevanceMetrics.precision([], allowed: ["a"]))
         XCTAssertEqual(RelevanceMetrics.precision(["a"], allowed: []), 0)
     }
 }
