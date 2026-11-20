@@ -23,7 +23,9 @@ public final class ZTronSearchResultsModel<Schema: SearchSchema>: ObservableObje
         Dictionary(grouping: hits, by: \.kind)
     }
 
-    /// The query the published hits answer.
+    /// The query being searched: set when a search starts. The published hits answer it once a
+    /// snapshot of it arrived (`phase` is then not `nil`); until then they are the previous
+    /// query's, and `isLoading` is `true` (D207).
     public private(set) var query = SearchQuery<Schema>(text: "")
 
     private enum Backend {
@@ -100,7 +102,9 @@ public final class ZTronSearchResultsModel<Schema: SearchSchema>: ObservableObje
         }
     }
 
-    /// Cancels everything in flight and clears the results.
+    /// Cancels everything in flight and clears the results. Cancelling the stream's task ends
+    /// the service's search for it; the service itself is left alone, so a second model over
+    /// the same service keeps its stream and its paging cursor (D203).
     public func reset() {
         revision &+= 1
         searchTask?.cancel()
@@ -116,9 +120,6 @@ public final class ZTronSearchResultsModel<Schema: SearchSchema>: ObservableObje
         error = nil
         hasMore = false
         isLoading = false
-        if case .service(let service) = backend {
-            Task { await service.cancel() }
-        }
     }
 
     private func start(_ next: SearchQuery<Schema>, trigger: SearchTrigger, isRetry: Bool = false) {
@@ -277,12 +278,19 @@ public final class ZTronSuggestionsModel<Schema: SearchSchema>: ObservableObject
     /// Calls made to the service; none are made below the minimum query length.
     public private(set) var requestCount = 0
 
-    /// - Parameter debounce: suggestions share the lexical timer, 120 ms.
+    /// The most suggestions one page may ask for, and the longest the model waits before it
+    /// asks: bounds that keep a careless configuration (`.max` for "no limit", `.infinity`) from
+    /// overflowing the page arithmetic or the timer (D208).
+    public static var maximumPageSize: Int { 10_000 }
+    public static var maximumDebounce: TimeInterval { 3600 }
+
+    /// - Parameter debounce: suggestions share the lexical timer, 120 ms. Not a number counts
+    ///   as the default; a value past ``maximumDebounce`` as that maximum.
     public init(service: SearchService<Schema>, minimumQueryLength: Int = 2, pageSize: Int = 10, debounce: TimeInterval = 0.120) {
         self.service = service
         self.minimumQueryLength = max(1, minimumQueryLength)
-        self.pageSize = max(1, pageSize)
-        self.debounce = max(0, debounce)
+        self.pageSize = min(max(1, pageSize), Self.maximumPageSize)
+        self.debounce = debounce.isNaN ? 0.120 : min(max(0, debounce), Self.maximumDebounce)
     }
 
     deinit {
@@ -313,7 +321,8 @@ public final class ZTronSuggestionsModel<Schema: SearchSchema>: ObservableObject
     private func load(pages target: Int, delay: TimeInterval) {
         let revision = revision
         let prefix = prefix
-        let limit = pageSize * target
+        let (product, overflow) = pageSize.multipliedReportingOverflow(by: target)
+        let limit = overflow ? Self.maximumPageSize * Self.maximumPageSize : product
         let service = service
         task = Task { [weak self] in
             if delay > 0 {

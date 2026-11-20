@@ -67,6 +67,9 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
     /// the caret is a selection change although the caret stays where it is in the text.
     private var reportedSelection: Range<Int>
     private var reportedTokens: [String] = []
+    /// The selected tokens last told to the host, by identity: two tokens may share a label,
+    /// and moving the selection from one to the other is a change the host is told of (D143).
+    private var reportedTokenIDs: [UUID] = []
 
     init(text: String = "", tokens: [ZTronSearchToken<Schema>] = [], selection: Set<UUID> = []) {
         self.text = text
@@ -76,14 +79,49 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
         reportedSelection = 0..<0
         reportedSelection = documentSelection
         reportedTokens = selectedLabels
+        reportedTokenIDs = selectedIDs
     }
 
-    /// Removes every sentinel from a string that came out of the inner input.
+    /// Removes every U+200B from a string.
     static func strip(_ raw: String) -> String {
         guard raw.unicodeScalars.contains(sentinelScalar) else { return raw }
         var scalars = String.UnicodeScalarView()
         for scalar in raw.unicodeScalars where scalar != sentinelScalar { scalars.append(scalar) }
         return String(scalars)
+    }
+
+    /// How many U+200B a string holds.
+    static func sentinelCount(in text: String) -> Int {
+        text.unicodeScalars.reduce(0) { $0 + ($1 == sentinelScalar ? 1 : 0) }
+    }
+
+    /// Tells the field's own sentinels apart from the text in a string that came out of the
+    /// inner input, and removes them. A U+200B is the field's where the field put it: the run
+    /// at the start of the input (`given` of them at most), and, when the user typed in front
+    /// of that run, the first U+200B beyond the ones the text itself holds (`hostSentinels`: a
+    /// host may set text with zero-width spaces in it, word-break hints in Thai or Khmer for
+    /// one, and the user may paste one; those are the text's and stay). Returns the text and
+    /// how many of the field's sentinels were found; fewer than `given` means a backspace or a
+    /// replaced selection took one (D204).
+    static func separateSentinels(from raw: String, given: Int, hostSentinels: Int) -> (text: String, found: Int) {
+        var scalars = raw.unicodeScalars[...]
+        var found = 0
+        while found < given, scalars.first == sentinelScalar {
+            scalars = scalars.dropFirst()
+            found += 1
+        }
+        var moved = min(sentinelCount(in: String(scalars)) - hostSentinels, given - found)
+        guard moved > 0 else { return (String(scalars), found) }
+        found += moved
+        var text = String.UnicodeScalarView()
+        for scalar in scalars {
+            if scalar == sentinelScalar, moved > 0 {
+                moved -= 1
+                continue
+            }
+            text.append(scalar)
+        }
+        return (String(text), found)
     }
 
     /// Smart quotes and smart dashes are off, so identifiers survive typing: whatever the
@@ -121,6 +159,10 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
 
     private var selectedLabels: [String] {
         selectedIndices.map { tokens[$0].text }
+    }
+
+    private var selectedIDs: [UUID] {
+        selectedIndices.map { tokens[$0].id }
     }
 
     /// The part of the selection that is text. With tokens selected that is nothing, unless
@@ -170,9 +212,11 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
         guard isEditing else { return }
         let current = documentSelection
         let currentTokens = selectedLabels
+        let currentIDs = selectedIDs
         defer {
             reportedSelection = current
             reportedTokens = currentTokens
+            reportedTokenIDs = currentIDs
         }
         if policies.reportsTextSelection {
             guard current != reportedSelection else { return }
@@ -180,7 +224,10 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
             outcome.selectionChanged = true
             outcome.events.append(.didChangeSelection(tokens: currentTokens, textLocation: text.lowerBound, textLength: text.count))
         } else {
-            guard currentTokens != reportedTokens else { return }
+            // Which tokens are selected, by identity: a move between two tokens with the same
+            // label is a change (the log carries labels, as the reference's does; below iOS 18
+            // the harness reduces both logs to label changes, so the entry is dropped on both).
+            guard currentIDs != reportedTokenIDs else { return }
             outcome.selectionChanged = true
             outcome.events.append(.didChangeSelection(tokens: currentTokens, textLocation: nil, textLength: nil))
         }
@@ -235,6 +282,7 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
             // where the field starts from.
             reportedSelection = documentSelection
             reportedTokens = selectedLabels
+            reportedTokenIDs = selectedIDs
         }
         if converted, let token = tokens.last {
             outcome.insertedToken = true
@@ -260,15 +308,19 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
     // MARK: Text input
 
     /// The inner input now holds `raw`.
-    mutating func inputChanged(to raw: String, policies: Policies) -> Outcome {
+    ///
+    /// - Parameter sentinelsGiven: how many sentinels the input was given in front of the text
+    ///   (the view gives two when it has to put the same text back, see `setBuffer`); fewer in
+    ///   `raw` means a backspace took one.
+    mutating func inputChanged(to raw: String, sentinelsGiven: Int = 1, policies: Policies) -> Outcome {
         var outcome = Outcome()
-        let hasSentinel = raw.unicodeScalars.contains(Self.sentinelScalar)
-        let stripped = Self.strip(raw)
+        let (stripped, found) = Self.separateSentinels(from: raw, given: sentinelsGiven, hostSentinels: Self.sentinelCount(in: text))
+        let lostSentinel = found < sentinelsGiven
 
         if stripped == text {
             buffer = Self.sentinel + text
             // The sentinel moved (the user typed in front of it) or nothing changed at all.
-            guard !hasSentinel else { return outcome }
+            guard lostSentinel else { return outcome }
             // Only the sentinel went away. A selection that covered it and was replaced by the
             // very text it held is a change of the text (select all, enter the same text:
             // C2-m04-ui-14); anything else is a backspace at the start of the text.
@@ -279,10 +331,13 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
         }
 
         var change = ZTronTextChange.between(text, stripped)
-        // What the keyboard substituted inside the typed range is put back; the text around
-        // it is left as it is.
-        let typed = Self.plain(change.replacement)
-        if typed != change.replacement { change = ZTronTextChange(text: text, range: change.range, replacement: typed) }
+        // What the keyboard substituted for the one character that was typed is put back; a
+        // longer insertion is a paste, which the reference keeps as it is (D23), and the text
+        // around the change is left as it is.
+        if change.replacement.count == 1 {
+            let typed = Self.plain(change.replacement)
+            if typed != change.replacement { change = ZTronTextChange(text: text, range: change.range, replacement: typed) }
+        }
         var proposed = change.proposedText
         // The delete key with a token selected deletes the token, not the character before
         // the caret: in the reference the selection is the token, and the caret is nowhere.

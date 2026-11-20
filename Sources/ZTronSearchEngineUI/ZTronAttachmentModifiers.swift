@@ -22,6 +22,15 @@ public extension EnvironmentValues {
     }
 }
 
+/// An object as an `onChange` value: two are equal when they are one object. `onChange` runs
+/// the action of the view as it was before the change, whose captured object is the old one, so
+/// the action takes the object from the value it is handed (D144).
+private struct ZTronIdentity<Object: AnyObject>: Equatable {
+    let object: Object
+
+    static func == (first: ZTronIdentity, second: ZTronIdentity) -> Bool { first.object === second.object }
+}
+
 private struct ZTronSearchAttachment<Schema: SearchSchema>: ViewModifier {
     @ObservedObject var results: ZTronSearchResultsModel<Schema>
     @Binding var text: String
@@ -31,6 +40,9 @@ private struct ZTronSearchAttachment<Schema: SearchSchema>: ViewModifier {
         content
             .onChange(of: text) { results.update(text: $0, tokens: tokens) }
             .onChange(of: tokens) { results.update(text: text, tokens: $0) }
+            // Another model handed to the same modifier (a switch of context) is driven with
+            // the input as it is, not only once the input changes (D144).
+            .onChange(of: ZTronIdentity(object: results)) { $0.object.update(text: text, tokens: tokens) }
             .onAppear { results.update(text: text, tokens: tokens) }
             .environmentObject(results)
             .environment(\.isZTronSearching, results.isLoading)
@@ -54,6 +66,7 @@ private struct ZTronSuggestionsAttachment<Schema: SearchSchema>: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onChange(of: text) { suggestions.update(prefix: $0) }
+            .onChange(of: ZTronIdentity(object: suggestions)) { $0.object.update(prefix: text) }
             .onAppear { suggestions.update(prefix: text) }
             .environmentObject(suggestions)
     }

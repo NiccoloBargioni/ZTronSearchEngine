@@ -84,6 +84,11 @@ public extension View {
     }
 
     /// `.disabled` (default) or `.enabled`: the counterpart of `allowsCopyingTokens`.
+    ///
+    /// Stored, not acted on: SwiftUI offers no UIKit-free pasteboard API on the iOS versions the
+    /// package supports, so tokens are never copied, which section 12.5 tolerates and the parity
+    /// matrix marks not applicable. `.enabled` and the provider are kept for the version that
+    /// brings one (D205).
     func tokenCopying(_ policy: ZTronTokenCopyingPolicy) -> some View {
         transformEnvironment(\.zTronSearchField) { $0.tokenCopying = policy }
     }
@@ -138,7 +143,8 @@ public extension View {
         }
     }
 
-    /// `searchTextField(_:itemProviderForCopying:)`: the text a copied token carries.
+    /// `searchTextField(_:itemProviderForCopying:)`: the text a copied token carries. Stored,
+    /// not acted on, for the reason `tokenCopying(_:)` gives (D205).
     func tokenCopyProvider<Schema: SearchSchema>(_ provider: @escaping (ZTronSearchToken<Schema>) -> String) -> some View {
         transformEnvironment(\.zTronSearchField) { configuration in
             configuration.tokenCopyProvider[ObjectIdentifier(Schema.self)] = { token in
@@ -176,7 +182,8 @@ public extension ZTronSearchField {
         }
     }
 
-    /// `searchTextField(_:itemProviderForCopying:)`: the text a copied token carries.
+    /// `searchTextField(_:itemProviderForCopying:)`: the text a copied token carries. Stored,
+    /// not acted on, for the reason `tokenCopying(_:)` gives (D205).
     func tokenCopyProvider(_ provider: @escaping (ZTronSearchToken<Schema>) -> String) -> some View {
         transformEnvironment(\.zTronSearchField) { configuration in
             configuration.tokenCopyProvider[ObjectIdentifier(Schema.self)] = { token in

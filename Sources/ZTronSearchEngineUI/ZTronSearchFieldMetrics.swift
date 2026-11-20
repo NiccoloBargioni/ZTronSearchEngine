@@ -227,12 +227,27 @@ public struct ZTronSearchFieldMetrics: Sendable, Hashable {
         ProcessInfo.processInfo.operatingSystemVersion.majorVersion
     }
 
-    /// The sampled version nearest to an OS major version; the newer one on a tie.
+    /// The sampled version nearest to an OS major version; the newer one on a tie. The version
+    /// is held to a range no OS has left, so that the distance cannot overflow (D209).
     static func nearestSampledVersion(to version: Int) -> Int? {
-        sampledVersions.min { first, second in
+        let version = min(max(version, 0), 10_000)
+        return sampledVersions.min { first, second in
             let a = abs(first - version), b = abs(second - version)
             return a == b ? first > second : a < b
         }
+    }
+
+    /// The iOS major versions the UIKit reference was sampled on, ascending.
+    public static var sampledMajorVersions: [Int] { sampledVersions }
+
+    /// The sampled version whose record stands in for `version`, and whether that is `version`
+    /// itself. A field on a version that was never sampled follows the nearest sampled one
+    /// (the newer on a tie) for its metrics, its colors and its behavior record, without a
+    /// word: this is where a host or a test can see the stand-in. Section 12.4 wants every
+    /// matrix version sampled; the parity host's `Tools/sample.sh` records a new one (D36).
+    public static func sampledVersion(standingInFor version: Int) -> (version: Int, isSampled: Bool)? {
+        guard let nearest = nearestSampledVersion(to: version) else { return nil }
+        return (nearest, nearest == version)
     }
 
     /// The metrics for the OS the process runs on, at the default content size.

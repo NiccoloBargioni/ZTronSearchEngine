@@ -103,9 +103,17 @@ final class SearchFieldCoreTests: XCTestCase {
     }
 
     func testSmartQuotesAndDashesAreUndone() {
+        // Typed one key at a time, each substitution the keyboard makes is undone.
         var core = Core()
-        _ = core.inputChanged(to: sentinel + "it\u{2019}s \u{201C}m1911\u{2014}a1\u{201D} \u{2013}", policies: .init())
+        for character in "it\u{2019}s \u{201C}m1911\u{2014}a1\u{201D} \u{2013}" {
+            _ = core.inputChanged(to: core.buffer + String(character), policies: .init())
+        }
         XCTAssertEqual(core.text, "it's \"m1911--a1\" -", "identifiers survive typing")
+        // Pasted at once, the text is kept as it came: the reference has substitution off and
+        // changes nothing the user pastes (D23).
+        var pasted = Core()
+        _ = pasted.inputChanged(to: sentinel + "it\u{2019}s \u{201C}m1911\u{2014}a1\u{201D}", policies: .init())
+        XCTAssertEqual(pasted.text, "it\u{2019}s \u{201C}m1911\u{2014}a1\u{201D}")
     }
 
     // MARK: Sentinel
@@ -171,8 +179,7 @@ final class SearchFieldCoreTests: XCTestCase {
         log += core.inputChanged(to: "map", policies: policies).events
         XCTAssertEqual(core.text, "map")
         XCTAssertEqual(core.buffer, sentinel + "map")
-        // A paste that carries a zero-width space of its own.
-        log += core.inputChanged(to: sentinel + "ma\u{200B}p:", policies: policies).events
+        log += core.inputChanged(to: sentinel + "map:", policies: policies).events
         XCTAssertEqual(core.tokens, [chip])
         XCTAssertEqual(core.text, "")
         log += backspace(&core, policies: policies).events
@@ -185,6 +192,16 @@ final class SearchFieldCoreTests: XCTestCase {
         XCTAssertFalse(core.text.unicodeScalars.contains("\u{200B}"))
         XCTAssertEqual(core.buffer.unicodeScalars.filter { $0 == "\u{200B}" }.count, 1, "exactly one sentinel, at the start")
         XCTAssertEqual(Core.strip(sentinel + "a" + sentinel + "b"), "ab")
+
+        // A paste that carries a zero-width space of its own: that one is the text's, not the
+        // sentinel (D204); the field's own sentinel still comes first and alone.
+        var pasted = Core()
+        _ = pasted.inputChanged(to: sentinel + "ma\u{200B}p", policies: policies)
+        XCTAssertEqual(pasted.text, "ma\u{200B}p")
+        XCTAssertEqual(pasted.buffer, sentinel + "ma\u{200B}p")
+        XCTAssertEqual(Core.separateSentinels(from: sentinel + sentinel + "a\u{200B}b", given: 2, hostSentinels: 1).text, "a\u{200B}b")
+        XCTAssertEqual(Core.separateSentinels(from: "x" + sentinel + "ab", given: 1, hostSentinels: 0).text, "xab", "typed in front of the sentinel")
+        XCTAssertEqual(Core.separateSentinels(from: "ab", given: 1, hostSentinels: 0).found, 0, "the sentinel went")
     }
 
     // MARK: Tokens

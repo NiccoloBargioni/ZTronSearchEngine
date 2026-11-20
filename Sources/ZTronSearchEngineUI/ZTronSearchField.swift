@@ -157,7 +157,15 @@ public struct ZTronSearchField<Schema: SearchSchema>: View {
     }
 
     private var showsGlyph: Bool {
-        metrics.showsGlyphWithContent || !hasContent
+        Self.glyphIsVisible(showsGlyphWithContent: metrics.showsGlyphWithContent, hasContent: hasContent)
+    }
+
+    /// Whether the search glyph is drawn. At the largest content sizes UIKit hides it once the
+    /// field holds tokens or text, and gives its room to the content; it keeps the glyph's
+    /// view, and the glyph stays an element of its accessibility tree. So does the clone's: a
+    /// glyph that is not drawn is still laid out, transparent, outside the layout metrics (D66).
+    static func glyphIsVisible(showsGlyphWithContent: Bool, hasContent: Bool) -> Bool {
+        showsGlyphWithContent || !hasContent
     }
 
     /// The rounded box: background, text area, glyph, tokens and clear button, each placed from
@@ -171,9 +179,7 @@ public struct ZTronSearchField<Schema: SearchSchema>: View {
             .frame(height: metrics.fieldHeight)
             .zTronPart(.field)
             .overlay(alignment: .topLeading) { content(metrics, showing: .input) }
-            .overlay(alignment: .topLeading) {
-                if showsGlyph { glyph(metrics) }
-            }
+            .overlay(alignment: .topLeading) { glyph(metrics, drawn: showsGlyph) }
             .overlay(alignment: .topLeading) { content(metrics, showing: .tokens) }
             .overlay(alignment: .topTrailing) {
                 if showsClearButton { clearButton(metrics) }
@@ -192,16 +198,25 @@ public struct ZTronSearchField<Schema: SearchSchema>: View {
         }
     }
 
-    private func glyph(_ metrics: ZTronSearchFieldMetrics) -> some View {
-        Image(systemName: "magnifyingglass")
+    /// The search glyph. Not drawn (`drawn == false`: the largest content sizes with content), it
+    /// is still laid out and still an accessibility element, as the reference's, but no part of
+    /// the layout metrics, since the reference records no frame for a glyph it hides (D66).
+    private func glyph(_ metrics: ZTronSearchFieldMetrics, drawn: Bool) -> some View {
+        let image = Image(systemName: "magnifyingglass")
             .font(textFont(metrics))
             .imageScale(metrics.glyphScale.imageScale)
             .foregroundColor(.secondary)
             .frame(width: metrics.glyphWidth, height: metrics.glyphHeight)
-            .zTronPart(.glyph)
-            .padding(.leading, isNative ? metrics.glyphLeading : 0)
-            .padding(.top, metrics.glyphTop)
-            .accessibilityIdentifier("magnifyingglass")
+        return Group {
+            if drawn {
+                image.zTronPart(.glyph)
+            } else {
+                image.opacity(0).allowsHitTesting(false)
+            }
+        }
+        .padding(.leading, isNative ? metrics.glyphLeading : 0)
+        .padding(.top, metrics.glyphTop)
+        .accessibilityIdentifier("magnifyingglass")
     }
 
     private func clearButton(_ metrics: ZTronSearchFieldMetrics) -> some View {
@@ -300,13 +315,10 @@ public struct ZTronSearchField<Schema: SearchSchema>: View {
 
     /// The text input. A SwiftUI `TextField` takes whatever width it is offered, so a hidden
     /// copy of what it shows gives it the least width it needs: the text, or the placeholder
-    /// while there is none. Under a left-to-right layout it takes what is left of the text
-    /// area beyond that, as the reference's editor does, so that a touch past the end of the
-    /// text places the caret there. Under a right-to-left layout it does not: a touch on that
-    /// side of an input that holds only the sentinel would put the caret in front of the
-    /// sentinel, where a backspace finds nothing to delete; there the touch falls on the
-    /// field, which gives the input focus with its caret at the end. Its vertical place is the
-    /// sampled baseline, not a guess at the input's own height.
+    /// while there is none. It takes what is left of the text area beyond that, as the
+    /// reference's editor does, so that a touch past the end of the text places the caret
+    /// there (`inputTakesRemainingWidth`). Its vertical place is the sampled baseline, not a
+    /// guess at the input's own height.
     ///
     /// The input always holds the sentinel, so its own placeholder never shows: the visible
     /// placeholder is text drawn over it, on the same baseline. The input still carries the
@@ -315,13 +327,14 @@ public struct ZTronSearchField<Schema: SearchSchema>: View {
         let showsPlaceholder = !hasContent
         let room: CGFloat = text.isEmpty ? (tokens.isEmpty ? 0 : metrics.caretRoomAfterToken) : metrics.caretRoomAfterText
         let spacing: CGFloat = tokens.isEmpty || text.isEmpty ? 0 : metrics.tokenTextSpacing
+        let takesRemainingWidth = Self.inputTakesRemainingWidth(layoutDirection: layoutDirection, canClampCaret: Self.canClampCaret)
         let place = (showsPlaceholder ? promptText : Text(verbatim: text))
             .font(textFont(metrics))
             .lineLimit(1)
             .fixedSize()
             .hidden()
             .padding(.trailing, room)
-            .frame(maxWidth: layoutDirection == .leftToRight ? .infinity : nil, alignment: .topLeading)
+            .frame(maxWidth: takesRemainingWidth ? .infinity : nil, alignment: .topLeading)
             .frame(height: metrics.fieldHeight, alignment: .top)
         return Group {
             if isLive {
@@ -341,6 +354,26 @@ public struct ZTronSearchField<Schema: SearchSchema>: View {
             }
         }
         .padding(.leading, spacing)
+    }
+
+    /// Whether the inner input takes the width left in the text area beyond its text. A touch
+    /// on that empty part then places the caret, as on the reference, where a touch on the far
+    /// side of an input that holds only the sentinel puts the caret in front of the sentinel:
+    /// under a left-to-right layout that side is the trailing one, where no touch of the
+    /// scripts lands; under a right-to-left layout it is the empty leading part. Where the
+    /// input's caret can be read and put back behind the sentinel (iOS 18 and later, see
+    /// `inputSelectionMoved`) the input takes the width under either direction, and a touch on
+    /// the empty part puts the caret at the start of the text, as the reference does in that
+    /// layout (D67); before that, under right to left, the touch falls on the field, which
+    /// gives the input focus with its caret at the end.
+    static func inputTakesRemainingWidth(layoutDirection: LayoutDirection, canClampCaret: Bool) -> Bool {
+        layoutDirection == .leftToRight || canClampCaret
+    }
+
+    /// The inner input's selection is readable and settable: iOS 18 and later.
+    static var canClampCaret: Bool {
+        if #available(iOS 18.0, macOS 15.0, tvOS 18.0, watchOS 11.0, visionOS 2.0, *) { return true }
+        return false
     }
 
     /// The visible placeholder. It is a picture of the prompt, not an accessibility element:
@@ -426,10 +459,16 @@ public struct ZTronSearchField<Schema: SearchSchema>: View {
         // core is given the input without any sentinel then, and decides what the loss was: a
         // backspace at the start, or a selection that covered the sentinel replaced by the
         // text it held (C2-m04-ui-14).
-        let lostSentinel = raw.unicodeScalars.filter { $0 == Self.sentinelScalar }.count
-            < held.unicodeScalars.filter { $0 == Self.sentinelScalar }.count
-        let input = lostSentinel ? ZTronSearchFieldCore<Schema>.strip(raw) : raw
-        perform { $0.inputChanged(to: input, policies: policies) }
+        let given = Self.leadingSentinels(in: held)
+        perform { $0.inputChanged(to: raw, sentinelsGiven: given, policies: policies) }
+    }
+
+    /// What the inner input holds behind the field's own sentinels: the text, as far as the
+    /// field knows. The text may hold U+200B of its own (D204); the field's come first.
+    private static func textPart(of buffer: String) -> Substring {
+        var scalars = buffer.unicodeScalars[...]
+        while scalars.first == sentinelScalar { scalars = scalars.dropFirst() }
+        return Substring(scalars)
     }
 
     /// The inner input's selection. The input reports its selection before it reports the
@@ -450,13 +489,34 @@ public struct ZTronSearchField<Schema: SearchSchema>: View {
     /// the reference's order; what is reported from here is a selection that moved on its own.
     private func inputSelectionMoved() {
         guard #available(iOS 18.0, macOS 15.0, tvOS 18.0, watchOS 11.0, visionOS 2.0, *) else { return }
-        guard ZTronSearchFieldCore<Schema>.strip(buffer) == core.text, let selection = inputSelection as? TextSelection,
+        guard Self.textPart(of: buffer) == core.text, let selection = inputSelection as? TextSelection,
               case .selection(let range) = selection.indices,
               let units = Self.utf16Offsets(of: range, in: buffer) else { return }
         let sentinels = Self.leadingSentinels(in: buffer)
+        if units.lowerBound < sentinels {
+            // The caret was put in front of the sentinel (the Left arrow from the start of the
+            // text, Home, the keyboard's trackpad): on screen that is the start of the text,
+            // where a backspace must select the last token, and in front of the sentinel it
+            // would delete nothing. The caret is put back behind the sentinel, where a
+            // backspace takes the sentinel (D9).
+            let utf16 = buffer.utf16
+            let behind = utf16.index(utf16.startIndex, offsetBy: min(sentinels, utf16.count))
+            let end = utf16.index(utf16.startIndex, offsetBy: min(max(units.upperBound, sentinels), utf16.count))
+            inputSelection = behind == end ? TextSelection(insertionPoint: behind) : TextSelection(range: behind..<end)
+        }
         let text = max(units.lowerBound - sentinels, 0)..<max(units.upperBound - sentinels, 0)
         guard text != core.textSelection else { return }
         perform { $0.textSelectionChanged(to: text, policies: policies) }
+    }
+
+    /// Whether the inner input's caret stands at the start of the text (behind the sentinel,
+    /// or in front of it), as far as its last report says; `nil` where the input reports no
+    /// selection (before iOS 18) or has not reported one.
+    private var inputCaretIsAtTextStart: Bool? {
+        guard #available(iOS 18.0, macOS 15.0, tvOS 18.0, watchOS 11.0, visionOS 2.0, *) else { return nil }
+        guard let selection = inputSelection as? TextSelection, case .selection(let range) = selection.indices,
+              let units = Self.utf16Offsets(of: range, in: buffer) else { return nil }
+        return units.isEmpty && units.lowerBound <= Self.leadingSentinels(in: buffer)
     }
 
     /// The UTF-16 offsets of a range the inner input reported, in `string`: what the input
@@ -499,7 +559,7 @@ public struct ZTronSearchField<Schema: SearchSchema>: View {
     /// with the text, to where the core has the caret, so that the selection the input is
     /// given is always one of the text it is given.
     private func setBuffer(from next: ZTronSearchFieldCore<Schema>) {
-        if Self.leadingSentinels(in: buffer) > 0, ZTronSearchFieldCore<Schema>.strip(buffer) == next.text { return }
+        if Self.leadingSentinels(in: buffer) > 0, Self.textPart(of: buffer) == next.text { return }
         var given = next.buffer
         if given == inputRecord.given { given = ZTronSearchFieldCore<Schema>.sentinel + given }
         buffer = given
@@ -700,9 +760,18 @@ public struct ZTronSearchField<Schema: SearchSchema>: View {
         apply(next, outcome)
     }
 
+    /// The delete key of a hardware keyboard (iOS 17 and later). Taken here, so that the input
+    /// never acts on it, when it means a token: a selected token goes; at the start of the
+    /// text, where there is no text or where the input's caret was last reported there (iOS
+    /// 18 and later), the last token is selected or deleted, wherever the caret stood in front
+    /// of or behind the sentinel (D9). Anywhere else the input deletes its character.
     private func deleteKeyPressed() -> Bool {
-        guard !selection.isEmpty else { return false }
-        perform { $0.deleteSelection(policies: policies) }
+        if !selection.isEmpty {
+            perform { $0.deleteSelection(policies: policies) }
+            return true
+        }
+        guard core.text.isEmpty || inputCaretIsAtTextStart == true else { return false }
+        perform { $0.deleteBackwardAtStart(policies: policies) }
         return true
     }
 

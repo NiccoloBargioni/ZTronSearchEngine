@@ -25,76 +25,143 @@ public enum SourceLint {
     }
 
     /// Source with comments and string literals replaced by spaces; line structure is kept.
+    ///
+    /// Every spelling of a literal is lexed: `"..."`, `"""..."""`, raw strings `#"..."#` with
+    /// any number of pounds (where only `\#` escapes) and their multi-line form, and the code
+    /// inside an interpolation `\( ... )`, which is code and is kept, with the literals nested
+    /// in it blanked in turn (D220).
     public static func code(of source: String) -> String {
-        var result = ""
-        result.reserveCapacity(source.count)
-        let characters = Array(source)
-        var index = 0
-        var blockDepth = 0
-        var inLineComment = false
-        var inString = false
-        var inMultilineString = false
-        func blank(_ character: Character) -> Character { character == "\n" ? "\n" : " " }
-        while index < characters.count {
-            let character = characters[index]
-            let next: Character? = index + 1 < characters.count ? characters[index + 1] : nil
-            if inLineComment {
-                if character == "\n" { inLineComment = false }
-                result.append(blank(character))
-                index += 1
-            } else if blockDepth > 0 {
-                if character == "/", next == "*" {
-                    blockDepth += 1
-                    result.append("  ")
-                    index += 2
-                } else if character == "*", next == "/" {
-                    blockDepth -= 1
-                    result.append("  ")
-                    index += 2
-                } else {
-                    result.append(blank(character))
-                    index += 1
-                }
-            } else if inMultilineString {
-                if character == "\"", next == "\"", index + 2 < characters.count, characters[index + 2] == "\"" {
-                    inMultilineString = false
-                    result.append("   ")
-                    index += 3
-                } else {
-                    result.append(blank(character))
-                    index += 1
-                }
-            } else if inString {
-                if character == "\\" {
-                    result.append("  ")
-                    index += 2
-                } else {
-                    if character == "\"" { inString = false }
-                    result.append(blank(character))
-                    index += 1
-                }
-            } else if character == "/", next == "/" {
-                inLineComment = true
-                result.append("  ")
-                index += 2
-            } else if character == "/", next == "*" {
-                blockDepth = 1
-                result.append("  ")
-                index += 2
-            } else if character == "\"", next == "\"", index + 2 < characters.count, characters[index + 2] == "\"" {
-                inMultilineString = true
-                result.append("   ")
-                index += 3
-            } else if character == "\"" {
-                inString = true
-                result.append(" ")
-                index += 1
-            } else {
-                result.append(character)
+        var lexer = Lexer(Array(source))
+        lexer.run()
+        return lexer.output
+    }
+
+    private struct Lexer {
+        private let characters: [Character]
+        private var index = 0
+        private(set) var output = ""
+
+        init(_ characters: [Character]) {
+            self.characters = characters
+            output.reserveCapacity(characters.count)
+        }
+
+        private func peek(_ offset: Int = 0) -> Character? {
+            index + offset < characters.count ? characters[index + offset] : nil
+        }
+
+        /// Replaces `count` characters with spaces, newlines kept.
+        private mutating func blank(_ count: Int) {
+            for _ in 0..<count where index < characters.count {
+                output.append(characters[index] == "\n" ? "\n" : " ")
                 index += 1
             }
         }
-        return result
+
+        private mutating func keep() {
+            output.append(characters[index])
+            index += 1
+        }
+
+        mutating func run() {
+            while index < characters.count {
+                if peek() == "/", peek(1) == "/" {
+                    lineComment()
+                } else if peek() == "/", peek(1) == "*" {
+                    blockComment()
+                } else if peek() == "#" || peek() == "\"" {
+                    if !stringLiteral() { keep() }
+                } else {
+                    keep()
+                }
+            }
+        }
+
+        private mutating func lineComment() {
+            while index < characters.count, characters[index] != "\n" { blank(1) }
+        }
+
+        private mutating func blockComment() {
+            var depth = 0
+            repeat {
+                if peek() == "/", peek(1) == "*" {
+                    depth += 1
+                    blank(2)
+                } else if peek() == "*", peek(1) == "/" {
+                    depth -= 1
+                    blank(2)
+                } else {
+                    blank(1)
+                }
+            } while index < characters.count && depth > 0
+        }
+
+        /// A string literal starting here, blanked up to and including its closing delimiter;
+        /// `false` when what starts here is no literal (the `#` of a directive).
+        private mutating func stringLiteral() -> Bool {
+            var pounds = 0
+            while peek(pounds) == "#" { pounds += 1 }
+            guard peek(pounds) == "\"" else { return false }
+            let multiline = peek(pounds + 1) == "\"" && peek(pounds + 2) == "\""
+            blank(pounds + (multiline ? 3 : 1))
+            while index < characters.count {
+                if peek() == "\\" {
+                    // In a raw string only a backslash followed by as many pounds escapes; any
+                    // other backslash is a character of the string.
+                    var escapes = true
+                    for offset in 0..<pounds where peek(1 + offset) != "#" { escapes = false }
+                    guard escapes else {
+                        blank(1)
+                        continue
+                    }
+                    if peek(1 + pounds) == "(" {
+                        blank(2 + pounds)
+                        interpolation()
+                    } else {
+                        blank(2 + pounds)
+                    }
+                    continue
+                }
+                if peek() == "\"" {
+                    let quotes = multiline ? ((peek(1) == "\"" && peek(2) == "\"") ? 3 : 0) : 1
+                    var closes = quotes > 0
+                    for offset in 0..<pounds where peek(quotes + offset) != "#" { closes = false }
+                    if closes {
+                        blank(quotes + pounds)
+                        return true
+                    }
+                }
+                blank(1)
+            }
+            return true
+        }
+
+        /// The code of an interpolation, kept, up to its closing parenthesis; literals and
+        /// comments inside it are lexed like any other.
+        private mutating func interpolation() {
+            var depth = 1
+            while index < characters.count {
+                if peek() == "/", peek(1) == "/" {
+                    lineComment()
+                } else if peek() == "/", peek(1) == "*" {
+                    blockComment()
+                } else if peek() == "#" || peek() == "\"" {
+                    if !stringLiteral() { keep() }
+                } else if peek() == "(" {
+                    depth += 1
+                    keep()
+                } else if peek() == ")" {
+                    depth -= 1
+                    if depth == 0 {
+                        blank(1)
+                        return
+                    }
+                    keep()
+                } else {
+                    keep()
+                }
+            }
+        }
     }
 
     private static func findings(in files: [URL], rule: String, where matches: (String) -> Bool) -> [Finding] {
@@ -151,18 +218,45 @@ public enum SourceLint {
         }
     }
 
-    /// The modules a set of files imports.
+    /// The modules a set of files imports, in every spelling of an import: with attributes
+    /// (`@testable`, `@preconcurrency`, `@_exported`, `@_implementationOnly`, ...), with an
+    /// access level (`internal import X`, `public import X`, `package import X`), and importing
+    /// one declaration (`import struct X.Y`) (D26).
     public static func imports(in files: [URL]) -> Set<String> {
         var modules = Set<String>()
         for file in files {
             guard let source = try? String(contentsOf: file, encoding: .utf8) else { continue }
             for line in code(of: source).split(separator: "\n") {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                guard trimmed.hasPrefix("import ") || trimmed.hasPrefix("@testable import ") || trimmed.hasPrefix("@preconcurrency import ") else { continue }
-                if let module = trimmed.split(separator: " ").last { modules.insert(String(module.split(separator: ".").first ?? module)) }
+                if let module = importedModule(in: String(line)) { modules.insert(module) }
             }
         }
         return modules
+    }
+
+    /// The module a line imports, if it is an import.
+    public static func importedModule(in line: String) -> String? {
+        var words = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)[...]
+        // Attributes, with or without arguments, and access levels come first.
+        while let first = words.first, first.hasPrefix("@") {
+            words = words.dropFirst()
+            // An attribute's arguments may be split over words: `@available(iOS 15, *)`.
+            var open = first.filter { $0 == "(" }.count - first.filter { $0 == ")" }.count
+            while open > 0, let next = words.first {
+                open += next.filter { $0 == "(" }.count - next.filter { $0 == ")" }.count
+                words = words.dropFirst()
+            }
+        }
+        if let first = words.first, ["public", "package", "internal", "fileprivate", "private", "open"].contains(first) {
+            words = words.dropFirst()
+        }
+        guard words.first == "import" else { return nil }
+        words = words.dropFirst()
+        if let first = words.first, ["typealias", "struct", "class", "enum", "protocol", "let", "var", "func", "actor", "macro"].contains(first) {
+            words = words.dropFirst()
+        }
+        guard let path = words.first, let module = path.split(separator: ".").first, !module.isEmpty,
+              module.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else { return nil }
+        return String(module)
     }
 
     /// The bodies of the attachment modifiers, by name, with their length in lines
@@ -200,7 +294,8 @@ public enum SourceLint {
                 if opened && depth == 0 { break }
                 cursor += 1
             }
-            lengths[name] = length
+            // Overloads share a name: the longest one is the one the rule is about (D221).
+            lengths[name] = max(lengths[name] ?? 0, length)
             index = cursor + 1
         }
         return lengths

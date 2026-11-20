@@ -31,6 +31,8 @@ final class KeyWindowHost<Content: View> {
         window.contentView = nil
         window.close()
     }
+
+    var responder: NSResponder? { window.firstResponder }
 }
 #endif
 
@@ -159,13 +161,12 @@ final class Findings_UITests: XCTestCase {
         let dash = dashes.inputChanged(to: Core.sentinel + "a\u{2014}", policies: .init())
         XCTAssertEqual(dashes.text, "a--")
         XCTAssertEqual(dash.events.first, .shouldChange(location: 1, length: 1, replacement: "--", allowed: true))
-        // The quotes other keyboard locales substitute are put back too.
+        // The quotes other keyboard locales substitute are put back too, keystroke by keystroke.
         var german = Core()
-        _ = german.inputChanged(to: Core.sentinel + "\u{201E}", policies: .init())
-        _ = german.inputChanged(to: german.buffer + "x\u{201C}", policies: .init())
+        for character in "\u{201E}x\u{201C}" { _ = german.inputChanged(to: german.buffer + String(character), policies: .init()) }
         XCTAssertEqual(german.text, "\"x\"")
         var french = Core()
-        _ = french.inputChanged(to: Core.sentinel + "\u{00AB}x\u{00BB}", policies: .init())
+        for character in "\u{00AB}x\u{00BB}" { _ = french.inputChanged(to: french.buffer + String(character), policies: .init()) }
         XCTAssertEqual(french.text, "\"x\"")
     }
 
