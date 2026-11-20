@@ -5,7 +5,7 @@ The result is what ``CoreMLCrossEncoder`` loads (specification section 7.4): a m
 cross-encoder exported with 8-bit weights, 6 layers or fewer, a 128-token window per
 (query, passage) pair, that fits 60 MB on disk after vocabulary pruning.
 
-    python3 Scripts/convert_cross_encoder.py \\
+    python3 Scripts/semantic/convert_cross_encoder.py \\
         --model <a multilingual cross-encoder with at most 6 layers> \\
         --output-dir Models --name Reranker \\
         --prune-vocab-corpus corpus.en.txt corpus.it.txt corpus.ja.txt
@@ -25,7 +25,7 @@ classifier, which the adapter turns into a margin.
 is an open question of the specification (section 17). The script refuses a deeper model
 unless ``--allow-deep`` is given, and refuses any model that ends up over the budget.
 
-Requirements: see Scripts/requirements.txt. The first run downloads the model from the
+Requirements: see Scripts/semantic/requirements.txt. The first run downloads the model from the
 Hugging Face hub unless ``--model`` is a local directory or ``--local-files-only`` is given.
 """
 

@@ -1,18 +1,21 @@
 import Foundation
+import os
 import ZTronSearchEngine
 
 /// The production ``Reranking`` model: a multilingual cross-encoder converted to Core ML
-/// (`Scripts/convert_cross_encoder.py`).
+/// (`Scripts/semantic/convert_cross_encoder.py`).
 ///
 /// A cross-encoder reads the query and a candidate together, a full transformer pass per pair,
 /// so its cost grows with the number of candidates and nothing can be precomputed
 /// (specification section 7.4). ``scores(query:passages:)`` tokenizes every (query, passage)
-/// pair into one 128-token window, the passage giving way when the pair is too long, and runs
-/// all of them in one batched call.
+/// pair into one 128-token window, cutting the longer text first when the pair is too long
+/// (``PairTruncation``: a query is never cut to make room for a passage longer than itself),
+/// and runs all of them in one batched call.
 ///
-/// The model loads lazily on the first rerank and ``unload()`` releases it. A model whose files
-/// exceed the size budget (60 MB, specification section 15.5) is refused before anything is
-/// loaded.
+/// The model loads lazily on the first rerank and ``unload()`` releases it. The budget of 60 MB
+/// (specification sections 15.2 and 15.5) is checked twice: against the model's files before
+/// anything is loaded, and against what the load adds to the process's resident memory once it
+/// is done. A model over either is not used: refused before the load, or released again after it.
 ///
 /// On its own the adapter is never enabled under core's `.auto` mode: whether a device can
 /// afford the stage is measured, not assumed. Wrap it in a ``CalibratedReranker``
@@ -100,8 +103,14 @@ public actor CoreMLCrossEncoder: Reranking {
     /// How many calls the model has served. A rerank is one call, whatever the number of pairs.
     public private(set) var predictionCount = 0
     /// What the last load added to the process's resident memory, in bytes: the model and its
-    /// tokenizer. `nil` before the first load.
+    /// tokenizer. `nil` before the first load. The first load of a process is the honest
+    /// measurement; a reload after ``unload()`` may read lower, because the allocator can hand
+    /// the model the memory the previous load released.
     public private(set) var residentFootprint: Int64?
+    /// The footprint of a load that was refused. The model is not tried again in this process:
+    /// the allocator hands a later load the memory the refused one released, so the next
+    /// measurement would read lower, not because the model got smaller.
+    private var refusedResident: Int64?
 
     /// Always `false`: an uncalibrated model is never enabled under `.auto`.
     ///
@@ -115,6 +124,7 @@ public actor CoreMLCrossEncoder: Reranking {
     ///
     /// - Returns: One score per passage, in order.
     /// - Throws: ``SemanticError/modelOverBudget(bytes:budget:)``,
+    ///   ``SemanticError/modelResidentOverBudget(bytes:budget:)``,
     ///   ``SemanticError/tokenizerUnavailable(_:)``, ``SemanticError/modelUnavailable(_:)`` or
     ///   ``SemanticError/unexpectedModelOutput(_:)``; `CancellationError` when the task is
     ///   cancelled before the model runs.
@@ -141,15 +151,31 @@ public actor CoreMLCrossEncoder: Reranking {
 
     private func load() throws -> (any TextTokenizing, any SequenceModelRunning) {
         if let tokenizer, let model { return (tokenizer, model) }
-        // The budget first: a model that does not fit is refused before anything is loaded.
+        if let refusedResident {
+            throw SemanticError.modelResidentOverBudget(bytes: refusedResident, budget: configuration.residentBudget)
+        }
+        // The budget on disk first: a model that does not fit is refused before anything is loaded.
         let bytes = try loader.footprint(configuration.modelURL)
         guard bytes <= configuration.sizeBudget else {
             throw SemanticError.modelOverBudget(bytes: bytes, budget: configuration.sizeBudget)
         }
+        // Then the budget in memory, as what the load adds to the process's physical footprint
+        // (specification section 15.2). Over it, the model is released again and the stage is
+        // skipped (section 15.5).
+        let before = loader.residentFootprint()
         let tokenizer = try loader.tokenizer(configuration.modelURL, configuration.tokenizerDirectory)
         let model = try loader.model(
             configuration.modelURL, configuration.computeUnits, configuration.features, configuration.sequenceLength, .relevance
         )
+        let resident = max(0, loader.residentFootprint() - before)
+        residentFootprint = resident
+        Logger.semantic.info(
+            "cross-encoder loaded: \(bytes, privacy: .public) bytes on disk, \(resident, privacy: .public) bytes resident, budget \(self.configuration.residentBudget, privacy: .public)"
+        )
+        guard resident <= configuration.residentBudget else {
+            refusedResident = resident
+            throw SemanticError.modelResidentOverBudget(bytes: resident, budget: configuration.residentBudget)
+        }
         self.tokenizer = tokenizer
         self.model = model
         loadCount += 1

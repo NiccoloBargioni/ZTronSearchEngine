@@ -123,26 +123,85 @@ public enum TokenizerLoader: Sendable {
 
     /// A tokenizer from the bytes of a Hugging Face `tokenizer.json`.
     ///
-    /// - Throws: ``SemanticError/tokenizerUnavailable(_:)`` when the file is malformed or
-    ///   describes something this package does not implement (byte-pair encoding, an unknown
-    ///   normalizer). An unsupported file is refused rather than tokenized approximately.
+    /// Implemented, and reproduced exactly: `Unigram` and `WordPiece` models; the normalizers
+    /// `NFC`, `NFD`, `NFKC`, `NFKD`, `Lowercase`, `StripAccents`, `Strip`, `Replace`, `Nmt`,
+    /// `BertNormalizer` and `Sequence`; the pre-tokenizers `WhitespaceSplit`,
+    /// `BertPreTokenizer`, `Metaspace` and `Sequence`; the post-processors `BertProcessing`,
+    /// `RobertaProcessing`, `TemplateProcessing` and `Sequence`. A missing normalizer or
+    /// pre-tokenizer applies none, as in the reference; a missing post-processor gives the
+    /// model family's layout (`<s> A </s>` for Unigram, `[CLS] A [SEP]` for WordPiece).
+    ///
+    /// One normalizer is reproduced rather than interpreted: `Precompiled` carries SentencePiece's
+    /// compiled character map, which is taken to be `nmt_nfkc`, the map of the models this
+    /// package targets, and run as NFKC followed by SentencePiece's whitespace rules
+    /// (``TextNormalizer/sentencePiece``). A model compiled with another map (`nmt_nfkc_cf`,
+    /// which also case-folds) cannot be told apart and would tokenize differently.
+    ///
+    /// - Throws: ``SemanticError/tokenizerUnavailable(_:)`` when the file is malformed, or when
+    ///   it uses a feature this package does not implement, every such feature named in the
+    ///   message: another model type (byte-pair encoding), `byte_fallback`, or a normalizer,
+    ///   pre-tokenizer or post-processor of a type not listed above or without a type. Nothing
+    ///   unsupported is approximated.
     public static func tokenizer(fromTokenizerJSON data: Data) throws -> any TextTokenizing {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let model = root["model"] as? [String: Any] else {
             throw SemanticError.tokenizerUnavailable("\(tokenizerJSONFileName) is not a tokenizer description")
         }
+        let type = model["type"] as? String ?? (model["vocab"] is [Any] ? "Unigram" : "WordPiece")
+        var unsupported = unsupportedFeatures(root: root, model: model)
+        if type != "Unigram", type != "WordPiece" {
+            unsupported.insert("the model type '\(type)'", at: 0)
+        }
+        guard unsupported.isEmpty else {
+            throw SemanticError.tokenizerUnavailable(
+                "\(tokenizerJSONFileName) uses features this package does not implement: \(unsupported.joined(separator: "; "))"
+            )
+        }
         let added = (root["added_tokens"] as? [[String: Any]] ?? []).compactMap { token -> AddedToken? in
             guard let content = token["content"] as? String, let id = integer(token["id"]) else { return nil }
             return AddedToken(piece: content, id: Int32(id), isSpecial: token["special"] as? Bool ?? false)
         }
-        let type = model["type"] as? String ?? (model["vocab"] is [Any] ? "Unigram" : "WordPiece")
-        switch type {
-        case "Unigram":
+        if type == "Unigram" {
             return try unigram(root: root, model: model, added: added)
-        case "WordPiece":
-            return try wordPiece(root: root, model: model, added: added)
-        default:
-            throw SemanticError.tokenizerUnavailable("'\(type)' tokenizers are not supported; use a Unigram or WordPiece model")
+        }
+        return try wordPiece(root: root, model: model, added: added)
+    }
+
+    static let supportedNormalizers: Set<String> = [
+        "Sequence", "NFC", "NFD", "NFKC", "NFKD", "Lowercase", "StripAccents", "Strip", "Precompiled", "Nmt", "Replace", "BertNormalizer",
+    ]
+    static let supportedPreTokenizers: Set<String> = ["Sequence", "WhitespaceSplit", "BertPreTokenizer", "Metaspace"]
+    static let supportedPostProcessors: Set<String> = ["Sequence", "BertProcessing", "RobertaProcessing", "TemplateProcessing"]
+
+    /// Everything in a `tokenizer.json` this package does not implement, in file order. Empty
+    /// when the file can be tokenized as the reference tokenizes it.
+    private static func unsupportedFeatures(root: [String: Any], model: [String: Any]) -> [String] {
+        var features: [String] = []
+        if model["byte_fallback"] as? Bool == true {
+            features.append("byte_fallback")
+        }
+        collectUnsupported(root["normalizer"], kind: "normalizer", supported: supportedNormalizers, children: "normalizers", into: &features)
+        collectUnsupported(root["pre_tokenizer"], kind: "pre-tokenizer", supported: supportedPreTokenizers, children: "pretokenizers", into: &features)
+        collectUnsupported(root["post_processor"], kind: "post-processor", supported: supportedPostProcessors, children: "processors", into: &features)
+        return features
+    }
+
+    /// Names the component at `value`, and every component of a `Sequence` under it, whose type
+    /// is not implemented or missing. An absent or `null` component applies nothing and is fine.
+    private static func collectUnsupported(_ value: Any?, kind: String, supported: Set<String>, children: String, into features: inout [String]) {
+        guard let value, !(value is NSNull) else { return }
+        guard let object = value as? [String: Any], let type = object["type"] as? String else {
+            features.append("a \(kind) without a type")
+            return
+        }
+        guard supported.contains(type) else {
+            features.append("the \(kind) '\(type)'")
+            return
+        }
+        if type == "Sequence" {
+            for child in object[children] as? [Any] ?? [] {
+                collectUnsupported(child, kind: kind, supported: supported, children: children, into: &features)
+            }
         }
     }
 
@@ -260,11 +319,12 @@ public enum TokenizerLoader: Sendable {
             vocabulary: { name in integer(vocabulary[name]).map(Int32.init) }
         )
         let vocabularySize = Int(max(entries.last?.id ?? -1, added.map(\.id).max() ?? -1)) + 1
+        // A file without a normalizer applies none, as the reference does. BERT's uncased
+        // defaults belong to `vocab.txt` files (`wordPieceTokenizer(fromVocabulary:configuration:)`).
         return try WordPieceTokenizer(
             entries: entries,
             vocabularySize: vocabularySize,
-            normalizer: try normalizer(from: root["normalizer"])
-                ?? .bert(cleanText: true, handleChineseCharacters: true, stripAccents: true, lowercase: true),
+            normalizer: try normalizer(from: root["normalizer"]) ?? .sequence([]),
             preTokenizer: try preTokenizer(from: root["pre_tokenizer"]) ?? .bert,
             template: try template(from: root["post_processor"], specials: specials),
             options: options
@@ -302,8 +362,10 @@ public enum TokenizerLoader: Sendable {
         case "StripAccents": normalizer = .stripAccents
         case "Strip":
             normalizer = .strip(left: object["strip_left"] as? Bool ?? true, right: object["strip_right"] as? Bool ?? true)
-        case "Precompiled", "Nmt":
+        case "Precompiled":
             normalizer = .sentencePiece
+        case "Nmt":
+            normalizer = .nmt
         case "Replace":
             let content = object["content"] as? String ?? ""
             let pattern = object["pattern"] as? [String: Any]

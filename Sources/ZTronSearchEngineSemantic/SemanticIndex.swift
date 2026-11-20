@@ -144,7 +144,18 @@ public actor SemanticIndex: SemanticSearching {
 
     /// Encodes a query into a unit-length vector. The model loads on the first call.
     public func encodeQuery(_ text: String, locale: Locale?) async throws -> [Float] {
-        var vector = try await provider.encode(text, locale: locale)
+        try checked(try await provider.encode(text, locale: locale))
+    }
+
+    /// Encodes the embedding text of an item, as a document: an asymmetric model gives it the
+    /// document prefix, not the query prefix (``EmbeddingProvider/encodeDocument(_:locale:)``).
+    private func encodeDocument(_ text: String, locale: Locale?) async throws -> [Float] {
+        try checked(try await provider.encodeDocument(text, locale: locale))
+    }
+
+    /// A provider's vector at unit length; refused when it does not fit the space.
+    private func checked(_ vector: [Float]) throws -> [Float] {
+        var vector = vector
         guard vector.count == dimensions else {
             throw SemanticError.dimensionMismatch(expected: dimensions, found: vector.count)
         }
@@ -267,9 +278,11 @@ public actor SemanticIndex: SemanticSearching {
     /// Embeds the items that have no vector yet and stores the result.
     ///
     /// This is the only place item text is encoded on device, and only the host calls it, at
-    /// sync time: no query, upsert or locale change ever triggers it. Items that already hold
-    /// a vector are skipped, so the call can be repeated. Cancelling the task stops between
-    /// two items; what was embedded until then is kept.
+    /// sync time: no query, upsert or locale change ever triggers it. Items are encoded as
+    /// documents (``EmbeddingProvider/encodeDocument(_:locale:)``), so an asymmetric model gives
+    /// them its document prefix and queries its query prefix. Items that already hold a vector
+    /// are skipped, so the call can be repeated. Cancelling the task stops between two items;
+    /// what was embedded until then is kept.
     ///
     /// The embedding model is loaded by the first item and stays loaded: call ``unload()``
     /// afterwards, and ``save(vectorsTo:graphTo:)`` so the next launch finds the vectors.
@@ -290,7 +303,7 @@ public actor SemanticIndex: SemanticSearching {
             guard known?.contains(id) != true, seen.insert(id).inserted else { continue }
             do {
                 try Task.checkCancellation()
-                pending.append((id, try await encodeQuery(text, locale: locale)))
+                pending.append((id, try await encodeDocument(text, locale: locale)))
             } catch {
                 // Keep what was embedded before the failure. The task may be cancelled, and
                 // storing must not be: it runs in a task of its own.

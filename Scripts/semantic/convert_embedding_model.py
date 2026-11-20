@@ -5,7 +5,7 @@ The result is what ``CoreMLEmbeddingProvider`` loads (specification section 7.3)
 multilingual space exported with 8-bit weights, at most 384 dimensions and a 128-token input
 window, that fits 80 MB on disk.
 
-    python3 Scripts/convert_embedding_model.py \\
+    python3 Scripts/semantic/convert_embedding_model.py \\
         --model sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2 \\
         --output-dir Models --name Embedding \\
         --prune-vocab-corpus corpus.en.txt corpus.it.txt corpus.ja.txt
@@ -21,7 +21,7 @@ holds 250,002 rows, 96 MB at 8 bits, most of them for languages an app does not 
 ``--prune-vocab-corpus`` keeps the rows the given text needs (one sentence per line, in every
 language the app supports) and renumbers the tokenizer to match.
 
-Requirements: see Scripts/requirements.txt. The first run downloads the model from the
+Requirements: see Scripts/semantic/requirements.txt. The first run downloads the model from the
 Hugging Face hub unless ``--model`` is a local directory or ``--local-files-only`` is given.
 """
 
@@ -121,6 +121,9 @@ def parse_arguments(argv=None):
     parser.add_argument("--output", choices=("sentence_embedding", "token_embeddings"), default="sentence_embedding",
                         help="export the pooled, normalized vector (default) or one vector per token")
     parser.add_argument("--query-prefix", default="", help='text the model expects in front of queries, e.g. "query: "')
+    parser.add_argument("--document-prefix", default="",
+                        help='text the model expects in front of item texts, e.g. "passage: "; CoreMLEmbeddingProvider '
+                             'puts it in front of the items it embeds on device')
     parser.add_argument("--format", choices=("neuralnetwork", "mlprogram"), default="neuralnetwork", dest="model_format")
     parser.add_argument("--deployment-target", choices=common.DEPLOYMENT_TARGETS, default="iOS15")
     parser.add_argument("--prune-vocab-corpus", nargs="+", metavar="FILE",
@@ -194,6 +197,7 @@ def main(argv=None) -> int:
         "model_id": common.model_identity(arguments.model, parameters),
         "dimensions": dimensions,
         "query_prefix": arguments.query_prefix,
+        "document_prefix": arguments.document_prefix,
         "output_feature": arguments.output,
         "model": os.path.basename(artifact),
         "tokenizer": os.path.basename(tokenizer_directory),

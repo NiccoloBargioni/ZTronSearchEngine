@@ -359,13 +359,30 @@ final class Findings_SemanticTests: XCTestCase {
     /// compared file sizes only, while the iOS 15 conversion route expands 8-bit weights at load.
     func test_C2_m03_semantic_01_aModelOverItsResidentBudgetIsReleasedAndRefused() async throws {
         let megabyte: Int64 = 1_048_576
+        // The measurement itself: pages that are touched count.
+        let before = ProcessMemory.physicalFootprint()
+        XCTAssertGreaterThan(before, 0)
+        var ballast = [UInt8](repeating: 0xA5, count: Int(40 * megabyte))
+        ballast[ballast.count / 2] = 0x5A
+        let during = ProcessMemory.physicalFootprint()
+        XCTAssertGreaterThanOrEqual(during - before, 38 * megabyte, "touched pages count")
+        ballast.removeAll()
+        XCTAssertTrue(ballast.isEmpty)
+
+        // The allocator keeps a block this size resident after it is freed and hands it to the
+        // next request of the same size, which would then measure nothing: every stand-in model
+        // below is larger than the one before it.
         let tokenizer = try WordPieceTokenizer(vocabulary: WordPieceTokenizerTests.vocabulary)
         let modelURL = URL(fileURLWithPath: "/models/Model.mlmodelc")
+        let modelLoads = CallCounter()
         func loader(ballast: Int64, outputWidth: Int) -> SequenceModelLoader {
             SequenceModelLoader(
                 footprint: { _ in 30 * megabyte },
                 tokenizer: { _, _ in tokenizer },
-                model: { _, _, _, _, _ in HeavyModel(ballast: Int(ballast), outputWidth: outputWidth) }
+                model: { _, _, _, _, _ in
+                    modelLoads.increment()
+                    return HeavyModel(ballast: Int(ballast), outputWidth: outputWidth)
+                }
             )
         }
         func embedding(residentBudget: Int64) -> CoreMLEmbeddingProvider.Configuration {
@@ -374,58 +391,51 @@ final class Findings_SemanticTests: XCTestCase {
 
         // 48 MB resident, 30 MB on disk, against a resident budget of 16 MB: refused and released.
         let heavy = CoreMLEmbeddingProvider(configuration: embedding(residentBudget: 16 * megabyte), loader: loader(ballast: 48 * megabyte, outputWidth: 8))
-        do {
-            _ = try await heavy.encode("the cat", locale: nil)
-            XCTFail("a model over its resident budget must be refused")
-        } catch let error as SemanticError {
-            guard case .modelResidentOverBudget(let bytes, let budget) = error else { return XCTFail("unexpected \(error)") }
-            XCTAssertGreaterThanOrEqual(bytes, 48 * megabyte)
-            XCTAssertEqual(budget, 16 * megabyte)
+        for attempt in 1...2 {
+            do {
+                _ = try await heavy.encode("the cat", locale: nil)
+                XCTFail("a model over its resident budget must be refused (attempt \(attempt))")
+            } catch let error as SemanticError {
+                guard case .modelResidentOverBudget(let bytes, let budget) = error else { return XCTFail("unexpected \(error)") }
+                XCTAssertGreaterThanOrEqual(bytes, 48 * megabyte)
+                XCTAssertEqual(budget, 16 * megabyte)
+            }
         }
         var isLoaded = await heavy.isLoaded
         XCTAssertFalse(isLoaded, "the model is released")
         let loads = await heavy.loadCount
         XCTAssertEqual(loads, 0)
+        XCTAssertEqual(modelLoads.value, 1, "a refused model is not loaded again in this process: the retry would reuse the freed memory and read lower")
         var measured = await heavy.residentFootprint
         XCTAssertGreaterThanOrEqual(measured ?? 0, 48 * megabyte, "the measurement is reported even when the model is refused")
 
-        // The same model under the default budget loads, and what it took is reported.
-        let fits = CoreMLEmbeddingProvider(configuration: embedding(residentBudget: SemanticLimits.embeddingModelBudget), loader: loader(ballast: 48 * megabyte, outputWidth: 8))
+        // A model under the default budget loads, and what it took is reported.
+        let fits = CoreMLEmbeddingProvider(configuration: embedding(residentBudget: SemanticLimits.embeddingModelBudget), loader: loader(ballast: 56 * megabyte, outputWidth: 8))
         _ = try await fits.encode("the cat", locale: nil)
         isLoaded = await fits.isLoaded
         XCTAssertTrue(isLoaded)
         measured = await fits.residentFootprint
         let footprint = try XCTUnwrap(measured)
-        XCTAssertGreaterThanOrEqual(footprint, 48 * megabyte)
-        XCTAssertLessThan(footprint, 48 * megabyte + 64 * megabyte, "the growth of the load, not the whole process")
+        XCTAssertGreaterThanOrEqual(footprint, 56 * megabyte)
+        XCTAssertLessThan(footprint, 56 * megabyte + 64 * megabyte, "the growth of the load, not the whole process")
         XCTAssertEqual(CoreMLEmbeddingProvider.Configuration(modelURL: modelURL, modelID: "m", dimensions: 8).residentBudget, 80 * megabyte)
 
         // The cross-encoder has the same guard, at 60 MB by default.
         let reranker = CoreMLCrossEncoder(
             configuration: .init(modelURL: modelURL, modelID: "r", residentBudget: 16 * megabyte),
-            loader: loader(ballast: 48 * megabyte, outputWidth: 1)
+            loader: loader(ballast: 64 * megabyte, outputWidth: 1)
         )
         do {
             _ = try await reranker.scores(query: "the cat", passages: ["the mat"])
             XCTFail("a reranker over its resident budget must be refused")
         } catch let error as SemanticError {
             guard case .modelResidentOverBudget(let bytes, let budget) = error else { return XCTFail("unexpected \(error)") }
-            XCTAssertGreaterThanOrEqual(bytes, 48 * megabyte)
+            XCTAssertGreaterThanOrEqual(bytes, 64 * megabyte)
             XCTAssertEqual(budget, 16 * megabyte)
         }
         let rerankerLoaded = await reranker.isLoaded
         XCTAssertFalse(rerankerLoaded)
         XCTAssertEqual(CoreMLCrossEncoder.Configuration(modelURL: modelURL, modelID: "r").residentBudget, 60 * megabyte)
-
-        // The measurement itself: memory that is touched counts, memory that is released does not.
-        let before = ProcessMemory.physicalFootprint()
-        XCTAssertGreaterThan(before, 0)
-        var ballast = [UInt8](repeating: 0xA5, count: Int(32 * megabyte))
-        ballast[ballast.count / 2] = 0x5A
-        let during = ProcessMemory.physicalFootprint()
-        XCTAssertGreaterThanOrEqual(during - before, 30 * megabyte, "touched pages count")
-        ballast.removeAll()
-        XCTAssertTrue(ballast.isEmpty)
     }
 
     // MARK: C2-m03-semantic-09
@@ -564,6 +574,24 @@ private final class HeavyModel: SequenceModelRunning {
         var values = [Float](repeating: 0, count: outputWidth)
         values[0] = Float(ballast.first ?? 1) / Float(ballast.first ?? 1)
         return (0..<batch.rowCount).map { _ in ModelOutputRow(shape: [1, outputWidth], values: values) }
+    }
+}
+
+/// How often something happened, from any thread.
+private final class CallCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func increment() {
+        lock.lock()
+        defer { lock.unlock() }
+        count += 1
+    }
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
     }
 }
 

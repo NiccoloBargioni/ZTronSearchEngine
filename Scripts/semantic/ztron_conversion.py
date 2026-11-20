@@ -257,7 +257,7 @@ def require(module: str):
     try:
         return __import__(module)
     except ImportError as error:
-        sys.exit(f"{module} is required: pip install -r Scripts/requirements.txt ({error})")
+        sys.exit(f"{module} is required: pip install -r Scripts/semantic/requirements.txt ({error})")
 
 
 def count_token_ids(tokenizer, lines: Sequence[str], batch_size: int = 256) -> Dict[int, int]:

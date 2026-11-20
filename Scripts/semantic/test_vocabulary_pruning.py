@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Tests of the vocabulary-pruning logic of ``ztron_conversion``.
 
-They need nothing but the standard library: ``python3 Scripts/test_vocabulary_pruning.py``.
+They need nothing but the standard library: ``python3 Scripts/semantic/test_vocabulary_pruning.py``
+from the repository root.
 The parts of the conversion that need PyTorch, Transformers or coremltools are not covered.
 """
 
