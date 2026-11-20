@@ -126,7 +126,10 @@ It writes `Samples/ios-<major>.json`. Then:
     python3 Scripts/generate_ui_assets.py --check   # exit 1 when the generated files drift from the samples
 
 The generator is the only writer of `ZTronSearchFieldMetrics+Sampled.swift` and
-`Resources/Colors.xcassets`.
+`Resources/Colors.xcassets`. The catalog holds one colorset per color and sampled iOS major
+(`searchFieldFill-18`, `searchFieldFill-26`, ...); the field resolves the colorset of the
+nearest sampled major for the OS it runs on, as it does for the metrics, so a new sample
+never changes what an already sampled version draws.
 
 ## Running the matrix
 
