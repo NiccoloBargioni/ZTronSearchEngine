@@ -152,10 +152,15 @@ struct ScanEngine: Sendable {
             var clauseFuzzy = [Double](repeating: 0, count: plan.clauses.count)
 
             var entry = 0
+            // Cooperative cancellation at least every 1,000 postings (specification section 11,
+            // rule 4): the entries are the scan's postings, and every one walked counts.
+            var work = 0
+            try checkpoint()
             for document in 0..<documentCount {
                 let end = Int(batch.documentEnds[document])
-                if document % 256 == 0 { try checkpoint() }
                 if constrained && !allows(document, request.constraints) {
+                    work += end - entry
+                    if work >= 1_000 { try checkpoint(); work = 0 }
                     entry = end
                     continue
                 }
@@ -164,6 +169,8 @@ struct ScanEngine: Sendable {
                 while entry < end {
                     let packed = batch.entries[entry]
                     entry += 1
+                    work += 1
+                    if work >= 1_000 { try checkpoint(); work = 0 }
                     var link = head[Int(TokenizedBatch.term(of: packed))]
                     guard link >= 0 else { continue }
                     let field = TokenizedBatch.field(of: packed)
@@ -194,7 +201,7 @@ struct ScanEngine: Sendable {
                 touched.removeAll(keepingCapacity: true)
                 // Clause scores are added in query order.
                 for clause in 0..<plan.clauses.count {
-                    let bit: UInt64 = clause < 64 ? 1 << UInt64(clause) : 0
+                    let bit = QueryPlan<Int>.matchBit(clause)
                     if clauseLexical[clause] > 0 {
                         lexical[document] += clauseLexical[clause]
                         matchedLexical[document] |= bit

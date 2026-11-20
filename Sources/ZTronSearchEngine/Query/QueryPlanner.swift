@@ -43,8 +43,11 @@ struct PlannedClause<Handle> {
     /// Blended over every alternative.
     var idfFuzzy: Double
     var isRequired: Bool
-    /// Largest document frequency among the alternatives; orders candidate admission.
+    /// Largest document frequency among the alternatives.
     var maximumDocumentFrequency: Int
+    /// Largest document frequency among the lexical alternatives; orders candidate admission,
+    /// which is decided without the fuzzy corrections.
+    var lexicalMaximumDocumentFrequency: Int
 }
 
 /// A query resolved against a vocabulary.
@@ -53,7 +56,8 @@ struct QueryPlan<Handle> {
     var phrases: [[String]] = []
     /// The fuzzy channel runs for this query.
     var fuzzyActive = false
-    /// Bit `i` set when clause `i` belongs to a required phrase.
+    /// Bit `i` set when clause `i` belongs to a required phrase. Clauses from the 64th on share
+    /// the last bit (``QueryPlan/matchBit(_:)``).
     var requiredMask: UInt64 = 0
     /// No text and no phrase: every document that survives the hard constraints matches.
     var isMatchAll = false
@@ -67,6 +71,15 @@ struct QueryPlan<Handle> {
         clauses.reduce(0) { total, clause in
             total + clause.alternatives.reduce(0) { $0 + $1.reference.documentFrequency }
         }
+    }
+
+    /// The match-mask bit of a clause. The parser caps its clauses at 64, but the bigram fallback
+    /// adds one clause per matched bigram, so a long unspaced-script query can plan more; those
+    /// clauses share the last bit, so a document that matches only them still has a nonzero mask
+    /// and is never dropped. The mask is a pre-filter: required phrases are verified on the text.
+    @inline(__always)
+    static func matchBit(_ clause: Int) -> UInt64 {
+        1 << UInt64(min(clause, 63))
     }
 }
 
@@ -119,17 +132,21 @@ enum QueryPlanner {
             }
             if isRequired {
                 if lexicalMaximum == 0 { plan.isUnsatisfiable = true }
-                if plan.clauses.count < 64 { plan.requiredMask |= 1 << UInt64(plan.clauses.count) }
+                plan.requiredMask |= QueryPlan<Source.Handle>.matchBit(plan.clauses.count)
             }
             plan.clauses.append(PlannedClause(
                 alternatives: alternatives,
                 idfLexical: lexicalMaximum > 0 ? parameters.idf(documentFrequency: lexicalMaximum) : 0,
                 idfFuzzy: overallMaximum > 0 ? parameters.idf(documentFrequency: overallMaximum) : 0,
                 isRequired: isRequired,
-                maximumDocumentFrequency: overallMaximum
+                maximumDocumentFrequency: overallMaximum,
+                lexicalMaximumDocumentFrequency: lexicalMaximum
             ))
         }
 
+        // Bigrams already planned for an earlier word: two single-character words fall back to
+        // the same straddling bigram, which must score once.
+        var plannedBigrams = Set<String>()
         for clause in parsed.clauses {
             var alternatives: [PlannedAlternative<Source.Handle>] = []
             var taken = Set<String>()
@@ -152,7 +169,9 @@ enum QueryPlanner {
                 for bigram in clause.bigramFallback {
                     if let exact = source.exact(bigram) {
                         matchedAny = true
-                        add([PlannedAlternative(reference: exact, weight: 1, isFuzzy: false)], isRequired: false)
+                        if plannedBigrams.insert(bigram).inserted {
+                            add([PlannedAlternative(reference: exact, weight: 1, isFuzzy: false)], isRequired: false)
+                        }
                     }
                 }
                 if matchedAny { continue }
@@ -190,13 +209,14 @@ struct TopSelector<Element> {
     init(limit: Int, isBetter: @escaping (Element, Element) -> Bool) {
         self.limit = limit
         self.isBetter = isBetter
-        elements.reserveCapacity(limit + 1)
+        // Memory follows what is found, not the cap: a host may ask for every completion.
+        elements.reserveCapacity(min(max(limit, 0), 64) + 1)
     }
 
-    /// `true` when `element` would be kept.
+    /// `true` when `element` would be kept. Nothing is kept under a limit of zero or less.
     @inline(__always)
     func accepts(_ element: Element) -> Bool {
-        elements.count < limit || isBetter(element, elements[elements.count - 1])
+        limit > 0 && (elements.count < limit || isBetter(element, elements[elements.count - 1]))
     }
 
     mutating func insert(_ element: Element) {

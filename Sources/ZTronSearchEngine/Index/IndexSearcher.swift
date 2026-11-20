@@ -409,6 +409,8 @@ final class FuzzyScratch {
             var ordinal = 0
             while offset < end {
                 ordinal += Int(readVarint(view.trigramPostings, &offset))
+                // A corrupt run stops at its first ordinal past the vocabulary.
+                guard ordinal < termCount else { break }
                 let seen = counters[ordinal]
                 if seen == 0 { counted.append(Int32(truncatingIfNeeded: ordinal)) }
                 if seen < UInt8.max { counters[ordinal] = seen + 1 }
@@ -486,6 +488,7 @@ final class FuzzyScratch {
             var ordinal = 0
             while offset < end {
                 ordinal += Int(readVarint(view.trigramPostings, &offset))
+                guard ordinal < termCount else { break }
                 let state = masks[ordinal]
                 if state == 0 { touched.append(Int32(truncatingIfNeeded: ordinal)) }
                 masks[ordinal] = state | bit
@@ -670,7 +673,9 @@ struct IndexSearcher {
         guard !plan.isUnsatisfiable else { return response }
         let scoringStart = DispatchTime.now().uptimeNanoseconds
 
-        let limit = request.limits.lexicalCandidates
+        // The candidate cap, never more slots than there are documents (a host may set the
+        // limit to `.max` to score every candidate).
+        let limit = min(request.limits.lexicalCandidates, entries.reduce(0) { $0 + $1.segment.documentCount })
         prepareScratch(entries, limit: limit)
         defer { resetScratch() }
 
@@ -678,24 +683,34 @@ struct IndexSearcher {
         var work = 0
 
         if plan.isMatchAll {
-            // Only hard constraints: every surviving document matches with the same score.
-            outer: for (index, entry) in entries.enumerated() {
+            // Only hard constraints: every surviving document matches with the same score, and
+            // ties break by id, so the `limit` smallest ids are kept, whatever the segments'
+            // order: the page a filter-only query shows never depends on the merge history, and
+            // it is the page the scan strategy shows (section 9.1, rule 3).
+            var selection = Selection(limit: limit) { lhs, rhs in
+                Self.idPrecedes(rhs, lhs, views: views)
+            }
+            for (index, entry) in entries.enumerated() {
+                let view = views[index]
                 for ordinal in 0..<entry.segment.documentCount where !entry.tombstones.contains(ordinal) {
                     work += 1
                     if work >= 1_000 { try Task.checkCancellation(); work = 0 }
-                    if slotCount >= limit { break outer }
-                    guard constraints.allows(segment: index, ordinal: ordinal, view: views[index]) else { continue }
-                    slots[slotCount] = Slot(segment: Int32(index), ordinal: Int32(ordinal), lexical: 1, matchedLexical: 1)
-                    slotIndex[index][ordinal] = Int32(slotCount)
-                    slotCount += 1
+                    guard constraints.allows(segment: index, ordinal: ordinal, view: view) else { continue }
+                    selection.offer(Selection.Entry(segment: Int32(index), ordinal: Int32(ordinal), key: 0))
                 }
+            }
+            for entry in selection.entries {
+                slots[slotCount] = Slot(segment: entry.segment, ordinal: entry.ordinal, lexical: 1, matchedLexical: 1)
+                slotIndex[Int(entry.segment)][Int(entry.ordinal)] = Int32(slotCount)
+                slotCount += 1
             }
         } else {
             // Bounded work: at most `limit` candidates are scored. When the postings could hold
-            // more, candidates are admitted rarest clause first, heaviest field first.
+            // more, the candidates are chosen by what they can score, never by where they are
+            // stored (`admitCandidates`).
             var admitting = true
             if plan.candidateUpperBound > limit {
-                try admitCandidates(plan, entries: entries, views: views, constraints: constraints, limit: limit, work: &work)
+                try admitCandidates(plan, entries: entries, views: views, parameters: parameters, constraints: constraints, limit: limit, work: &work)
                 admitting = false
                 // Postings are in ordinal order: past the last candidate of a segment there is
                 // nothing left to score in any list.
@@ -736,9 +751,85 @@ struct IndexSearcher {
         }
         if slots.count < limit {
             slots.append(contentsOf: repeatElement(Slot(), count: limit - slots.count))
+        } else if slots.count > 4 * max(limit, 2_048) {
+            // A past query with a far larger cap must not keep its scratch forever.
+            slots.removeSubrange(max(limit, 2_048)...)
         }
         slotCount = 0
         rejectedDocuments.removeAll(keepingCapacity: true)
+    }
+
+    /// Byte order of two documents' ids: the tie-break of every result list, so the order never
+    /// depends on how the documents are stored.
+    @inline(__always)
+    private static func idPrecedes(_ lhs: Selection.Entry, _ rhs: Selection.Entry, views: [SegmentView]) -> Bool {
+        let left = views[Int(lhs.segment)].idBuffer(Int(lhs.ordinal))
+        let right = views[Int(rhs.segment)].idBuffer(Int(rhs.ordinal))
+        let common = min(left.count, right.count)
+        if common > 0 {
+            let order = memcmp(left.baseAddress!, right.baseAddress!, common)
+            if order != 0 { return order < 0 }
+        }
+        return left.count < right.count
+    }
+
+    /// A bounded selection of documents: keeps the `limit` best under `isWorse`, as a binary
+    /// heap whose root is the worst kept, so an offer that cannot enter costs one comparison.
+    struct Selection {
+        struct Entry {
+            var segment: Int32
+            var ordinal: Int32
+            /// What the selection ranks by, larger is better; ties go to `isWorse`.
+            var key: Double
+        }
+
+        private(set) var entries: [Entry] = []
+        let limit: Int
+        /// `true` when the first entry ranks below the second.
+        let isWorse: (Entry, Entry) -> Bool
+
+        init(limit: Int, isWorse: @escaping (Entry, Entry) -> Bool) {
+            self.limit = limit
+            self.isWorse = isWorse
+            entries.reserveCapacity(min(limit, 4_096))
+        }
+
+        var count: Int { entries.count }
+        var isFull: Bool { entries.count >= limit }
+
+        @inline(__always)
+        private func worse(_ lhs: Entry, _ rhs: Entry) -> Bool {
+            if lhs.key != rhs.key { return lhs.key < rhs.key }
+            return isWorse(lhs, rhs)
+        }
+
+        mutating func offer(_ entry: Entry) {
+            guard limit > 0 else { return }
+            if entries.count < limit {
+                entries.append(entry)
+                var child = entries.count - 1
+                while child > 0 {
+                    let parent = (child - 1) / 2
+                    guard worse(entries[child], entries[parent]) else { break }
+                    entries.swapAt(child, parent)
+                    child = parent
+                }
+                return
+            }
+            guard worse(entries[0], entry) else { return }
+            entries[0] = entry
+            var parent = 0
+            while true {
+                let left = 2 * parent + 1
+                let right = left + 1
+                var worst = parent
+                if left < entries.count && worse(entries[left], entries[worst]) { worst = left }
+                if right < entries.count && worse(entries[right], entries[worst]) { worst = right }
+                guard worst != parent else { break }
+                entries.swapAt(parent, worst)
+                parent = worst
+            }
+        }
     }
 
     private mutating func resetScratch() {
@@ -752,10 +843,26 @@ struct IndexSearcher {
         rejectedDocuments.removeAll(keepingCapacity: true)
     }
 
+    /// Chooses the `limit` candidates when the postings hold more. The choice follows what a
+    /// document can score, never where it is stored, so the same live documents give the same
+    /// results whatever the upsert and merge history, and the scan strategy agrees:
+    ///
+    /// - clause by clause, required phrases first, then the rarest clause first (the rarest
+    ///   clauses carry the most score);
+    /// - within a clause, the lexical alternatives (the typed term, then its completions) before
+    ///   the fuzzy corrections, so the lexical list is the same whether or not the fuzzy channel
+    ///   runs, and a common misspelling never pushes an exact match out;
+    /// - within an alternative, the fields from the heaviest down, as the profile weighs them;
+    /// - within one posting list, the documents with the largest BM25F contribution first, ties
+    ///   by id.
+    ///
+    /// Picking the best entries of a list means reading all of it; that is the price of an order
+    /// that does not depend on the layout, and it stays linear in the postings of the query.
     private mutating func admitCandidates(
         _ plan: QueryPlan<[TermLocation]>,
         entries: [IndexEntry],
         views: [SegmentView],
+        parameters: ScoringParameters,
         constraints: SegmentConstraints,
         limit: Int,
         work: inout Int
@@ -764,43 +871,61 @@ struct IndexSearcher {
             let left = plan.clauses[lhs]
             let right = plan.clauses[rhs]
             if left.isRequired != right.isRequired { return left.isRequired }
-            if left.maximumDocumentFrequency != right.maximumDocumentFrequency {
-                return left.maximumDocumentFrequency < right.maximumDocumentFrequency
+            if left.lexicalMaximumDocumentFrequency != right.lexicalMaximumDocumentFrequency {
+                return left.lexicalMaximumDocumentFrequency < right.lexicalMaximumDocumentFrequency
             }
             return lhs < rhs
         }
-        for clause in order {
-            for field in 0..<SearchField.count {
-                for alternative in plan.clauses[clause].alternatives {
-                    for location in alternative.reference.handle {
-                        let segment = location.segment
-                        let view = views[segment]
-                        guard let range = view.postingRange(term: location.term, field: field) else { continue }
-                        let tombstones = entries[segment].tombstones
-                        let hasTombstones = !tombstones.isEmpty
-                        let full: Bool = try slotIndex[segment].withUnsafeMutableBufferPointer { index in
-                            var offset = range.start
-                            let end = range.start + range.length
-                            var document = -1
-                            while offset < end {
-                                document += Int(readVarint(view.postings, &offset))
-                                _ = readVarint(view.postings, &offset)
-                                work += 1
-                                if work >= 1_000 { try Task.checkCancellation(); work = 0 }
-                                guard index[document] == Self.none, !(hasTombstones && tombstones.contains(document)) else { continue }
-                                guard constraints.allows(segment: segment, ordinal: document, view: view) else {
-                                    index[document] = Self.rejected
-                                    rejectedDocuments.append((segment, document))
-                                    continue
-                                }
-                                slots[slotCount] = Slot(segment: Int32(segment), ordinal: Int32(document))
-                                index[document] = Int32(slotCount)
-                                slotCount += 1
-                                if slotCount >= limit { return true }
-                            }
-                            return false
+        let fieldOrder = (0..<SearchField.count).sorted { lhs, rhs in
+            if parameters.weight[lhs] != parameters.weight[rhs] { return parameters.weight[lhs] > parameters.weight[rhs] }
+            return lhs < rhs
+        }
+        var selection = Selection(limit: 0) { _, _ in false }
+        for pass in 0..<2 {
+            let fuzzyPass = pass == 1
+            for clause in order {
+                for alternative in plan.clauses[clause].alternatives where alternative.isFuzzy == fuzzyPass {
+                    for field in fieldOrder {
+                        let remaining = limit - slotCount
+                        guard remaining > 0 else { return }
+                        // The not yet admitted documents of this list, best contribution first.
+                        selection = Selection(limit: remaining) { lhs, rhs in
+                            Self.idPrecedes(rhs, lhs, views: views)
                         }
-                        if full { return }
+                        for location in alternative.reference.handle {
+                            let segment = location.segment
+                            let view = views[segment]
+                            guard let range = view.postingRange(term: location.term, field: field) else { continue }
+                            let tombstones = entries[segment].tombstones
+                            let hasTombstones = !tombstones.isEmpty
+                            try slotIndex[segment].withUnsafeMutableBufferPointer { index in
+                                var offset = range.start
+                                let end = range.start + range.length
+                                var document = -1
+                                while offset < end {
+                                    document += Int(readVarint(view.postings, &offset))
+                                    guard UInt(bitPattern: document) < UInt(index.count) else { throw SearchError.corruptIndex("a posting names a document the segment does not hold") }
+                                    let frequency = readVarint(view.postings, &offset)
+                                    work += 1
+                                    if work >= 1_000 { try Task.checkCancellation(); work = 0 }
+                                    guard index[document] == Self.none, !(hasTombstones && tombstones.contains(document)) else { continue }
+                                    guard constraints.allows(segment: segment, ordinal: document, view: view) else {
+                                        index[document] = Self.rejected
+                                        rejectedDocuments.append((segment, document))
+                                        continue
+                                    }
+                                    let contribution = parameters.contribution(
+                                        field: field, frequency: frequency, length: view.fieldLength(field: field, document: document)
+                                    )
+                                    selection.offer(Selection.Entry(segment: Int32(segment), ordinal: Int32(document), key: contribution))
+                                }
+                            }
+                        }
+                        for entry in selection.entries {
+                            slots[slotCount] = Slot(segment: entry.segment, ordinal: entry.ordinal)
+                            slotIndex[Int(entry.segment)][Int(entry.ordinal)] = Int32(slotCount)
+                            slotCount += 1
+                        }
                     }
                 }
             }
@@ -835,7 +960,8 @@ struct IndexSearcher {
                     let tombstones = entries[segment].tombstones
                     let hasTombstones = !tombstones.isEmpty
                     let epoch = alternativeEpoch
-                    let lastOfInterest = admitting ? Int.max : highestCandidate[segment]
+                    let documentCount = view.segment.documentCount
+                    let lastOfInterest = admitting ? documentCount - 1 : highestCandidate[segment]
                     if lastOfInterest < 0 { continue }
                     try slots.withUnsafeMutableBufferPointer { slots in
                         try slotIndex[segment].withUnsafeMutableBufferPointer { index in
@@ -846,7 +972,13 @@ struct IndexSearcher {
                                 var document = -1
                                 while offset < end {
                                     document += Int(readVarint(view.postings, &offset))
-                                    if document > lastOfInterest { break }
+                                    // One unsigned compare covers the end of interest and the two
+                                    // corruptions a payload can carry: a negative ordinal (a first
+                                    // gap of zero) or one past the documents.
+                                    if UInt(bitPattern: document) > UInt(lastOfInterest) {
+                                        guard document >= 0, document < documentCount else { throw SearchError.corruptIndex("a posting names a document the segment does not hold") }
+                                        break
+                                    }
                                     let frequency = readVarint(view.postings, &offset)
                                     work += 1
                                     if work >= 1_000 { try Task.checkCancellation(); work = 0 }
@@ -896,7 +1028,7 @@ struct IndexSearcher {
                     }
                 }
             }
-            let bit: UInt64 = clauseIndex < 64 ? 1 << UInt64(clauseIndex) : 0
+            let bit = QueryPlan<[TermLocation]>.matchBit(clauseIndex)
             for slot in clauseTouched {
                 let position = Int(slot)
                 if slots[position].clauseLexical > 0 {
