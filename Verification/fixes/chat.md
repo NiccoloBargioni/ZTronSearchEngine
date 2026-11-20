@@ -879,3 +879,76 @@ and the same for the memory warning; UI `lastError` nil after the warning.
 | `FakeLanguageModel.setLoadIgnoresCancellation`, `setReportedGeneratedTokens`; `FakeModelAssetProvider.setAvailabilityOverride` | new fixture hooks | additive |
 
 `ModelAssetProviding`, `LocalLanguageModel`, `ChatTemplateOverhead.conservative` and every initializer are unchanged.
+
+# Grounding instructions against the real model (D47 / C1-s06-quality-03)
+
+The MLX owner's `Findings_MLXTests.test_D47_groundedAnswersGoldenSetAgainstTheRealModel` (recipe in
+`Verification/fixes/mlx.md`, section 5) runs the hundred questions through the real Qwen3-1.7B-4bit, greedy and seeded,
+so every run is reproducible and a change to core's grounding instructions is measured against the same answers. Command,
+from `Adapters/ZTronSearchEngineMLX`:
+
+```
+ZTRON_QWEN3_DIR=/Users/admin/Documents/ZTronModels/Qwen3-1.7B-4bit ZTRON_RUN_GOLDEN_SET=1 swift test --filter Findings_MLXTests/test_D47_groundedAnswersGoldenSetAgainstTheRealModel
+```
+
+Retrieval put the expected item in front of the model for every covered question (no wrong citation in any run), so the
+lever is the system prompt that `PromptAssembler` builds: the grounding instructions (`PromptAssembler.groundingInstructions`
+in `Sources/ZTronSearchEngine/Chat/CitationParser.swift`) ahead of the `Sources:` block. Rules kept through every
+iteration: no question text and no answer of the golden set in the instructions (the one-shot example has its own
+invented source, question and answer, phrased unlike the set's five templates); the fake-based
+`Findings_ChatTests.test_C1_s06_quality_03_…` passes after every change; the prompt stays inside the assembler's budget
+(the small-window tests of `ChatTests` and `Findings_ChatTests`, 400-token window, are the tightest check); the
+`Sources:` block is untouched so `GroundedOracle` and the source tests keep reading it.
+
+| iteration | instructions | cite a correct source (target >= 90%) | decline when uncovered (target >= 80%) | unknown citations dropped (target 100%) | run |
+|---|---|---|---|---|---|
+| 0 (baseline, merged branch) | the original three sentences: answer only from the sources; cite as `[kind:id]` exactly as written; say when the sources do not cover the question | 49/80 = 61.3% (31 right in substance, no marker) | 15/20 = 75.0% (5 answered from the model's own knowledge) | 100% (none written) | 184 s, load 45-202 |
+| 1 | three rules, then a one-shot example: (a) answer only from the sources, never from your own knowledge, not even for simple facts; (b) every sentence that uses a source ends with that source's marker, the `[kind:id]` at the start of its line, copied exactly; (c) if no source covers the question, reply only "The sources do not cover this question."; example with an invented source `[tool:example-tool-1] Lamp Finder, A small utility that finds and polishes lamps.`, a cited answer ("Yes, the Lamp Finder polishes lamps [tool:example-tool-1].") and a decline for an unrelated question | **79/80 = 98.8%** (the one miss, covered-030, cited `gold-tip-013` instead of `gold-tip-066`: a neighbouring tip, not a missing marker) | **20/20 = 100%** (every uncovered answer is the fixed sentence) | 100% (none written) | 132 s, load 27-70; `test_D47` passed |
+
+Iteration 1 met the three targets, so the iteration stopped there (the brief: stop when the targets are met). The one
+remaining miss is a wrong neighbour, not a missing marker, and chasing it with wording would be tuning to one question.
+No run got worse; the baseline is kept for comparison. The 1.7B model does reach the 90% target under greedy decoding once
+the marker rule is explicit and shown once.
+
+What changed in the prompt and why it mattered:
+
+- The 31 uncited answers of the baseline named the right item and its facts: the model treated `[kind:id]` as metadata
+  it could drop. The rule "every sentence that uses a source ends with that source's marker, copied exactly from the
+  start of its line" plus the example of such a sentence made it copy the marker (98.8%); it still never cited a source
+  it did not use (0 unknown, 1 neighbour).
+- The five baseline answers from the model's own knowledge (boiling point, miles to kilometres, boiling an egg, plural of
+  octopus, the printing press) stopped with "never from your own knowledge, not even for simple facts" and the fixed
+  decline sentence, which also makes the decline unambiguous for the harness ("do not cover").
+- Budget: the instructions grew from 36 to about 100 words (roughly 130 tokens of a 3,520-token default budget). The
+  tightest tests, `ChatTests.testHistoryIsTrimmedOldestFirstAndThePromptNeverExceedsTheWindow` and
+  `Findings_ChatTests.test_C1_s05_chat_05` (400-token window, 236 for the prompt), still pass with their trimming
+  assertions, as does `testAMessageThatCannotFitIsRefusedRatherThanTrimmed`; `test_C1_s06_quality_03` (fake oracle) stays
+  at 80/80, 20/20, 25 unknown written and 0 leaked, since the `Sources:` block is unchanged and the example block's heading
+  is "Example sources:" (the oracle and the source tests split on `Sources:\n`).
+- Nothing from the golden set is in the instructions: the example source, question and answer are invented and phrased
+  unlike the set's five templates; the example marker's id (`example-tool-1`) is not an item, so copying it verbatim
+  would be dropped as an unknown citation rather than scored.
+
+Root-package proof after the change (load avg 8-48; the branch now carries every module's fixes after
+`git merge --no-edit findings-fixes`, a fast-forward):
+
+- Chat tests first: `swift test --filter 'ChatTests|Findings_ChatTests|Findings_TwoLens_ChatTests'` -> `Executed 65 tests,
+  with 0 failures (0 unexpected) in 26.285 seconds`, with `CHAT GOLDEN SET: ... 80/80 ... 20/20 ... 25 written, 0 leaked`.
+- `swift test --filter ZTronSearchEngineTests` -> `Executed 415 tests, with 31 tests skipped and 1 failure (0 unexpected) in
+  289.181 seconds`. The failure lines are not in the chat layer and do not stem from this change:
+  `SearchContextTests.testCreatingAndReleasingContextsDoesNotGrowMemory` ("grew 6865112 bytes" over 1,000 context cycles
+  during the full run; it `passed (4.509 seconds)` when run alone at load 8, a load-sensitive memory measurement of the
+  search-service owner's area, no chat involved) and the test-gates owner's expected-failure probe
+  `Findings_GatesTests.BudgetGateProbe.knownGapThatIsMet` ("Expected failure 'known gap: a known gap, now met' but none
+  recorded", `PerformanceTests.swift:1098`, their strict-waiver helper's own probe).
+- `swift test --filter ZTronSearchEngineUITests` -> `Executed 117 tests, with 1 test skipped and 1 failure (0 unexpected) in
+  27.125 seconds`. The failure is `LintTests.testNothingBlocksTheCooperativePool`, which names
+  `SearchService+Context.swift:877, :903, :906` (`DispatchGroup`, the text-index owner's parallel chunked builds);
+  `Verification/fixes/text-index.md` (line 659) records that this lint fails on the merged baseline itself. My files contain
+  no blocking call, and the lint blanks string literals, so the instructions cannot trigger it.
+- `swift test --filter ZTronSearchFixturesTests` -> `Executed 68 tests, with 1 test skipped and 0 failures (0 unexpected) in
+  21.980 seconds`.
+- Build warnings: the only ones in the merged tree are two `onChange(of:perform:)` deprecations in the UI owner's
+  `Tests/ZTronSearchEngineUITests/Findings_UITests.swift:78-79`, not mine; none from the chat files.
+- Adapters: the MLX adapter compiled and ran against this change in iteration 1 (`test_D47` passed); AssetKit
+  `ZTRON_ASSETKIT_PATH=/Users/admin/Documents/ZTronAssetKit swift build` -> `Build complete! (14,56 s)`, no diagnostics.
