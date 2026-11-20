@@ -52,7 +52,9 @@ enum SearchPipeline {
         let hasStructure = !constraints.isEmpty || !parsed.phrases.isEmpty
         let tooShort = !hasStructure && parsed.characterCount < configuration.minimumQueryLength && !parsed.containsUnspacedScript
         let nothingToMatch = parsed.isMatchAll && constraints.isEmpty
-        let hasFreeText = parsed.clauses.contains { !$0.isRequired }
+        // Quoted words are words too: only a query of tokens, identifiers or too few characters
+        // skips the semantic phase (section 10).
+        let hasFreeText = parsed.clauses.contains { !$0.isRequired } || !parsed.phrases.isEmpty
         return PreparedQuery(
             parsed: parsed,
             constraints: constraints,

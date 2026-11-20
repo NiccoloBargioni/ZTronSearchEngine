@@ -37,14 +37,18 @@ public struct SearchLimits: Sendable, Hashable {
     public var prefixExpansions: Int {
         didSet { prefixExpansions = max(1, prefixExpansions) }
     }
-    /// Neighbours the semantic channel brings into fusion; at least 1. The neighbour search
+    /// Neighbours the semantic channel brings into fusion; at least 1, at most 4,096. The neighbour search
     /// cannot see the hard constraints, so when fewer than this many of a constrained query's
     /// neighbours satisfy them, the index is asked again for four times as many, up to 16 times
     /// this value; a query without constraints never asks for more than this, and the list fused
     /// is still this long at most.
     public var semanticNeighbours: Int {
-        didSet { semanticNeighbours = max(1, semanticNeighbours) }
+        didSet { semanticNeighbours = min(Self.maximumSemanticNeighbours, max(1, semanticNeighbours)) }
     }
+    /// The most neighbours a query asks the semantic channel for in one round. A larger value is
+    /// clamped, so a sentinel such as `Int.max` neither traps the widening rounds nor sizes the
+    /// vector index's scratch space.
+    public static var maximumSemanticNeighbours: Int { 4_096 }
     /// Entries each channel may bring into fusion (3 channels x 200 = 600 entries); at least 1.
     public var fusionEntriesPerChannel: Int {
         didSet { fusionEntriesPerChannel = max(1, fusionEntriesPerChannel) }
@@ -65,7 +69,7 @@ public struct SearchLimits: Sendable, Hashable {
         self.lexicalCandidates = max(1, lexicalCandidates)
         self.fuzzyCandidatesPerToken = max(0, fuzzyCandidatesPerToken)
         self.prefixExpansions = max(1, prefixExpansions)
-        self.semanticNeighbours = max(1, semanticNeighbours)
+        self.semanticNeighbours = min(Self.maximumSemanticNeighbours, max(1, semanticNeighbours))
         self.fusionEntriesPerChannel = max(1, fusionEntriesPerChannel)
         self.retainedHits = max(1, retainedHits)
     }
@@ -242,5 +246,7 @@ public struct SearchEngineConfiguration: Sendable {
         self.now = now
     }
 
-    public static let `default` = SearchEngineConfiguration()
+    /// A fresh default configuration: it reads `Locale.current` when it is made, not once per
+    /// process.
+    public static var `default`: SearchEngineConfiguration { SearchEngineConfiguration() }
 }

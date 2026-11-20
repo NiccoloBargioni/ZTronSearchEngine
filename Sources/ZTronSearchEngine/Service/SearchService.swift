@@ -59,6 +59,8 @@ public actor SearchService<Schema: SearchSchema> {
     var changeSerials: [TableKey: UInt64] = [:]
     /// Per table: whole-table reads in flight, and the changes that arrived during the current one.
     var readsInFlight: [TableKey: Int] = [:]
+    /// Per table: re-reads scheduled after a failed change read, cleared by a read that works.
+    var readRetries: [TableKey: Int] = [:]
     var deferredChanges: [TableKey: [SearchDatabaseChange]] = [:]
     var persistTask: Task<Void, Never>?
     /// The index revision last written to, or adopted from, the host database's index tables.
@@ -111,6 +113,8 @@ public actor SearchService<Schema: SearchSchema> {
     /// of the channel, and section 15.2 gives a reload 800 ms against a 300 ms query cap).
     var semanticColdStart = true
     var rerankColdStart = true
+    /// `true` once the semantic channel was told which locale's vector set to use.
+    var semanticLocaleSent = false
     var modelUse: UInt64 = 0
     var idleTask: Task<Void, Never>?
     var observersStarted = false
@@ -246,6 +250,10 @@ public actor SearchService<Schema: SearchSchema> {
     }
 
     /// A service over an index the host owns. Items arrive through ``index(_:)``.
+    ///
+    /// `semantic` is this service's own: a `SemanticSearching` shared by several services mixes
+    /// their vectors (one context's items take the neighbour slots of another, and a removal in
+    /// one deletes the other's vector), against section 9.1 rule 1.
     public init(
         index: LexicalIndex,
         semantic: (any SemanticSearching)? = nil,
@@ -512,6 +520,8 @@ public actor SearchService<Schema: SearchSchema> {
         queriesInFlight += 1
         defer { queriesInFlight -= 1 }
         let started = DispatchTime.now().uptimeNanoseconds
+        // One profile for the whole query: a profile swapped meanwhile applies from the next one.
+        let profile = self.profile
         let prepared = SearchPipeline.prepare(query, configuration: configuration, languages: languages, session: tokenizer)
 
         func publish(_ phase: SearchPhase, _ documents: [FusedDocument], matchTerms: [String: Double], degraded: Set<SearchChannel>, isFinal: Bool) async -> Bool {
@@ -552,7 +562,7 @@ public actor SearchService<Schema: SearchSchema> {
             if let verdict = await reranker.knownVerdict() { setRerankGate(verdict) }
             guard isCurrent(lane) else { return }
         }
-        let rerankState = rerankAvailability(for: query, semanticWillRun: semanticState == .run)
+        let rerankState = rerankAvailability(for: query, profile: profile, semanticWillRun: semanticState == .run)
         var degraded: Set<SearchChannel> = []
         if semanticState == .skipped { degraded.insert(.semantic) }
         if rerankState == .skipped { degraded.insert(.rerank) }
@@ -717,8 +727,19 @@ public actor SearchService<Schema: SearchSchema> {
     /// had more to give, it asks again for four times as many, up to
     /// ``constrainedNeighbourCeiling`` times the bound: a query without constraints never asks
     /// for more than the bound, and the hard cap bounds the rounds in time.
+    ///
+    /// The work and the timer are unstructured tasks, the one exception to section 11 rule 2
+    /// that the phase needs: an inference that ignores cancellation would otherwise hold the
+    /// phase, and the final snapshot, until it ends, past the cap. The timer wins the race at
+    /// the cap, the work task is cancelled and its result is dropped when it finally arrives.
     private func semanticPhase(_ prepared: PreparedQuery) async -> SemanticOutcome {
         guard let semantic else { return .failed }
+        if !semanticLocaleSent {
+            // The vector set of the starting locale, before the first neighbour search; a locale
+            // change sends its own.
+            semanticLocaleSent = true
+            await semantic.setLocale(languages.active)
+        }
         noteModelUse()
         let text = prepared.text
         let locale = Locale(identifier: prepared.language)
@@ -815,7 +836,7 @@ public actor SearchService<Schema: SearchSchema> {
 
     // MARK: Rerank stage
 
-    private func rerankAvailability(for query: SearchQuery<Schema>, semanticWillRun: Bool) -> ChannelState {
+    private func rerankAvailability(for query: SearchQuery<Schema>, profile: RankingProfile, semanticWillRun: Bool) -> ChannelState {
         guard reranker != nil, profile.rerank != nil else { return .notConfigured }
         switch configuration.reranking {
         case .off:
@@ -902,7 +923,8 @@ public actor SearchService<Schema: SearchSchema> {
         case cancelled
     }
 
-    /// Scores the head in one batched call under the hard cap.
+    /// Scores the head in one batched call under the hard cap. The work and the timer are
+    /// unstructured tasks for the reason given on ``semanticPhase(_:)``.
     private func rerankPhase(query: String, head: [FusedDocument]) async -> RerankOutcome {
         guard let reranker, !head.isEmpty else { return .failed }
         noteModelUse()
@@ -1077,9 +1099,12 @@ public actor SearchService<Schema: SearchSchema> {
             parsed: parsed, constraints: HardConstraints(), profile: profile, limits: limits,
             fuzzyEnabled: false, minimumFuzzyLength: configuration.minimumFuzzyTokenLength
         )
+        let suppressing = profile.editorial.appliesSuppressions ? signals.editorial : nil
         if let response = try? await lexicalSearch(request) {
             for candidate in response.lexical {
                 if suggestions.count >= limit { break }
+                // An item the curation system suppresses is never shown, not as a suggestion either.
+                if let suppressing, (try? suppressing.decision(for: candidate.id)) == .suppress { continue }
                 guard let title = await document(for: candidate.id).flatMap(\.title) else { continue }
                 let titleWords = tokenizer.words(title, language: language)
                 if Self.continues(titleWords, words, lastIsPrefix: !endsWithSpace) {
@@ -1143,6 +1168,7 @@ public actor SearchService<Schema: SearchSchema> {
         cancel()
         // The semantic channel switches to the vector set of the new locale first, so the
         // vectors the rebuild hands over land in it once.
+        semanticLocaleSent = true
         await semantic?.setLocale(resolved.active)
         await rebuild(scope: .localeChange)
     }
@@ -1231,11 +1257,13 @@ public actor SearchService<Schema: SearchSchema> {
         for item in items {
             let projection = projector.project(item, session: &session)
             var document = projection.document
-            if let filterType = projection.filterType, !document.filters.isEmpty {
+            if let filterType = projection.filterType {
                 if ObjectIdentifier(filterType) != schemaFilter {
+                    // A programmer error (section 9 rule 6), reported whether or not the item has
+                    // filters right now.
                     reporter.report(.filterTypeMismatch(id: document.id, itemFilter: String(describing: filterType), schemaFilter: String(describing: Schema.Filter.self)))
-                    document = document.replacingFilters([])
-                } else {
+                    if !document.filters.isEmpty { document = document.replacingFilters([]) }
+                } else if !document.filters.isEmpty {
                     let known = document.filters.filter { record in
                         if Schema.Filter(key: record.key, value: record.value) != nil { return true }
                         reporter.report(.unknownFilter(id: document.id, record: record))

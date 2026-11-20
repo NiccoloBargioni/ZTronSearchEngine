@@ -772,16 +772,17 @@ extension SearchService {
             }
         }
         guard matched, !isCoveredByAReadInFlight else { return }
-        // Commits that queue up behind one another on the same table are applied as one.
-        if let last = pendingChanges.indices.last, pendingChanges[last].source == sourceIndex,
-           pendingChanges[last].change.table == change.table {
+        // Commits that queue up on the same table are applied as one, wherever that table's entry
+        // sits in the queue: each apply reads the rows as they are now, so the order across
+        // tables does not matter.
+        if let queued = pendingChanges.firstIndex(where: { $0.source == sourceIndex && $0.change.table == change.table }) {
             let merged: Set<Int64>?
-            if let earlier = pendingChanges[last].change.rowIDs, let later = change.rowIDs {
+            if let earlier = pendingChanges[queued].change.rowIDs, let later = change.rowIDs {
                 merged = earlier.union(later)
             } else {
                 merged = nil
             }
-            pendingChanges[last].change = SearchDatabaseChange(table: change.table, rowIDs: merged)
+            pendingChanges[queued].change = SearchDatabaseChange(table: change.table, rowIDs: merged)
         } else {
             pendingChanges.append(PendingChange(source: sourceIndex, change: change))
         }
@@ -860,8 +861,22 @@ extension SearchService {
                 // An id that moved to another row is upserted, not removed.
                 let upserted = Set(rows.map(\.document.id))
                 removals.removeAll { upserted.contains($0) }
+                // Uniqueness across sources is the host's responsibility (section 9.2 rule 4): a row
+                // that claims a memory item's id, or an id another table holds, is reported.
+                for id in upserted where memoryPositions[id] != nil || tables.contains(where: { ($0.source != sourceIndex || $0.table != tableIndex) && $0.ids.contains(id) }) {
+                    reporter.report(.duplicateID(id: id))
+                }
+                // A removed row that shadowed a memory item gives the item back its place.
+                var documents = rows.map(\.document)
+                let revived = removals.filter { memoryPositions[$0] != nil }
+                if !revived.isEmpty {
+                    removals.removeAll { memoryPositions[$0] != nil }
+                    let items = revived.compactMap { memoryPositions[$0].map { memoryItems[$0] } }
+                    documents += await project(items, languages: languages).documents
+                }
+                readRetries[TableKey(source: sourceIndex, table: tableIndex)] = nil
                 await acquireMutationGate()
-                await mutateDocuments(upserting: rows.map(\.document), removing: removals)
+                await mutateDocuments(upserting: documents, removing: removals)
                 await rebalanceStrategy()
                 mutationGate.release()
                 // Rows carry no vectors: a changed row's vector describes its old text and goes,
@@ -871,6 +886,17 @@ extension SearchService {
                 return
             } catch {
                 reporter.report(.databaseFailure(table: table.name, message: String(describing: error)))
+                // The rows stay stale otherwise: the table is read again, whole, once the source
+                // may be readable again, a few times at most.
+                let key = TableKey(source: sourceIndex, table: tableIndex)
+                let attempts = readRetries[key, default: 0]
+                if attempts < 3 {
+                    readRetries[key] = attempts + 1
+                    maintenanceTasks.append(Task { [weak self] in
+                        try? await Task.sleep(nanoseconds: 200_000_000 << UInt64(attempts))
+                        await self?.receive(SearchDatabaseChange(table: table.name, rowIDs: nil), source: sourceIndex)
+                    })
+                }
             }
         }
         schedulePersist()
