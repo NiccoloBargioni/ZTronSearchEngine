@@ -137,8 +137,16 @@ struct CitationParser {
 /// the template around the contents, and the budget must hold for what it renders.
 struct PromptAssembler {
     static let groundingInstructions = """
-        Answer only from the sources below. Cite every source you use as [kind:id], exactly as it is \
-        written in the sources. If the sources do not cover the question, say that they do not and do not guess.
+        Answer only from the sources below, never from your own knowledge, not even for simple facts. \
+        Every sentence that uses a source ends with that source's marker, the [kind:id] at the start of its line, copied exactly. \
+        If no source covers the question, reply only: The sources do not cover this question.
+
+        Example sources:
+        [tool:example-tool-1] Lamp Finder, A small utility that finds and polishes lamps.
+        Example question: Can the Lamp Finder polish a lamp?
+        Example answer: Yes, the Lamp Finder polishes lamps [tool:example-tool-1].
+        Example question: How far away is the moon?
+        Example answer: The sources do not cover this question.
         """
 
     static let ungroundedInstructions = "Answer from the conversation alone."
