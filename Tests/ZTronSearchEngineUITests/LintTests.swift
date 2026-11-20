@@ -98,8 +98,9 @@ final class LintTests: XCTestCase {
             for file in files where documented.contains(file.lastPathComponent) {
                 seen.insert(file.lastPathComponent)
                 let text = try String(contentsOf: file, encoding: .utf8)
-                let declarations = text.components(separatedBy: "@unchecked Sendable").count - 1
+                // The invariant statement names `@unchecked Sendable` too, so it is not a declaration.
                 let invariants = text.components(separatedBy: "Invariant behind `@unchecked Sendable`").count - 1
+                let declarations = text.components(separatedBy: "@unchecked Sendable").count - 1 - invariants
                 XCTAssertGreaterThan(declarations, 0, "\(file.lastPathComponent) is allowed but declares nothing unchecked: drop it from the list")
                 XCTAssertEqual(invariants, declarations, "\(file.lastPathComponent): every @unchecked Sendable states the invariant behind it")
                 XCTAssertFalse(text.contains("nonisolated(unsafe)"), "\(file.lastPathComponent): nonisolated(unsafe) has no place in test code")
