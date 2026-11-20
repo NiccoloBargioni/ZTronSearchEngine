@@ -116,21 +116,26 @@ final class HNSWRecallTests: XCTestCase {
 
     /// Not a gate: isotropic Gaussian topics have an intrinsic dimension no embedding model
     /// produces. The run documents how recall falls with intrinsic dimension at the
-    /// specification's fixed `efSearch`, and that a wider search recovers it.
+    /// specification's fixed `efSearch`, and that a wider search recovers it. Latency is
+    /// reported in the log line, not asserted: the specification budgets neither this data
+    /// shape nor a breadth of 256, and the gates on the realistic sets above keep asserting it.
     func testRecallOnIsotropicTopicsIsReportedAndRecoversWithBreadth() async throws {
         try XCTSkipUnless(isLargeRunRequested, "set ZTRON_SEMANTIC_LARGE=1 to run")
-        let narrow = try await measure(count: 20_000, shape: .isotropic)
-        let wide = try await measure(count: 20_000, shape: .isotropic, efSearch: 256)
+        let narrow = try await measure(count: 20_000, shape: .isotropic, gatesLatency: false)
+        let wide = try await measure(count: 20_000, shape: .isotropic, efSearch: 256, gatesLatency: false)
         XCTAssertGreaterThan(narrow.intrinsicDimension, 60)
         XCTAssertGreaterThan(wide.recallAgainstStore, narrow.recallAgainstStore)
         XCTAssertGreaterThanOrEqual(wide.recallAgainstStore, 0.95)
     }
 
+    /// - Parameter gatesLatency: Assert the cache-cold p95 against the scaled budget. `false`
+    ///   only for runs the specification does not budget; the latency is reported either way.
     private func measure(
         count: Int,
         shape: ClusteredCorpus.Shape,
         queryCount: Int = 1_000,
-        efSearch: Int? = nil
+        efSearch: Int? = nil,
+        gatesLatency: Bool = true
     ) async throws -> Measurement {
         let dimensions = 384
         let configuration = HNSWConfiguration.default
@@ -223,7 +228,9 @@ final class HNSWRecallTests: XCTestCase {
         #else
         let allowed = ReferenceDevice.scaled(PerformanceBudget.nearestNeighbours)
         #endif
-        XCTAssertLessThan(measurement.coldP95, allowed, "top-50 search, cache-cold p95")
+        if gatesLatency {
+            XCTAssertLessThan(measurement.coldP95, allowed, "top-50 search, cache-cold p95")
+        }
 
         let directory = try TemporaryDirectory()
         let vectorsURL = directory.file("vectors.ztvec")
