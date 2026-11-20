@@ -7,6 +7,10 @@ extension ZTronSearchFieldMetrics {
     /// The iOS major versions the UIKit reference was sampled on, ascending.
     static let sampledVersions: [Int] = [17, 18, 26, 27]
 
+    /// The iOS major versions the asset catalog has a colorset of every color for, as
+    /// `<color>-<major>`: the same versions, written by the same generator run.
+    static let sampledColorVersions: [Int] = [17, 18, 26, 27]
+
     /// Metrics sampled from the UIKit reference on an iOS major version, by content size.
     static func sampled(forMajorVersion version: Int) -> [ContentSize: ZTronSearchFieldMetrics]? {
         switch version {
