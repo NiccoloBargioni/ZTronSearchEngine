@@ -46,7 +46,7 @@ extension SearchService {
 
     /// Re-reads every source on demand.
     public func refresh() async {
-        await rebuild(languages: languages)
+        await rebuild()
     }
 
     /// Returns once every source of the context has been read.
@@ -61,6 +61,25 @@ extension SearchService {
     /// the index to commit with their data; the service also persists on its own after changes.
     public func persist() async {
         persistTask?.cancel()
+        // A commit the host made just before calling may still be on its way through the change
+        // stream: wait until no change has arrived for two short windows and the processor has
+        // applied what did (a second at most), so the saved index holds the rows as they were
+        // synced.
+        var seen = changesReceived
+        var quiet = 0
+        let deadline = DispatchTime.now().uptimeNanoseconds &+ 1_000_000_000
+        while quiet < 2, DispatchTime.now().uptimeNanoseconds < deadline {
+            try? await Task.sleep(nanoseconds: 25_000_000)
+            while let processor = changeProcessor {
+                await processor.value
+            }
+            if changesReceived == seen {
+                quiet += 1
+            } else {
+                quiet = 0
+                seen = changesReceived
+            }
+        }
         await persistIndex()
     }
 
@@ -129,7 +148,7 @@ extension SearchService {
         )
         // Only an index kept in a file of its own is checked against the items at the next launch.
         var persistsToFile = false
-        if case .files = context.indexStorage { persistsToFile = wantsIndex && !hasDatabase && context.id != .default }
+        if case .files = context.indexStorage { persistsToFile = wantsIndex && !hasDatabase }
         let metadata = indexMetadata(languages: languages, semantic: semantic, fingerprint: "")
 
         // An indexed context persists under its own file. A file written for the same languages
@@ -146,7 +165,7 @@ extension SearchService {
            let digest = ContentDigest.digestPart(of: stored.contentFingerprint),
            ContentDigest.quickPart(of: stored.contentFingerprint) == ContentDigest.quickFingerprint(of: items) {
             reportUnknownFilterRecords(segment.filters, reporter: reporter)
-            setup.storage = .indexed(LexicalIndex(segment: segment, metadata: stored))
+            setup.storage = .indexed(LexicalIndex(segment: segment, metadata: stored, mapped: true))
             // Ready once the digest is verified and any rebuild it calls for has landed.
             setup.isReady = false
             var embeddings: [SearchableID: [Float]] = [:]
@@ -172,6 +191,7 @@ extension SearchService {
     }
 
     func finishSetup(embeddings: [SearchableID: [Float]], persist: Bool, storedDigest: String?) async {
+        // `upsertVectors` hands nothing over while the storage is a scan (section 9.1 rule 4).
         await upsertVectors(embeddings)
         if let storedDigest {
             await verifyAdoptedFile(expecting: storedDigest)
@@ -179,7 +199,7 @@ extension SearchService {
             // Subscribe before the first read: a commit that lands while the rows are being read
             // must not be lost. Its change is applied once the load is in.
             startChangeObservers()
-            await rebuild(languages: languages, adoptingPersistedIndex: true)
+            await rebuild(adoptingPersistedIndex: true)
         } else if persist {
             await persistIndex()
         }
@@ -197,7 +217,7 @@ extension SearchService {
             return
         }
         reporter.report(.indexDiscarded(reason: "content changed since the index was written; the items were indexed again"))
-        await rebuild(languages: languages)
+        await rebuild()
     }
 
     static func indexMetadata(languages: ResolvedLanguages, semantic: (any SemanticSearching)?, fingerprint: String) -> IndexMetadata {
@@ -251,14 +271,37 @@ extension SearchService {
         guard !documents.isEmpty || !ids.isEmpty else { return }
         switch storage {
         case .indexed(let index):
-            await index.mutate(upserting: documents, removing: ids)
+            var metadata: IndexMetadata?
+            if !indexMetadataChecked {
+                // A host-owned index starts without metadata: the languages and model it is
+                // mutated under are recorded, so a file the host saves is checked at load.
+                indexMetadataChecked = true
+                let stored = await index.metadata
+                if stored.localeTag.isEmpty, stored.embeddingModelID.isEmpty {
+                    metadata = Self.indexMetadata(languages: languages, semantic: semantic, fingerprint: stored.contentFingerprint)
+                }
+            }
+            await index.mutate(upserting: documents, removing: ids, metadata: metadata)
         case .scan(let engine):
             var kept = engine.documents
             if !ids.isEmpty {
                 let doomed = Set(ids)
                 kept.removeAll { doomed.contains($0.id) }
             }
-            storage = .scan(ScanEngine(documents: kept + documents, embeddings: scanEmbeddings, session: tokenizer))
+            let all = kept + documents
+            if all.count <= LexicalIndex.inlineLimit {
+                storage = .scan(ScanEngine(documents: all, embeddings: scanEmbeddings, session: tokenizer))
+            } else {
+                // Tokenizing hundreds of documents again is more than a query should wait for: the
+                // engine is built off the actor and swapped in. The caller holds the mutation
+                // gate, so no other mutation reads the storage meanwhile; queries keep the old one.
+                let embeddings = scanEmbeddings
+                let built = await withTaskGroup(of: ScanEngine.self, returning: ScanEngine.self) { group in
+                    group.addTask(priority: .utility) { ScanEngine(documents: all, embeddings: embeddings) }
+                    return await group.next() ?? ScanEngine(documents: [])
+                }
+                storage = .scan(built)
+            }
         }
     }
 
@@ -334,7 +377,7 @@ extension SearchService {
     /// items are fingerprinted off the actor.
     private func contentFingerprint() async -> String {
         guard databaseSources.isEmpty else { return sourcesIdentity }
-        guard contextID != .default, case .files = indexStorage else { return "" }
+        guard ownsSources, case .files = indexStorage else { return "" }
         let items = memoryItems
         guard items.count >= 2_000 else { return Self.fingerprint(of: items) }
         return await ContentDigest.fingerprint(of: items)
@@ -399,22 +442,46 @@ extension SearchService {
         case localeChange
     }
 
-    /// Re-reads the sources under `languages` and swaps the result in. Queries keep using the
-    /// previous generation until the swap.
-    func rebuild(languages target: ResolvedLanguages, adoptingPersistedIndex: Bool = false, scope: RebuildScope = .everything) async {
+    /// Re-reads the sources under the languages requested last and swaps the result in. The
+    /// target is read once the lock is held, so a `refresh()` or an initial load queued behind a
+    /// locale change rebuilds for that locale, not for the one it was called under. Queries keep
+    /// using the previous generation until the swap.
+    func rebuild(adoptingPersistedIndex: Bool = false, scope: RebuildScope = .everything) async {
         await acquireRebuildLock()
         defer { rebuildLock.release() }
+        let target = requestedLanguages
+        // A locale change whose request a later one superseded (back to what is in service) has
+        // nothing left to do.
+        if scope == .localeChange, target == languages { return }
         await rebuildLocked(languages: target, adoptingPersistedIndex: adoptingPersistedIndex, scope: scope)
     }
 
     private func rebuildLocked(languages target: ResolvedLanguages, adoptingPersistedIndex: Bool = false, scope: RebuildScope = .everything) async {
         defer { markReady() }
 
-        if memoryItems.isEmpty && databaseSources.isEmpty {
-            // A service over a host-loaded index holds nothing to project again.
-            if await count > 0 {
+        if !ownsSources {
+            // A service over a host-loaded index: the host's documents cannot be projected again
+            // and are never replaced; the memory items indexed through the service are. The
+            // languages change only when something was projected under them.
+            if memoryItems.isEmpty {
                 reporter.report(.rebuildSkipped(reason: "the service holds no items; index them again under the new locale"))
+                return
             }
+            sourceRevision &+= 1
+            let revision = sourceRevision
+            let memory = await project(memoryItems, languages: target)
+            guard revision == sourceRevision else { return }
+            await acquireMutationGate()
+            defer { mutationGate.release() }
+            if case .indexed(let index) = storage {
+                await index.mutate(upserting: memory.documents, removing: [], metadata: Self.indexMetadata(languages: target, semantic: semantic, fingerprint: ""))
+            }
+            languages = target
+            await upsertVectors(memory.embeddings)
+            return
+        }
+        if memoryItems.isEmpty && databaseSources.isEmpty {
+            reporter.report(.rebuildSkipped(reason: "the service holds no items"))
             languages = target
             return
         }
@@ -445,6 +512,7 @@ extension SearchService {
         var documents = memory.documents
         var states: [TableState] = []
         var removals: [SearchableID] = []
+        var readFailed = false
         for (sourceIndex, source) in databaseSources.enumerated() {
             for (tableIndex, table) in source.tables.enumerated() {
                 var state = TableState(source: sourceIndex, table: tableIndex)
@@ -464,9 +532,15 @@ extension SearchService {
                     return
                 } catch {
                     reporter.report(.databaseFailure(table: table.name, message: String(describing: error)))
-                    if narrow, let previous = tables.first(where: { $0.source == sourceIndex && $0.table == tableIndex }) {
-                        // The rows could not be read: what was indexed for the table stays.
+                    readFailed = true
+                    if let previous = tables.first(where: { $0.source == sourceIndex && $0.table == tableIndex }), previous.isKnown {
+                        // The rows could not be read: what was indexed for the table stays. The
+                        // narrow path keeps it by not touching it; the full path carries the
+                        // table's documents over from the live storage.
                         state = previous
+                        if !narrow {
+                            documents.append(contentsOf: await liveDocuments(of: previous.ids))
+                        }
                     }
                 }
                 states.append(state)
@@ -495,6 +569,12 @@ extension SearchService {
             await replay(journal, onto: &documents, removals: &removals, embeddings: &embeddings, languages: target)
         }
 
+        // The ids the sources no longer hold lose their vectors with their documents.
+        var vanished = removals
+        if !narrow {
+            let kept = Set(documents.map(\.id))
+            for previous in tables { vanished.append(contentsOf: previous.ids.filter { !kept.contains($0) }) }
+        }
         if narrow, case .indexed(let index) = storage {
             let metadata = Self.indexMetadata(languages: target, semantic: semantic, fingerprint: await contentFingerprint())
             guard revision == sourceRevision else { return }
@@ -506,8 +586,22 @@ extension SearchService {
         guard revision == sourceRevision else { return }
         tables = states
         languages = target
+        if !vanished.isEmpty { await semantic?.remove(vanished) }
         await upsertVectors(memory.embeddings)
-        await persistIndex()
+        // An index that stands in for rows that could not be read is not what the sources hold:
+        // it is not persisted (the previous generation stays on disk), and the next read will.
+        if !readFailed { await persistIndex() }
+    }
+
+    /// The stored documents of `ids`, from whichever storage serves the context.
+    private func liveDocuments(of ids: Set<SearchableID>) async -> [SearchDocument] {
+        guard !ids.isEmpty else { return [] }
+        switch storage {
+        case .indexed(let index):
+            return await index.allDocuments().filter { ids.contains($0.id) }
+        case .scan(let engine):
+            return engine.documents.filter { ids.contains($0.id) }
+        }
     }
 
     /// Applies the mutations that landed while a rebuild read its sources to the document set
@@ -635,6 +729,9 @@ extension SearchService {
                 for change in deferredChanges[key] ?? [] {
                     pendingChanges.append(PendingChange(source: key.source, change: change))
                 }
+                // Rows an OFFSET shift skipped are on no page of this read: the table is read once
+                // more, whole, behind the changes already queued, when it rests.
+                pendingChanges.append(PendingChange(source: key.source, change: SearchDatabaseChange(table: table.name, rowIDs: nil)))
                 startChangeProcessor()
                 return rows
             }
@@ -660,6 +757,7 @@ extension SearchService {
     /// Notes a change the moment it arrives, so a read in flight learns about it, and queues it.
     /// Changes are applied one at a time, in order, never while the sources are being re-read.
     func receive(_ change: SearchDatabaseChange, source sourceIndex: Int) {
+        changesReceived &+= 1
         var isCoveredByAReadInFlight = true
         var matched = false
         for (tableIndex, table) in databaseSources[sourceIndex].tables.enumerated() where table.name == change.table {
@@ -717,7 +815,7 @@ extension SearchService {
         for (tableIndex, table) in source.tables.enumerated() where table.name == change.table {
             guard let known = tables.first(where: { $0.source == sourceIndex && $0.table == tableIndex }), known.isKnown else {
                 // The index was adopted from storage and this table's rows were never read here.
-                await rebuildLocked(languages: languages)
+                await rebuildLocked(languages: requestedLanguages)
                 return
             }
             do {
@@ -751,9 +849,10 @@ extension SearchService {
                     for rowID in changed where !returned.contains(rowID) {
                         if let previous = state.rows.removeValue(forKey: rowID) {
                             removals.append(previous)
-                            state.ids.remove(previous)
                         }
                     }
+                    // An id still mapped by another row (it moved rows in this commit) stays known.
+                    state.ids = Set(state.rows.values)
                 } else {
                     removals.append(contentsOf: tables[position].ids.subtracting(state.ids))
                 }
@@ -765,7 +864,9 @@ extension SearchService {
                 await mutateDocuments(upserting: rows.map(\.document), removing: removals)
                 await rebalanceStrategy()
                 mutationGate.release()
-                if !removals.isEmpty { await semantic?.remove(removals) }
+                // Rows carry no vectors: a changed row's vector describes its old text and goes,
+                // so the host's next embedMissing pass embeds the row again.
+                if !removals.isEmpty || !upserted.isEmpty { await semantic?.remove(removals + Array(upserted)) }
             } catch is CancellationError {
                 return
             } catch {
@@ -779,54 +880,114 @@ extension SearchService {
 
     /// Persists shortly after the last change, so a burst of changes writes once. An index that
     /// is not persisted is folded back into one segment instead, once the burst is over.
+    /// Test hook: the debounce and the deadline, in seconds.
+    func setPersistTiming(debounce: TimeInterval, deadline: TimeInterval) {
+        persistDebounce = debounce
+        persistDeadline = deadline
+        compactionDelay = debounce
+    }
+
     func schedulePersist() {
-        guard case .indexed(let index) = storage else { return }
+        var index: LexicalIndex?
+        if case .indexed(let current) = storage { index = current }
         let persists: Bool
         switch indexStorage {
         case .inMemory: persists = false
-        // A file is keyed by the context id, so only a named context has one.
-        case .files: persists = contextID != .default
-        // The table prefix names the index tables; the context id plays no part.
-        case .database: persists = true
+        // A service over a host-owned index never persists it; every context with an index does.
+        case .files, .database: persists = ownsSources && index != nil
         }
+        let now = DispatchTime.now()
+        if let first = firstUnpersistedChange, persists,
+           Double(now.uptimeNanoseconds - first.uptimeNanoseconds) / 1e9 >= persistDeadline {
+            // Past the deadline: the pending persist is left to fire, so a steady stream of
+            // changes cannot postpone persistence past the deadline plus one debounce.
+            return
+        }
+        if firstUnpersistedChange == nil { firstUnpersistedChange = now }
         persistTask?.cancel()
+        let debounce = persists ? persistDebounce : compactionDelay
+        let released = ReleasedPersist(index: index, storage: indexStorage, contextID: contextID, connection: databaseSources.first?.connection, semantic: semantic, reporter: reporter)
         persistTask = Task { [weak self] in
             do {
-                try await Task.sleep(nanoseconds: persists ? 1_000_000_000 : 2_000_000_000)
+                try await Task.sleep(nanoseconds: SearchService.nanoseconds(debounce))
             } catch {
                 return
             }
-            if persists {
-                await self?.persistIndex()
-            } else if await index.segmentCount > LexicalIndex.comfortableSegments, !Task.isCancelled {
-                await index.compact()
+            if let self {
+                if !persists, let index, await index.segmentCount > LexicalIndex.comfortableSegments, !Task.isCancelled, await !index.hasMappedBase {
+                    // A base segment mapped from a file stays as it is: folding it would turn clean
+                    // file-backed pages into a resident copy.
+                    await index.compact()
+                }
+                await self.persistIndex()
+            } else if persists {
+                // The service was released inside the debounce: the changes it applied are written
+                // anyway, from what the task holds (section 9.2 rule 6: the index commits with the
+                // data).
+                await released.write()
             }
         }
     }
 
-    func persistIndex() async {
-        guard case .indexed(let index) = storage else { return }
-        do {
-            switch indexStorage {
-            case .inMemory:
-                return
-            case .files(let directory):
-                guard contextID != .default else { return }
-                // The file carries the identity of the items as they are now, so the next launch
-                // adopts it after incremental changes too.
-                await index.setMetadata(Self.indexMetadata(languages: languages, semantic: semantic, fingerprint: await contentFingerprint()))
-                try await index.save(to: Self.indexFileURL(in: directory, contextID: contextID))
-            case .database(let prefix):
-                guard let connection = databaseSources.first?.connection else { return }
-                // Nothing is written when the tables already hold this state of the index.
-                let revision = await index.revision
-                guard revision != databasePersistedRevision, let segment = await index.compactedSegment() else { return }
-                try await DatabaseIndexStore(prefix: prefix).save(segment, on: connection)
-                databasePersistedRevision = revision
+    /// What a pending persist needs once the service is gone.
+    struct ReleasedPersist: Sendable {
+        let index: LexicalIndex?
+        let storage: SearchIndexStorage
+        let contextID: SearchContextID
+        let connection: (any SearchDatabaseConnection)?
+        let semantic: (any SemanticSearching)?
+        let reporter: DiagnosticReporter
+
+        func write() async {
+            do {
+                switch storage {
+                case .inMemory:
+                    break
+                case .files(let directory):
+                    if let index { try await index.save(to: SearchService.indexFileURL(in: directory, contextID: contextID)) }
+                case .database(let prefix):
+                    if let index, let connection, let segment = await index.compactedSegment() {
+                        try await DatabaseIndexStore(prefix: prefix).save(segment, on: connection)
+                    }
+                }
+            } catch {
+                reporter.report(.persistenceFailed(message: String(describing: error)))
             }
-        } catch {
-            reporter.report(.persistenceFailed(message: String(describing: error)))
+            await semantic?.persist()
         }
+    }
+
+    func persistIndex() async {
+        firstUnpersistedChange = nil
+        if case .indexed(let index) = storage {
+            do {
+                switch indexStorage {
+                case .inMemory:
+                    break
+                case .files(let directory):
+                    if ownsSources {
+                        // The file carries the identity of the items as they are now, so the next
+                        // launch adopts it after incremental changes too.
+                        await index.setMetadata(Self.indexMetadata(languages: languages, semantic: semantic, fingerprint: await contentFingerprint()))
+                        try await index.save(to: Self.indexFileURL(in: directory, contextID: contextID))
+                    }
+                case .database(let prefix):
+                    // Nothing is written when the tables already hold this state of the index.
+                    if let connection = databaseSources.first?.connection {
+                        let revision = await index.revision
+                        if revision != databasePersistedRevision, let segment = await index.compactedSegment() {
+                            try await DatabaseIndexStore(prefix: prefix).save(segment, on: connection)
+                            databasePersistedRevision = revision
+                        }
+                    }
+                }
+            } catch {
+                reporter.report(.persistenceFailed(message: String(describing: error)))
+            }
+        }
+        // The vectors go with the documents, whatever the strategy: a removal that reached the
+        // semantic channel at runtime is on disk before the next launch.
+        await semantic?.persist()
     }
 
     /// Starts from the index a previous run persisted, when it was written for the same

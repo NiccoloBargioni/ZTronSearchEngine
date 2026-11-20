@@ -46,11 +46,17 @@ public protocol SemanticSearching: Sendable {
     func prepare() async
     /// Releases the embedding model. It reloads lazily on the next query.
     func unload() async
+    /// Writes the vector set as it is now wherever the channel keeps it on disk, when it keeps
+    /// one. The service calls it at its own persistence points (with the lexical index, about a
+    /// second after the last mutation), so an item removed at runtime does not come back as a
+    /// dead vector at the next launch. The default does nothing.
+    func persist() async
 }
 
 extension SemanticSearching {
     public func setLocale(_ languageTag: String) async {}
     public func prepare() async {}
+    public func persist() async {}
 }
 
 /// The boundary through which the cross-encoder stage is injected into core (section 7.4).
@@ -60,6 +66,11 @@ public protocol Reranking: Sendable {
     /// The capability gate under ``RerankingMode/auto``: the persisted calibration verdict,
     /// measured on first use. Never consulted under `.on` or `.off`.
     func isEnabled() async -> Bool
+    /// The verdict a previous launch persisted, when one is stored for this model and device:
+    /// read before the first query, so that query is reranked without a calibration pass. `nil`
+    /// (the default) means "not known": the service measures through ``isEnabled()`` after the
+    /// first semantic snapshot, as before.
+    func knownVerdict() async -> Bool?
     /// Scores each (query, passage) pair in one batched call; higher is more relevant.
     func scores(query: String, passages: [String]) async throws -> [Float]
     /// Called after three consecutive cap breaches: the verdict must be measured again at the
@@ -75,4 +86,5 @@ public protocol Reranking: Sendable {
 extension Reranking {
     public func invalidateCalibration() async {}
     public func prepare() async {}
+    public func knownVerdict() async -> Bool? { nil }
 }

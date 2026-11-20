@@ -112,6 +112,10 @@ public enum SearchDiagnostic: Sendable, Hashable {
     /// read, but a row moved across a page boundary by a concurrent delete may have been
     /// missed: call `refresh()` once the writes settle.
     case sourceChangedWhileReading(table: String)
+    /// Debug note: `results(for:)` accepted a query under this generation, before any work on it.
+    case searchAccepted(generation: UInt64)
+    /// Debug note: a snapshot of this generation and phase is about to be published.
+    case snapshotPublished(generation: UInt64, phase: SearchPhase, isFinal: Bool)
 
     /// The `id` of an ``unknownFilter(id:record:)`` found in a persisted index rather than on
     /// one item.

@@ -209,6 +209,21 @@ actor StubSemantic: SemanticSearching {
         upserted.merge(vectors) { _, new in new }
     }
 
+    /// Ids whose vectors `upsertValid` refuses, as a malformed vector would be refused.
+    private var refusing: Set<SearchableID> = []
+    func setRefusing(_ ids: Set<SearchableID>) { refusing = ids }
+
+    func upsertValid(_ vectors: [SearchableID: [Float]]) async throws -> [SearchableID: String] {
+        var accepted = vectors
+        var refused: [SearchableID: String] = [:]
+        for id in refusing where vectors[id] != nil {
+            accepted[id] = nil
+            refused[id] = "stub refusal"
+        }
+        upserted.merge(accepted) { _, new in new }
+        return refused
+    }
+
     func remove(_ ids: [SearchableID]) async {
         removed.append(contentsOf: ids)
     }
@@ -219,6 +234,13 @@ actor StubSemantic: SemanticSearching {
 
     func prepare() async {
         prepareCalls += 1
+    }
+
+    /// Calls to `persist()`: the service asking for the vectors to be written with the index.
+    private(set) var persistCalls = 0
+
+    func persist() async {
+        persistCalls += 1
     }
 
     func unload() async {
@@ -232,6 +254,7 @@ actor StubReranker: Reranking {
     private var enabled: Bool
     private var delay: UInt64 = 0
     private var scorer: @Sendable (String, [String]) -> [Float]
+    private var failure: (any Error)?
     private(set) var scoreCalls = 0
     private(set) var enabledCalls = 0
     private(set) var unloadCalls = 0
@@ -249,6 +272,8 @@ actor StubReranker: Reranking {
 
     func setDelay(seconds: Double) { delay = UInt64(seconds * 1_000_000_000) }
     func setScorer(_ scorer: @escaping @Sendable (String, [String]) -> [Float]) { self.scorer = scorer }
+    /// An error every `scores` call throws until cleared.
+    func setFailure(_ failure: (any Error)?) { self.failure = failure }
 
     func isEnabled() async -> Bool {
         enabledCalls += 1
@@ -258,6 +283,7 @@ actor StubReranker: Reranking {
     func scores(query: String, passages: [String]) async throws -> [Float] {
         scoreCalls += 1
         lastPassages = passages
+        if let failure { throw failure }
         if delay > 0 { try await Task.sleep(nanoseconds: delay) }
         return scorer(query, passages)
     }

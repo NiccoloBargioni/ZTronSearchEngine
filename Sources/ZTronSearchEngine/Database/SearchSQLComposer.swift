@@ -69,7 +69,9 @@ enum SearchSQLComposer {
         }
         layout.columnCount = columns.count
 
-        var template = "SELECT " + columns.map(\.template).joined(separator: ", ") + " FROM " + source.table.template
+        // Every host fragment ends its line, so a fragment that ends in a `--` comment cannot
+        // swallow what core appends after it.
+        var template = "SELECT " + columns.map(\.template).joined(separator: ",\n") + "\nFROM " + source.table.template + "\n"
         var bindings = columns.flatMap(\.bindings) + source.table.bindings
 
         var conditions: [SearchSQL] = []
@@ -82,12 +84,12 @@ enum SearchSQLComposer {
             ))
         }
         if conditions.count == 1 {
-            template += " WHERE " + conditions[0].template
+            template += "WHERE " + conditions[0].template + "\n"
         } else if conditions.count > 1 {
-            template += " WHERE " + conditions.map { "(" + $0.template + ")" }.joined(separator: " AND ")
+            template += "WHERE " + conditions.map { "(" + $0.template + "\n)" }.joined(separator: " AND ") + "\n"
         }
         bindings += conditions.flatMap(\.bindings)
-        template += " LIMIT \(max(0, limit)) OFFSET \(max(0, offset))"
+        template += "LIMIT \(max(0, limit)) OFFSET \(max(0, offset))"
         return (SearchSQL(template: template, bindings: bindings), layout)
     }
 }
@@ -134,6 +136,11 @@ enum SearchRowReader {
             let (statement, layout) = SearchSQLComposer.select(from: source, limit: pageSize, offset: offset, rowIDs: rowIDs)
             let rows: [SearchRow] = try await connection.read { reader in
                 Array(try reader.rows(statement))
+            }
+            guard rows.count <= pageSize else {
+                // The LIMIT did not hold (a fragment hid it, a boundary ignored it): reading on
+                // would never end.
+                throw SearchError.database("a page of \(statement.template.split(separator: "\n").last ?? "") returned \(rows.count) rows, more rows than its LIMIT \(pageSize)")
             }
             if !rows.isEmpty {
                 try await body(rows, layout)

@@ -95,7 +95,7 @@ struct ScanEngine: Sendable {
 
     // MARK: Lexical and fuzzy, one pass
 
-    func search(_ request: LexicalRequest, session: TokenizerSession = .threadLocal) throws -> LexicalResponse {
+    func search(_ request: LexicalRequest, session: TokenizerSession = .threadLocal, checksCancellation: Bool = true) throws -> LexicalResponse {
         var response = LexicalResponse()
         response.phrases = request.parsed.phrases
         let documentCount = count
@@ -146,7 +146,7 @@ struct ScanEngine: Sendable {
             var entry = 0
             for document in 0..<documentCount {
                 let end = Int(batch.documentEnds[document])
-                if document % 256 == 0 { try Task.checkCancellation() }
+                if checksCancellation, document % 256 == 0 { try Task.checkCancellation() }
                 if constrained && !allows(document, request.constraints) {
                     entry = end
                     continue

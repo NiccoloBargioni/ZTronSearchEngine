@@ -43,6 +43,10 @@ public actor LexicalIndex {
     private(set) var revision: UInt64 = 0
     /// Where the state of `persistedRevision` was last written or loaded.
     private var persistedURL: URL?
+    /// `true` while a segment mapped from a file is among the entries: folding it into the heap
+    /// would make clean file-backed pages a resident copy, so idle compaction leaves it alone.
+    var hasMappedBase: Bool { persistedURL != nil || mappedAtInit }
+    private var mappedAtInit = false
     private var persistedRevision: UInt64 = 0
     private var lastEntryID: UInt64 = 0
     /// Brings the segments back into their tiers after a mutation.
@@ -51,12 +55,13 @@ public actor LexicalIndex {
     public init() {}
 
     /// An index that starts from an already built or memory-mapped segment.
-    init(segment: IndexSegment?, metadata: IndexMetadata) {
+    init(segment: IndexSegment?, metadata: IndexMetadata, mapped: Bool = false) {
         if let segment, segment.documentCount > 0 {
             var entry = IndexEntry(segment: segment)
             entry.id = 1
             lastEntryID = 1
             entries = [entry]
+            mappedAtInit = mapped
         }
         storedMetadata = metadata
     }

@@ -81,14 +81,16 @@ enum SearchPipeline {
     }
 
     /// Fuses the channel lists by weighted RRF, then applies everything the profile and the
-    /// signal providers weigh. Pins are applied by the caller, after any rerank.
+    /// signal providers weigh, keeping at most `retaining` documents (the retained hits unless the
+    /// caller cuts the list itself). Pins are applied by the caller, after any rerank.
     static func fuse(
         lexical: LexicalResponse,
         semantic: [RankedDocument]?,
         profile: RankingProfile,
         signals: SignalProviders,
         configuration: SearchEngineConfiguration,
-        reporter: DiagnosticReporter
+        reporter: DiagnosticReporter,
+        retaining: Int? = nil
     ) -> [FusedDocument] {
         var channels = [
             RankFusion.Channel(channel: .lexical, weight: profile.channelWeights[.lexical] ?? 0, documents: lexical.lexical),
@@ -101,7 +103,7 @@ enum SearchPipeline {
         }
         let fused = RankFusion.fuse(channels, k: profile.rrfK, entriesPerChannel: configuration.limits.fusionEntriesPerChannel)
         let ranker = ResultRanker(profile: profile, signals: signals, now: configuration.now(), reporter: reporter)
-        return ranker.rank(fused, limit: configuration.limits.retainedHits)
+        return ranker.rank(fused, limit: retaining ?? configuration.limits.retainedHits)
     }
 
     /// Drops documents whose stored kind is unknown to the running build. They never surface as
