@@ -961,6 +961,9 @@ final class Findings_ServiceContextTests: XCTestCase {
 
 /// A strings catalog that records the languages it is asked to resolve. The resolver boundary is
 /// synchronous, so the record is guarded by a lock, as `RelevanceBlindSignals` does.
+///
+/// Invariant behind `@unchecked Sendable`: `requested` is read and written only under `lock`;
+/// every other member is immutable.
 final class CountingResolver: LocalizedStringResolving, @unchecked Sendable {
     private let lock = NSLock()
     private let languageOrder: [String]

@@ -56,9 +56,9 @@ extension GoldenQuery {
 /// with relevance, and a signal that agrees with it cannot cost a class anything. Weights that
 /// hold every gate against these hold it against signals that carry information.
 ///
-/// Invariant behind `@unchecked Sendable` (the only such declaration in test code; the lint
-/// `LintTests.testNoUncheckedSendableInTestCodeBeyondTheOneDocumentedHelper` allows this file
-/// alone): the four mutable fields are read and written only under `lock`, every other member is
+/// Invariant behind `@unchecked Sendable` (one of the few such declarations in test code; the lint
+/// `LintTests.testNoUncheckedSendableInTestCodeBeyondTheOneDocumentedHelper` allows this file and
+/// requires this statement): the four mutable fields are read and written only under `lock`, every other member is
 /// immutable, and the providers' protocols are synchronous, so neither an actor nor an immutable
 /// struct can replace it while `SignalTuningTests` reconfigures one instance per seed
 /// (`SearchService` has no way to swap signal providers). On the iOS 15 floor there is no

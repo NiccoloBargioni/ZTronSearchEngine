@@ -1687,6 +1687,9 @@ private final class HeavyModel: SequenceModelRunning {
 }
 
 /// How often something happened, from any thread.
+///
+/// Invariant behind `@unchecked Sendable`: `count` is read and written only under `lock`, and the
+/// model protocols this counter serves are synchronous, so an actor cannot stand in for it.
 private final class CallCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
@@ -1705,6 +1708,9 @@ private final class CallCounter: @unchecked Sendable {
 }
 
 /// The token windows a model was given, in call order.
+///
+/// Invariant behind `@unchecked Sendable`: `recorded` is read and written only under `lock`; the
+/// recorder exists because `SequenceModelRunning` is synchronous.
 private final class InputRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [[Int32]] = []

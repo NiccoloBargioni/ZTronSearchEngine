@@ -79,21 +79,33 @@ final class LintTests: XCTestCase {
         )
     }
 
-    /// Test code is held to the same rule, with one documented exception: `RelevanceBlindSignals`
-    /// in `GoldenGates.swift`, whose doc comment states the lock invariant (D64). Any other
-    /// `@unchecked Sendable` or `nonisolated(unsafe)` under Tests/ fails here.
+    /// Test code is held to the same rule, with documented exceptions only: the lock-guarded
+    /// recorders that stand in for synchronous boundaries (`RelevanceBlindSignals` in
+    /// `GoldenGates.swift`, `CountingResolver` in the service findings, `CallCounter` and
+    /// `InputRecorder` in the semantic findings; D64). Each of those files is allowed by name, and
+    /// every `@unchecked Sendable` in it must be matched by a doc comment that states the invariant
+    /// behind it. Any other `@unchecked Sendable` or `nonisolated(unsafe)` under Tests/ fails here.
     func testNoUncheckedSendableInTestCodeBeyondTheOneDocumentedHelper() throws {
+        let documented: Set<String> = ["GoldenGates.swift", "Findings_ServiceContextTests.swift", "Findings_SemanticTests.swift"]
+        var seen: Set<String> = []
         for target in ["ZTronSearchEngineTests", "ZTronSearchEngineUITests", "ZTronSearchFixturesTests", "ZTronSearchEngineSemanticTests"] {
             let files = tests(target)
             XCTAssertGreaterThan(files.count, 2, "\(target) has test files")
             assertEmpty(
-                SourceLint.uncheckedConcurrency(in: files, allowing: ["GoldenGates.swift"]),
+                SourceLint.uncheckedConcurrency(in: files, allowing: documented),
                 "@unchecked Sendable or nonisolated(unsafe) in test code (\(target))"
             )
+            for file in files where documented.contains(file.lastPathComponent) {
+                seen.insert(file.lastPathComponent)
+                let text = try String(contentsOf: file, encoding: .utf8)
+                let declarations = text.components(separatedBy: "@unchecked Sendable").count - 1
+                let invariants = text.components(separatedBy: "Invariant behind `@unchecked Sendable`").count - 1
+                XCTAssertGreaterThan(declarations, 0, "\(file.lastPathComponent) is allowed but declares nothing unchecked: drop it from the list")
+                XCTAssertEqual(invariants, declarations, "\(file.lastPathComponent): every @unchecked Sendable states the invariant behind it")
+                XCTAssertFalse(text.contains("nonisolated(unsafe)"), "\(file.lastPathComponent): nonisolated(unsafe) has no place in test code")
+            }
         }
-        let gates = try XCTUnwrap(tests("ZTronSearchEngineTests").first { $0.lastPathComponent == "GoldenGates.swift" })
-        let text = try String(contentsOf: gates, encoding: .utf8)
-        XCTAssertTrue(text.contains("Invariant behind `@unchecked Sendable`"), "the one allowed helper documents its invariant")
+        XCTAssertEqual(seen, documented, "every allowed file exists")
     }
 
     func testNothingBlocksTheCooperativePool() {
