@@ -138,7 +138,7 @@ extension SearchService {
             profile: profile,
             configuration: configuration,
             languages: languages,
-            storage: .scan(ScanEngine(documents: [])),
+            storage: .scan(ScanEngine(documents: [], vectorDimensions: semantic?.dimensions)),
             strategy: context.strategy,
             indexStorage: context.indexStorage,
             localizedStrings: context.localizedStrings,
@@ -177,7 +177,7 @@ extension SearchService {
             return Prepared(setup: setup, embeddings: embeddings, needsPersistence: false, storedDigest: digest)
         }
 
-        let projection = project(items, languages: languages, reporter: reporter)
+        let projection = project(items, languages: languages, reporter: reporter, vectorDimensions: semantic?.dimensions)
         if wantsIndex {
             let data = SegmentBuilder.build([DocumentTokenizer.tokenize(projection.documents)], metadata: metadata)
             setup.storage = .indexed(LexicalIndex(segment: try? IndexSegment(data: data), metadata: metadata))
@@ -186,7 +186,7 @@ extension SearchService {
             return Prepared(setup: setup, embeddings: projection.embeddings, needsPersistence: persists)
         }
         setup.scanEmbeddings = projection.embeddings
-        setup.storage = .scan(ScanEngine(documents: projection.documents, embeddings: projection.embeddings))
+        setup.storage = .scan(ScanEngine(documents: projection.documents, embeddings: projection.embeddings, vectorDimensions: semantic?.dimensions))
         return Prepared(setup: setup, embeddings: projection.embeddings, needsPersistence: false)
     }
 
@@ -290,14 +290,15 @@ extension SearchService {
             }
             let all = kept + documents
             if all.count <= LexicalIndex.inlineLimit {
-                storage = .scan(ScanEngine(documents: all, embeddings: scanEmbeddings, session: tokenizer))
+                storage = .scan(ScanEngine(documents: all, embeddings: scanEmbeddings, vectorDimensions: semantic?.dimensions, session: tokenizer))
             } else {
                 // Tokenizing hundreds of documents again is more than a query should wait for: the
                 // engine is built off the actor and swapped in. The caller holds the mutation
                 // gate, so no other mutation reads the storage meanwhile; queries keep the old one.
                 let embeddings = scanEmbeddings
+                let dimensions = semantic?.dimensions
                 let built = await withTaskGroup(of: ScanEngine.self, returning: ScanEngine.self) { group in
-                    group.addTask(priority: .utility) { ScanEngine(documents: all, embeddings: embeddings) }
+                    group.addTask(priority: .utility) { ScanEngine(documents: all, embeddings: embeddings, vectorDimensions: dimensions) }
                     return await group.next() ?? ScanEngine(documents: [])
                 }
                 storage = .scan(built)
@@ -368,7 +369,7 @@ extension SearchService {
                 storage = .indexed(index)
             }
         } else {
-            storage = .scan(ScanEngine(documents: documents, embeddings: scanEmbeddings, session: tokenizer))
+            storage = .scan(ScanEngine(documents: documents, embeddings: scanEmbeddings, vectorDimensions: semantic?.dimensions, session: tokenizer))
         }
     }
 

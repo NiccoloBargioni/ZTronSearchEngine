@@ -63,18 +63,20 @@ public struct ScanIndex<Schema: SearchSchema>: Sendable {
         let prepared = SearchPipeline.prepare(query, configuration: configuration, languages: languages, session: session)
         var documents: [FusedDocument] = []
         var matchTerms: [String: Double] = [:]
+        let ranker = ResultRanker(profile: profile, signals: .none, now: configuration.now(), reporter: reporter)
+        var failed = Set<String>()
         // Synchronous and non-throwing: a cancelled calling task gets its answer too, so the
         // engine is asked not to check cancellation.
         if !prepared.isEmpty,
            let lexical = try? engine.search(SearchPipeline.request(for: prepared, profile: profile, configuration: configuration), session: session, checksCancellation: false) {
             matchTerms = lexical.matchTerms
             let ranked = SearchPipeline.droppingUnknownKinds(
-                SearchPipeline.fuse(lexical: lexical, semantic: nil, profile: profile, signals: .none, configuration: configuration, reporter: reporter, retaining: .max),
+                SearchPipeline.fuse(lexical: lexical, semantic: nil, profile: profile, configuration: configuration, ranker: ranker, failed: &failed, retaining: .max),
                 as: Schema.Kind.self,
                 reporter: reporter
             )
             // Pins over the whole fused list, then the cut (section 8).
-            documents = Array(ResultRanker(profile: profile, signals: .none, now: configuration.now(), reporter: reporter).applyingPins(to: ranked).prefix(configuration.limits.retainedHits))
+            documents = Array(ranker.applyingPins(to: ranked, failed: &failed).prefix(configuration.limits.retainedHits))
         }
         let page = SearchPipeline.page(count: documents.count, offset: query.cursor?.offset ?? 0, limit: query.limit)
         let slice = documents[page.range]

@@ -402,9 +402,25 @@ public actor SearchService<Schema: SearchSchema> {
     func upsertVectors(_ vectors: [SearchableID: [Float]]) async {
         guard !vectors.isEmpty, let semantic, !storage.isScan else { return }
         do {
-            try await semantic.upsert(vectors)
+            // One malformed vector costs its item, not the context: the valid ones are stored.
+            let refused = try await semantic.upsertValid(vectors)
+            reportRefusedVectors(refused)
         } catch {
             reporter.report(.channelDegraded(channel: .semantic, reason: "item vectors were refused: \(error)"))
+        }
+    }
+
+    /// The refused ids, the first few by name and the rest counted, so a pipeline that embedded
+    /// everything with the wrong model does not log once per item.
+    private func reportRefusedVectors(_ refused: [SearchableID: String]) {
+        guard !refused.isEmpty else { return }
+        let named = 8
+        let sorted = refused.sorted { $0.key.rawValue < $1.key.rawValue }
+        for (id, reason) in sorted.prefix(named) {
+            reporter.report(.channelDegraded(channel: .semantic, reason: "the vector of \(id.rawValue) was refused: \(reason)"))
+        }
+        if sorted.count > named {
+            reporter.report(.channelDegraded(channel: .semantic, reason: "\(sorted.count - named) more item vectors were refused"))
         }
     }
 
@@ -567,17 +583,20 @@ public actor SearchService<Schema: SearchSchema> {
         if semanticState == .skipped { degraded.insert(.semantic) }
         if rerankState == .skipped { degraded.insert(.rerank) }
 
+        // One ranker per query: a signal provider that throws is asked once and its signal is
+        // absent for the rest of the query, across the phases and the pins (section 8).
         let ranker = ResultRanker(profile: profile, signals: signals, now: configuration.now(), reporter: reporter)
+        var signalFailures = Set<String>()
         // Pins apply to the fused result (section 8): they are chosen over the whole fused list,
         // and only then is the list cut to the retained hits, so a pinned item ranked past the
         // cut still leads every snapshot.
         func fused(_ semanticDocuments: [RankedDocument]?) -> [FusedDocument] {
             let whole = SearchPipeline.droppingUnknownKinds(
-                SearchPipeline.fuse(lexical: lexical, semantic: semanticDocuments, profile: profile, signals: signals, configuration: configuration, reporter: reporter, retaining: .max),
+                SearchPipeline.fuse(lexical: lexical, semantic: semanticDocuments, profile: profile, configuration: configuration, ranker: ranker, failed: &signalFailures, retaining: .max),
                 as: Schema.Kind.self,
                 reporter: reporter
             )
-            return Array(ranker.applyingPins(to: whole).prefix(configuration.limits.retainedHits))
+            return Array(ranker.applyingPins(to: whole, failed: &signalFailures).prefix(configuration.limits.retainedHits))
         }
 
         let lexicalList = fused(nil)
@@ -614,7 +633,8 @@ public actor SearchService<Schema: SearchSchema> {
         guard isCurrent(lane) else { return }
         switch rerankOutcome {
         case .scores(let scores):
-            let reranked = ranker.applyingPins(to: SearchPipeline.reranked(semanticRanked, scores: scores, spec: spec))
+            let rerankedDocuments = SearchPipeline.reranked(semanticRanked, scores: scores, spec: spec)
+            let reranked = ranker.applyingPins(to: rerankedDocuments, failed: &signalFailures)
             _ = await publish(.reranked, reranked, matchTerms: lexical.matchTerms, degraded: degraded, isFinal: true)
         case .breached, .failed:
             // The fused order stands.
@@ -905,7 +925,8 @@ public actor SearchService<Schema: SearchSchema> {
         rerankGate = enabled ? .enabled : .disabled
         if enabled, let reranker {
             // Ahead of the first rerank, off its cap.
-            maintenanceTasks.append(Task { await reranker.prepare() })
+            let reporter = reporter
+            maintenanceTasks.append(Task { await Self.prepare(reranker, reporter: reporter) })
         }
     }
 
@@ -1048,11 +1069,28 @@ public actor SearchService<Schema: SearchSchema> {
 
     /// Asks the channels to load their models ahead of the first query, off the per-query caps.
     private func prepareModels() {
+        let reporter = reporter
         if let semantic {
-            maintenanceTasks.append(Task { await semantic.prepare() })
+            maintenanceTasks.append(Task {
+                do {
+                    try await semantic.prepare()
+                } catch {
+                    reporter.debug(.channelDegraded(channel: .semantic, reason: "the embedding model could not be loaded ahead of the first query: \(error)"))
+                }
+            })
         }
         if let reranker, rerankGate == .enabled || configuration.reranking == .on {
-            maintenanceTasks.append(Task { await reranker.prepare() })
+            maintenanceTasks.append(Task { await Self.prepare(reranker, reporter: reporter) })
+        }
+    }
+
+    /// Loads the cross-encoder ahead of the first rerank; a failure is noted and the stage loads
+    /// lazily.
+    private static func prepare(_ reranker: any Reranking, reporter: DiagnosticReporter) async {
+        do {
+            try await reranker.prepare()
+        } catch {
+            reporter.debug(.channelDegraded(channel: .rerank, reason: "the cross-encoder could not be loaded ahead of the first rerank: \(error)"))
         }
     }
 
@@ -1191,12 +1229,13 @@ public actor SearchService<Schema: SearchSchema> {
     /// Projects items: in place for a few, on the cooperative pool in parallel chunks for many.
     func project(_ items: [AnySearchable<Schema.Kind>], languages: ResolvedLanguages) async -> ProjectionOutput {
         let reporter = reporter
+        let dimensions = semantic?.dimensions
         if items.count < 2_000 {
-            return Self.project(items, languages: languages, reporter: reporter)
+            return Self.project(items, languages: languages, reporter: reporter, vectorDimensions: dimensions)
         }
         return await withTaskGroup(of: ProjectionOutput.self, returning: ProjectionOutput.self) { group in
             group.addTask(priority: .utility) {
-                await Self.projectInChunks(items, languages: languages, reporter: reporter)
+                await Self.projectInChunks(items, languages: languages, reporter: reporter, vectorDimensions: dimensions)
             }
             return await group.next() ?? ProjectionOutput()
         }
@@ -1205,7 +1244,8 @@ public actor SearchService<Schema: SearchSchema> {
     private static func projectInChunks(
         _ items: [AnySearchable<Schema.Kind>],
         languages: ResolvedLanguages,
-        reporter: DiagnosticReporter
+        reporter: DiagnosticReporter,
+        vectorDimensions: Int?
     ) async -> ProjectionOutput {
         let chunkSize = max(2_000, (items.count + 7) / 8)
         let chunkCount = (items.count + chunkSize - 1) / chunkSize
@@ -1213,7 +1253,7 @@ public actor SearchService<Schema: SearchSchema> {
             for chunk in 0..<chunkCount {
                 let slice = Array(items[(chunk * chunkSize)..<min(items.count, (chunk + 1) * chunkSize)])
                 group.addTask(priority: .utility) {
-                    (chunk, project(slice, languages: languages, reporter: reporter))
+                    (chunk, project(slice, languages: languages, reporter: reporter, vectorDimensions: vectorDimensions))
                 }
             }
             var results = [ProjectionOutput?](repeating: nil, count: chunkCount)
@@ -1245,7 +1285,10 @@ public actor SearchService<Schema: SearchSchema> {
     /// The projection is pure; the schema checks around it are what this adds: an item whose
     /// `Filter` differs from the schema's loses its filters, records unknown to this build are
     /// ignored, and an id used twice is reported.
-    static func project(_ items: [AnySearchable<Schema.Kind>], languages: ResolvedLanguages, reporter: DiagnosticReporter) -> ProjectionOutput {
+    /// `vectorDimensions` is the width the semantic model produces: an item vector of another
+    /// width is dropped and reported, as the indexed strategy's upsert refuses it, so a
+    /// wrong-width first vector can neither set nor break a scan engine's width.
+    static func project(_ items: [AnySearchable<Schema.Kind>], languages: ResolvedLanguages, reporter: DiagnosticReporter, vectorDimensions: Int? = nil) -> ProjectionOutput {
         let projector = SearchProjector(languages: languages)
         var session = SearchProjector.Session()
         var output = ProjectionOutput()
@@ -1280,7 +1323,11 @@ public actor SearchService<Schema: SearchSchema> {
                 output.documents.append(document)
             }
             if let embedding = projection.embedding {
-                output.embeddings[document.id] = embedding
+                if let vectorDimensions, embedding.count != vectorDimensions {
+                    reporter.report(.channelDegraded(channel: .semantic, reason: "the vector of \(document.id.rawValue) has \(embedding.count) dimensions, the model produces \(vectorDimensions); dropped"))
+                } else {
+                    output.embeddings[document.id] = embedding
+                }
             }
         }
         return output

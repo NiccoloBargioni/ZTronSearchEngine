@@ -32,8 +32,14 @@ public protocol SemanticSearching: Sendable {
     /// The `limit` nearest items to a query vector, best first.
     func nearest(to vector: [Float], limit: Int) async throws -> [SemanticMatch]
 
-    /// Adds or replaces precomputed item vectors.
+    /// Adds or replaces precomputed item vectors; a malformed vector refuses the whole batch.
     func upsert(_ vectors: [SearchableID: [Float]]) async throws
+    /// Adds or replaces the vectors that are valid for this space (width, finite, non-zero) and
+    /// returns the ids of the ones refused, each with the reason, so one malformed item vector
+    /// costs that item its semantic reach and not the whole context (section 9.1). The default
+    /// calls ``upsert(_:)`` and, when that refuses the batch, returns every id with the error's
+    /// description.
+    func upsertValid(_ vectors: [SearchableID: [Float]]) async throws -> [SearchableID: String]
     func remove(_ ids: [SearchableID]) async
 
     /// Switches to the vector set shipped for a locale, with base fallback, when the pipeline
@@ -42,8 +48,9 @@ public protocol SemanticSearching: Sendable {
     /// Loads the embedding model ahead of the first query, off the query's hard cap. The service
     /// calls it when a search session starts and when the app comes to the foreground; the
     /// default does nothing, and a provider that loads lazily keeps working, at the cost of its
-    /// first query (section 15.2: a reload costs up to 800 ms, the query cap is 300 ms).
-    func prepare() async
+    /// first query (section 15.2: a reload costs up to 800 ms, the query cap is 300 ms). A load
+    /// that fails throws; the service notes it and the query path loads lazily as before.
+    func prepare() async throws
     /// Releases the embedding model. It reloads lazily on the next query.
     func unload() async
     /// Writes the vector set as it is now wherever the channel keeps it on disk, when it keeps
@@ -55,8 +62,17 @@ public protocol SemanticSearching: Sendable {
 
 extension SemanticSearching {
     public func setLocale(_ languageTag: String) async {}
-    public func prepare() async {}
+    public func prepare() async throws {}
     public func persist() async {}
+    public func upsertValid(_ vectors: [SearchableID: [Float]]) async throws -> [SearchableID: String] {
+        do {
+            try await upsert(vectors)
+            return [:]
+        } catch {
+            let reason = String(describing: error)
+            return Dictionary(uniqueKeysWithValues: vectors.keys.map { ($0, reason) })
+        }
+    }
 }
 
 /// The boundary through which the cross-encoder stage is injected into core (section 7.4).
@@ -77,14 +93,15 @@ public protocol Reranking: Sendable {
     /// next launch.
     func invalidateCalibration() async
     /// Loads the model ahead of the first rerank, off the stage's hard cap. The service calls it
-    /// once the gate is enabled; the default does nothing.
-    func prepare() async
+    /// once the gate is enabled; the default does nothing. A load that fails throws; the stage
+    /// then loads lazily.
+    func prepare() async throws
     /// Releases the model. It reloads lazily on the next rerank.
     func unload() async
 }
 
 extension Reranking {
     public func invalidateCalibration() async {}
-    public func prepare() async {}
+    public func prepare() async throws {}
     public func knownVerdict() async -> Bool? { nil }
 }

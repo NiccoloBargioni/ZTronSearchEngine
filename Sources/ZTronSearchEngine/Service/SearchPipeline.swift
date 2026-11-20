@@ -89,9 +89,9 @@ enum SearchPipeline {
         lexical: LexicalResponse,
         semantic: [RankedDocument]?,
         profile: RankingProfile,
-        signals: SignalProviders,
         configuration: SearchEngineConfiguration,
-        reporter: DiagnosticReporter,
+        ranker: ResultRanker,
+        failed: inout Set<String>,
         retaining: Int? = nil
     ) -> [FusedDocument] {
         var channels = [
@@ -104,8 +104,7 @@ enum SearchPipeline {
             channels.append(RankFusion.Channel(channel: .semantic, weight: profile.channelWeights[.semantic] ?? 0, documents: semantic))
         }
         let fused = RankFusion.fuse(channels, k: profile.rrfK, entriesPerChannel: configuration.limits.fusionEntriesPerChannel)
-        let ranker = ResultRanker(profile: profile, signals: signals, now: configuration.now(), reporter: reporter)
-        return ranker.rank(fused, limit: retaining ?? configuration.limits.retainedHits)
+        return ranker.rank(fused, limit: retaining ?? configuration.limits.retainedHits, failed: &failed)
     }
 
     /// Drops documents whose stored kind is unknown to the running build. They never surface as
