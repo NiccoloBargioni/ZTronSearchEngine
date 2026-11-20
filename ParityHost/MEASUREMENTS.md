@@ -920,3 +920,41 @@ token through the binding, UIKit reports one selection change and the clone repo
 agree on both versions (UIKit does log the selection of a host-made `replaceTextualPortion`
 token the way the clone now does), and only the animation timing differs.
 
+
+### 10.2 Step 2: 18.6, iPhone 15: dark/L, bold-text/L, light/AX5 (all 14 scripts)
+
+| Configuration | State | Cells | Pass | Fail | Not runnable | Pixels | Metrics | Event log | Accessibility | Animation | State | Worst px % | Worst ΔE | Worst metric (pt) | Wall time |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| dark / L | before (5.3) | 40 | 18 | 13 | 9 | 18/31 | 21/31 | 29/31 | 31/31 | 2/3 | 31/31 | 20.182 | 84.66 | 50.00 | 274 s |
+| dark / L | merged | 56 | 0 | 56 | 0 | 28/56 | 34/56 | 46/56 | 0/56 | 0/6 | 56/56 | 20.18 | 100.00 | 50.00 | 357 s |
+| bold-text / L | before (5.3) | 40 | 0 | 31 | 9 | 0/31 | 0/31 | 29/31 | 31/31 | 0/3 | 31/31 | 22.302 | 100.00 | 52.33 | 289 s |
+| bold-text / L | merged | 56 | 0 | 56 | 0 | 0/56 | 0/56 | 46/56 | 0/56 | 0/6 | 56/56 | 22.30 | 100.00 | 52.33 | 363 s |
+| light / AX5 | before (5.3) | 40 | 0 | 31 | 9 | 0/31 | 2/31 | 27/31 | 4/31 | 0/3 | 29/31 | 55.317 | 100.00 | 154.67 | 306 s |
+| light / AX5 | merged | 56 | 0 | 56 | 0 | 0/56 | **24/56** | 46/56 | 0/56 | 0/6 | 54/56 | 55.32 | 100.00 | 154.67 | 392 s |
+
+By direction (merged): dark/L LTR 28/28 pixels, 28/28 metrics, 24/28 event log, 0/28
+accessibility (17 cells fail on accessibility alone); dark/L RTL 0/28 pixels, 6/28 metrics.
+bold-text/L: 0 pixels and 0 metrics in both directions. light/AX5 LTR: 0/28 pixels, 24/28
+metrics, 22/28 event log; RTL 0/28 pixels, 0/28 metrics.
+
+- **Dark** is the light result over again: every LTR cell passes pixels, metrics and state
+  and fails only the accessibility leaf of 10.1 (17 of 28 on accessibility alone, the rest
+  driver limits or the `binding-*` event-log line); every RTL cell fails on the token height
+  and placement, first line `initial pixels: 3.393% differ (limit 0.5%), max ΔE 43.89`.
+- **Bold Text stays failing, as expected** (no Bold Text sample yet, C1-s04-ui-07): 44 of 56
+  cells open with `initial pixels: 4.866% differ (limit 0.5%), max ΔE 28.75`, every cell
+  fails metrics on `token.N.x` (58 lines; before the merge it was `glyph.height 19.33 /
+  18.67` and the clear button's 20 / 19 pt, so the explicit font weight the field now sets
+  moved the bold difference from the symbols to the token positions), and the 12 driver
+  limits are failures. Before: 0 of 31 passed, so nothing changed in outcome.
+- **AX5 no longer fails on the hidden-glyph capture** (C1-s04-ui-08 fixed): `glyph
+  (reference only)` appears in 0 of the 56 result files (21 of 40 before), and the metrics
+  comparator passes 24 of 28 LTR cells where it passed 2 of 31 cells before; the 4 LTR
+  metric failures are RTL-independent token cells (`token.N.height`), and RTL metrics fail
+  as at every size. Pixels still fail in every cell (`initial pixels: 6.808% differ ... max
+  ΔE 28.53` with a token, 0.189% at ΔE 7.37 empty), the accessibility comparator fails
+  everywhere (the unlabelled leaf of 10.1, plus the reference's hidden glyph element and
+  `Clear text` button that the clone's tree does not have at this size: `node count:
+  reference 5, clone 4` and `reference only: Button label="Clear text"`), and the two `clear`
+  cells still lose the reference's content to the focusing tap (`the reference shows no
+  clear button to tap`).
