@@ -154,6 +154,14 @@ public struct ZTronSearchFieldMetrics: Sendable, Hashable {
     /// Duration of the Cancel button's appearance and disappearance, in seconds.
     public var cancelAnimationDuration: Double
 
+    // MARK: Weight
+
+    /// The weight of every font of the field: `.regular`, or `.bold` under Bold Text
+    /// (`legibilityWeight == .bold`), which UIKit applies to its text-style fonts and symbols.
+    /// Not sampled: Bold Text has no variant in the samples, so the lengths are those of the
+    /// regular weight whatever the weight is (C1-s04-ui-07).
+    public var fontWeight: Font.Weight = .regular
+
     public init(
         fieldHeight: CGFloat, cornerRadius: CGFloat,
         glyphLeading: CGFloat, glyphTop: CGFloat, glyphWidth: CGFloat, glyphHeight: CGFloat,
@@ -237,6 +245,38 @@ public struct ZTronSearchFieldMetrics: Sendable, Hashable {
     public static func metrics(forMajorVersion version: Int, contentSize: ContentSize) -> ZTronSearchFieldMetrics {
         guard let nearest = nearestSampledVersion(to: version), let table = sampled(forMajorVersion: nearest) else { return fallback }
         return table[contentSize] ?? table[.large] ?? fallback
+    }
+
+    /// The same, with the weight Bold Text asks for. The lengths are the sampled ones at every
+    /// content size: there is no Bold Text sample to take them from yet.
+    public static func metrics(forMajorVersion version: Int, contentSize: ContentSize, legibilityWeight: LegibilityWeight?) -> ZTronSearchFieldMetrics {
+        var metrics = metrics(forMajorVersion: version, contentSize: contentSize)
+        if legibilityWeight == .bold { metrics.fontWeight = .bold }
+        return metrics
+    }
+
+    // MARK: Tokens that follow their label
+
+    /// The height of a token whose label's line is `labelHeight` tall: the sampled height, grown
+    /// by what the label is taller than the sampled label (the sampled height less the label's
+    /// top inset on both sides). Sampled under English, where the system font's line is the
+    /// sampled label; under an Arabic interface the system font is SF Arabic, whose line is
+    /// 2 pt taller at the default size, and the reference's token grows with it (26.33 pt
+    /// against 24.33: C1-s04-ui-09). A label within half a point of the sample is the sample,
+    /// measured, and a shorter one never shrinks the token.
+    public func tokenHeight(forLabelHeight labelHeight: CGFloat?) -> CGFloat {
+        tokenHeight + tokenGrowth(forLabelHeight: labelHeight)
+    }
+
+    /// The top of a token that grew: it stays centered where the sampled token is.
+    public func tokenTop(forLabelHeight labelHeight: CGFloat?) -> CGFloat {
+        tokenTop - tokenGrowth(forLabelHeight: labelHeight) / 2
+    }
+
+    private func tokenGrowth(forLabelHeight labelHeight: CGFloat?) -> CGFloat {
+        let sampledLabel = tokenHeight - 2 * tokenLabelTop
+        guard let labelHeight, labelHeight > sampledLabel + 0.5 else { return 0 }
+        return labelHeight - sampledLabel
     }
 }
 

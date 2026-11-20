@@ -9,6 +9,7 @@ struct ZTronSearchFieldConfiguration {
     var clearButtonMode: ZTronClearButtonMode = .whileEditing
     var keyboard: ZTronKeyboard = .default
     var textContent: ZTronTextContent = .none
+    var returnKey: ZTronReturnKey = .search
     var cancelButtonMode: ZTronCancelButtonMode = .automatic
     var tokenDeletion: ZTronTokenDeletionPolicy = .enabled
     var tokenCopying: ZTronTokenCopyingPolicy = .disabled
@@ -63,6 +64,13 @@ public extension View {
     /// The content type, as a package enum.
     func searchTextContent(_ content: ZTronTextContent) -> some View {
         transformEnvironment(\.zTronSearchField) { $0.textContent = content }
+    }
+
+    /// The return key: `returnKeyType`, as a package enum; `.search` (the sampled default)
+    /// unless the host says otherwise. SwiftUI's own `.submitLabel` does not reach the field's
+    /// inner input from outside, so this is the override section 12.1 promises.
+    func searchReturnKey(_ key: ZTronReturnKey) -> some View {
+        transformEnvironment(\.zTronSearchField) { $0.returnKey = key }
     }
 
     /// `.automatic` (while editing, as the system search bar) or `.never`.
@@ -142,5 +150,38 @@ public extension View {
     /// Every event, in order: the parity log.
     func onSearchFieldEvent(_ action: @escaping (ZTronSearchFieldEvent) -> Void) -> some View {
         transformEnvironment(\.zTronSearchField) { $0.onEvent.append(action) }
+    }
+}
+
+// MARK: - The token-typed modifiers on the field itself
+
+// Applied straight to a `ZTronSearchField`, these know its schema, so the closure's token can be
+// written as `ZTronSearchToken(kind:text:systemImage:)`, as the minimal host of section 12.2
+// does, without naming the schema. On any other view (after SwiftUI's own modifiers, say) the
+// `View` extensions above apply, and the schema cannot be inferred from `.filter($0)` alone:
+// there the token's type argument is spelled out (C1-s04-ui-14).
+public extension ZTronSearchField {
+    /// Converts the typed text into a token: `replaceTextualPortion(of:with:at:)`. Evaluated on
+    /// every text change and on submit.
+    func textToToken(_ rule: @escaping (String) -> ZTronSearchToken<Schema>?) -> some View {
+        transformEnvironment(\.zTronSearchField) { $0.textToToken[ObjectIdentifier(Schema.self)] = { rule($0) } }
+    }
+
+    /// A per-token veto on deletion.
+    func onTokenDelete(_ action: @escaping (ZTronSearchToken<Schema>) -> Bool) -> some View {
+        transformEnvironment(\.zTronSearchField) { configuration in
+            configuration.onTokenDelete[ObjectIdentifier(Schema.self)] = { token in
+                (token as? ZTronSearchToken<Schema>).map(action) ?? true
+            }
+        }
+    }
+
+    /// `searchTextField(_:itemProviderForCopying:)`: the text a copied token carries.
+    func tokenCopyProvider(_ provider: @escaping (ZTronSearchToken<Schema>) -> String) -> some View {
+        transformEnvironment(\.zTronSearchField) { configuration in
+            configuration.tokenCopyProvider[ObjectIdentifier(Schema.self)] = { token in
+                (token as? ZTronSearchToken<Schema>).map(provider) ?? ""
+            }
+        }
     }
 }

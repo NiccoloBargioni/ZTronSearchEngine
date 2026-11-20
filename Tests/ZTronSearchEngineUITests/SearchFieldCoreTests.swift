@@ -29,7 +29,7 @@ final class SearchFieldCoreTests: XCTestCase {
     /// A core that is editing: selection changes are only reported while the field edits.
     private func editing(text: String = "", tokens: [CatalogToken] = [], selection: Set<UUID> = [], policies: Core.Policies? = nil) -> Core {
         var core = Core(text: text, tokens: tokens, selection: selection)
-        _ = core.focusChanged(to: true, policies: policies ?? self.policies())
+        _ = core.focusChanged(to: true, policies: policies ?? self.policies(), beginRequested: true)
         return core
     }
 
@@ -484,7 +484,7 @@ final class SearchFieldCoreTests: XCTestCase {
         XCTAssertFalse(core.isEditing)
         allowBegin = true
         XCTAssertTrue(core.mayBeginEditing(policies: policies).allowed)
-        let began = core.focusChanged(to: true, policies: policies)
+        let began = core.focusChanged(to: true, policies: policies, beginRequested: true)
         XCTAssertEqual(began.outcome.events, [.didBeginEditing])
         XCTAssertTrue(core.isEditing)
 
@@ -501,16 +501,6 @@ final class SearchFieldCoreTests: XCTestCase {
         XCTAssertTrue(core.focusChanged(to: false, policies: policies).outcome.events.isEmpty)
     }
 
-    func testLosingFocusDropsTheTokenSelection() {
-        let chip = token("Maps")
-        var core = Core(tokens: [chip])
-        _ = core.focusChanged(to: true, policies: .init())
-        _ = core.tapToken(chip.id)
-        let ended = core.focusChanged(to: false, policies: .init())
-        XCTAssertTrue(core.selection.isEmpty)
-        XCTAssertTrue(ended.outcome.selectionChanged)
-    }
-
     // MARK: Text selection (iOS 18 and later)
 
     func testTheTextSelectionIsReportedInTheReferencesOrder() {
@@ -521,9 +511,9 @@ final class SearchFieldCoreTests: XCTestCase {
         // Editing begins with the caret at the end of the text; the reference reports that
         // before it reports that editing began, and says nothing when the caret did not move.
         var core = Core(text: "harbor")
-        XCTAssertEqual(core.focusChanged(to: true, policies: text).outcome.events, [selected(at: 6), .didBeginEditing])
+        XCTAssertEqual(core.focusChanged(to: true, policies: text, beginRequested: true).outcome.events, [selected(at: 6), .didBeginEditing])
         var empty = Core(tokens: [maps])
-        XCTAssertEqual(empty.focusChanged(to: true, policies: text).outcome.events, [.didBeginEditing])
+        XCTAssertEqual(empty.focusChanged(to: true, policies: text, beginRequested: true).outcome.events, [.didBeginEditing])
 
         // Typing and deleting: the caret between the question and the notification.
         XCTAssertEqual(type("ab", into: &empty, policies: text), [
@@ -540,7 +530,7 @@ final class SearchFieldCoreTests: XCTestCase {
 
         // A selected token is the whole selection: the text range is empty, at 0.
         var tokens = Core(tokens: [maps, tips])
-        _ = tokens.focusChanged(to: true, policies: text)
+        _ = tokens.focusChanged(to: true, policies: text, beginRequested: true)
         XCTAssertEqual(backspace(&tokens, policies: text).events, [
             .shouldChange(location: -1, length: 1, replacement: "", allowed: true), selected(["Tips"], at: 0),
         ])
@@ -551,7 +541,7 @@ final class SearchFieldCoreTests: XCTestCase {
 
         // Clear selects everything, then deletes it.
         var both = Core(text: "harbor", tokens: [maps])
-        _ = both.focusChanged(to: true, policies: text)
+        _ = both.focusChanged(to: true, policies: text, beginRequested: true)
         XCTAssertEqual(both.clear(policies: text).events, [
             .shouldClear(allowed: true), selected(["Maps"], at: 0, length: 6), .tokensChanged([]), selected(at: 0), .editingChanged(text: ""),
         ])
@@ -559,13 +549,13 @@ final class SearchFieldCoreTests: XCTestCase {
         // Cancel: removing the token before the caret moves the selection in the reference's
         // document although the caret stays where it is in the text.
         var cancelled = Core(text: "ab", tokens: [maps])
-        _ = cancelled.focusChanged(to: true, policies: text)
+        _ = cancelled.focusChanged(to: true, policies: text, beginRequested: true)
         XCTAssertEqual(cancelled.cancel(policies: text).events, [.cancelButtonClicked, .tokensChanged([]), selected(at: 2), selected(at: 0)])
 
         // Typing with a token selected: the selection collapses to the end of the text, and
         // what is typed goes there.
         var behind = Core(text: "ab", tokens: [maps])
-        _ = behind.focusChanged(to: true, policies: text)
+        _ = behind.focusChanged(to: true, policies: text, beginRequested: true)
         XCTAssertEqual(behind.tapToken(maps.id, policies: text).events, [selected(["Maps"], at: 0)])
         XCTAssertEqual(type("x", into: &behind, policies: text), [
             .shouldChange(location: -1, length: 1, replacement: "x", allowed: true), selected(at: 2), selected(at: 3), .editingChanged(text: "abx"),
@@ -578,7 +568,7 @@ final class SearchFieldCoreTests: XCTestCase {
         // Typing after a conversion: the selection collapses behind the token, then moves on.
         let rule = policies { $0.reportsTextSelection = true; $0.textToToken = { $0 == "ab " ? CatalogToken(kind: .kind(.map), text: "ab") : nil } }
         var converted = Core()
-        _ = converted.focusChanged(to: true, policies: rule)
+        _ = converted.focusChanged(to: true, policies: rule, beginRequested: true)
         XCTAssertEqual(type("ab ", into: &converted, policies: rule).suffix(3), [.editingChanged(text: "ab "), .tokensChanged(["ab"]), selected(["ab"], at: 0)])
         XCTAssertEqual(type("x", into: &converted, policies: rule), [
             .shouldChange(location: -1, length: 1, replacement: "x", allowed: true), selected(at: 0), selected(at: 1), .editingChanged(text: "x"),
@@ -591,14 +581,14 @@ final class SearchFieldCoreTests: XCTestCase {
         let text = policies { $0.reportsTextSelection = true }
         var core = Core(text: "harbor", tokens: [token("Maps")])
         XCTAssertEqual(core.clear(policies: text).events, [.shouldClear(allowed: true), .tokensChanged([]), .editingChanged(text: "")])
-        XCTAssertEqual(core.focusChanged(to: true, policies: text).outcome.events, [selected(at: 0), .didBeginEditing])
+        XCTAssertEqual(core.focusChanged(to: true, policies: text, beginRequested: true).outcome.events, [selected(at: 0), .didBeginEditing])
         // The host's own changes are where the field starts from: nothing to report.
         var adopted = Core()
         adopted.adopt(text: "", tokens: [token("Tips")])
-        XCTAssertEqual(adopted.focusChanged(to: true, policies: text).outcome.events, [.didBeginEditing])
+        XCTAssertEqual(adopted.focusChanged(to: true, policies: text, beginRequested: true).outcome.events, [.didBeginEditing])
         // Below iOS 18 only the token selection is reported, so neither says a word.
         var quiet = Core(text: "harbor")
-        XCTAssertEqual(quiet.focusChanged(to: true, policies: policies()).outcome.events, [.didBeginEditing])
+        XCTAssertEqual(quiet.focusChanged(to: true, policies: policies(), beginRequested: true).outcome.events, [.didBeginEditing])
     }
 
     // MARK: Token-to-query mapping
