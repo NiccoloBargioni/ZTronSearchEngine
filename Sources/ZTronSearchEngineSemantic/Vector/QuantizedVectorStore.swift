@@ -29,8 +29,11 @@ import ZTronSearchEngine
 ///     sorted ordinals     live x UInt32                 live rows ordered by id, for lookup
 ///     vectors             rows x dimensions x Int8
 ///
-/// Nothing but the small leading sections is touched when a file is opened: ids are sliced out
-/// of the blob on demand and found by binary search over the sorted ordinals.
+/// Opening a file reads the header, the quantization parameters, the tombstones and the id
+/// tables, which are checked whole (ascending offsets inside the blob; every live row once in
+/// the sorted ordinals, in id order) so that a damaged table is refused instead of missing
+/// lookups and trapping at the next write. The vectors are not touched: ids are sliced out of
+/// the blob on demand and found by binary search over the sorted ordinals.
 ///
 /// Ids are compared as `SearchableID` compares them, by canonical equivalence: a row stored
 /// under one Unicode normalization form is found, replaced and removed under the other (NFC and
@@ -333,8 +336,16 @@ public struct QuantizedVectorStore: Sendable {
             guard reader.offset == raw.count else {
                 throw SemanticError.corruptFile("the vector file has \(raw.count - reader.offset) unexpected trailing bytes")
             }
-            let lastOffset = raw.loadUnaligned(fromByteOffset: idOffsetsStart + rowCount * 4, as: UInt32.self)
-            guard Int(UInt32(littleEndian: lastOffset)) == idBlobLength else {
+            // The id offsets ascend from 0 to the blob length: every id is a span inside the blob.
+            var previous: UInt32 = 0
+            for row in 0...rowCount {
+                let offset = UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: idOffsetsStart + row * 4, as: UInt32.self))
+                guard offset >= previous, Int(offset) <= idBlobLength, row > 0 || offset == 0 else {
+                    throw SemanticError.corruptFile("the id table of the vector file is inconsistent")
+                }
+                previous = offset
+            }
+            guard Int(previous) == idBlobLength else {
                 throw SemanticError.corruptFile("the id table of the vector file is inconsistent")
             }
         }
@@ -346,6 +357,28 @@ public struct QuantizedVectorStore: Sendable {
         // A bit past the last row would tombstone the next row appended at runtime.
         guard !tombstones.hasBits(from: rowCount) else {
             throw SemanticError.corruptFile("the vector file tombstones a row it does not hold")
+        }
+        // The sorted ordinals name every live row once, in ascending id order, or the binary
+        // search over them is unsound.
+        try data.withUnsafeBytes { raw in
+            func span(_ row: Int) -> UnsafeRawBufferPointer {
+                let start = Int(UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: idOffsetsStart + row * 4, as: UInt32.self)))
+                let end = Int(UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: idOffsetsStart + (row + 1) * 4, as: UInt32.self)))
+                return UnsafeRawBufferPointer(rebasing: raw[(idBlobStart + start)..<(idBlobStart + end)])
+            }
+            var seen = Bitset(capacity: rowCount)
+            var last: UnsafeRawBufferPointer?
+            for index in 0..<liveCount {
+                let ordinal = Int(UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: sortedStart + index * 4, as: UInt32.self)))
+                guard ordinal < rowCount, !tombstones.contains(ordinal), seen.insert(ordinal) else {
+                    throw SemanticError.corruptFile("the sorted ordinals of the vector file are inconsistent")
+                }
+                let id = span(ordinal)
+                if let last, Self.compare(last, id) >= 0 {
+                    throw SemanticError.corruptFile("the sorted ordinals of the vector file are not in id order")
+                }
+                last = id
+            }
         }
         let quantization: VectorQuantization
         do {

@@ -221,9 +221,10 @@ public actor SemanticIndex: SemanticSearching {
     /// Adds or replaces precomputed item vectors.
     ///
     /// Every vector is checked before the first one is stored: a vector of the wrong length or
-    /// without direction throws and changes nothing. Vectors are scaled to unit length, and an
-    /// item whose vector is already stored costs nothing, so repeating an upsert is free. An
-    /// upsert is all or nothing: cancelled part-way, it stores none of its vectors.
+    /// without direction throws and changes nothing (``upsertValid(_:)`` stores the others and
+    /// reports it instead). Vectors are scaled to unit length, and an item whose vector is
+    /// already stored costs nothing, so repeating an upsert is free. An upsert is all or
+    /// nothing: cancelled part-way, it stores none of its vectors.
     public func upsert(_ vectors: [SearchableID: [Float]]) async throws {
         guard !vectors.isEmpty else { return }
         var entries: [(SearchableID, [Float])] = []
@@ -242,6 +243,36 @@ public actor SemanticIndex: SemanticSearching {
         try await exclusively {
             try await store(entries)
         }
+    }
+
+    /// Adds or replaces the precomputed item vectors that fit the space, and reports the ones
+    /// that do not, so that one malformed vector does not cost a whole batch its semantic reach.
+    ///
+    /// ``upsert(_:)``, the form core's boundary calls, is all or nothing. This form stores every
+    /// vector of the right length and with a direction, scaled to unit length, and returns the
+    /// others by id with the reason, for the host's diagnostics.
+    ///
+    /// - Returns: The refused ids and why; empty when every vector was stored.
+    @discardableResult
+    public func upsertValid(_ vectors: [SearchableID: [Float]]) async throws -> [SearchableID: String] {
+        guard !vectors.isEmpty else { return [:] }
+        var entries: [(SearchableID, [Float])] = []
+        var refused: [SearchableID: String] = [:]
+        for (id, vector) in vectors.sorted(by: { $0.key < $1.key }) {
+            guard vector.count == dimensions else {
+                refused[id] = SemanticError.dimensionMismatch(expected: dimensions, found: vector.count).description
+                continue
+            }
+            guard let unit = Self.unitLength(vector) else {
+                refused[id] = SemanticError.invalidVector("the vector of '\(id)' has no direction").description
+                continue
+            }
+            entries.append((id, unit))
+        }
+        try await exclusively {
+            try await store(entries)
+        }
+        return refused
     }
 
     /// Removes the vectors of `ids`. They stop being returned from the next search on.

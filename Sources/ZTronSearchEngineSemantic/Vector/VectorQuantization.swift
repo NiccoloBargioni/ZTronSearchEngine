@@ -27,6 +27,18 @@ public struct VectorQuantization: Sendable, Hashable {
     /// per-dimension range estimated from a handful of samples would clip later vectors.
     public static let defaultMinimumSampleCount = 256
 
+    /// The least a fitted range spans on any dimension, after headroom: an eighth of the
+    /// uniform range, so a dimension that never moved in the sample still stores a component
+    /// of a unit vector that moves within 0.125 of the sample's value, with a step eight times
+    /// finer than the uniform one.
+    public static let minimumFittedRange: Float = 0.25
+
+    /// A sample whose components stay within this of each other on every dimension (identical
+    /// vectors, or a handful of near copies) has no spread to fit: fitting it would clamp every
+    /// later vector onto it, so ``fitted(to:dimensions:headroom:minimumSampleCount:)`` returns the
+    /// uniform range instead. Unit vectors that differ by anything move a component by more.
+    public static let minimumSampleSpread: Float = 0.05
+
     /// Components per vector.
     public var dimensions: Int { offsets.count }
 
@@ -67,14 +79,15 @@ public struct VectorQuantization: Sendable, Hashable {
     /// on both sides, onto the code range. Vectors stored later that fall outside are clamped,
     /// which costs far more accuracy than a slightly coarser step, so the default headroom
     /// (``automaticHeadroom(sampleCount:)``) is generous for small samples and tight for large
-    /// ones.
+    /// ones, no range is narrower than ``minimumFittedRange``, and a sample without spread
+    /// (``minimumSampleSpread``) is not fitted at all.
     ///
     /// - Parameters:
     ///   - vectors: The sample; every vector must have `dimensions` finite components.
     ///   - headroom: Fraction of each dimension's range added on both sides; `nil` picks it
     ///     from the sample size.
     ///   - minimumSampleCount: Below this many vectors the result is
-    ///     ``uniform(dimensions:bound:)`` with a bound of 1.
+    ///     ``uniform(dimensions:bound:)`` with a bound of 1, as it is for a sample without spread.
     public static func fitted(
         to vectors: [[Float]],
         dimensions: Int,
@@ -132,10 +145,16 @@ public struct VectorQuantization: Sendable, Hashable {
         guard minima.allSatisfy(\.isFinite), maxima.allSatisfy(\.isFinite), zip(minima, maxima).allSatisfy({ $0 <= $1 }) else {
             throw SemanticError.invalidVector("the extremes of a sample must be finite, each minimum at most its maximum")
         }
+        // No dimension spreads: identical vectors, or near copies. Ranges fitted to them would
+        // clamp everything that comes later onto them.
+        guard zip(minima, maxima).contains(where: { $1 - $0 >= minimumSampleSpread }) else {
+            return try uniform(dimensions: dimensions)
+        }
         let length = vDSP_Length(dimensions)
 
         // range = max - min, widened; a dimension that barely moves in the sample still gets a
-        // usable step, so a later vector that does move there is not crushed to a constant.
+        // usable step, so a later vector that does move there is not crushed to a constant:
+        // never narrower than a fiftieth of the widest range, nor than the absolute floor.
         var offsets = [Float](repeating: 0, count: dimensions)
         var scales = [Float](repeating: 0, count: dimensions)
         minima.withUnsafeBufferPointer { low in
@@ -152,7 +171,7 @@ public struct VectorQuantization: Sendable, Hashable {
                         vDSP_vsmul(scaleBase, 1, &widening, scaleBase, 1, length)
                         var widest: Float = 0
                         vDSP_maxv(scaleBase, 1, &widest, length)
-                        var floor = max(widest * 0.02, 1e-6)
+                        var floor = max(widest * 0.02, minimumFittedRange)
                         var ceiling = Float.greatestFiniteMagnitude
                         vDSP_vclip(scaleBase, 1, &floor, &ceiling, scaleBase, 1, length)
                         var steps = 2 * codeLimit

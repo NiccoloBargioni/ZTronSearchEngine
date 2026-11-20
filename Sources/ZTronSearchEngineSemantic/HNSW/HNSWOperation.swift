@@ -206,6 +206,24 @@ struct HNSWOperation {
         return count
     }
 
+    /// Orders the entries of `scratch.found` that tie on distance by node number, highest first,
+    /// so that ties are settled the same way everywhere: the most recent node wins. With that,
+    /// a run of identical vectors forms a chain in which every node keeps links from the ones
+    /// inserted after it, instead of the oldest ones hoarding every link.
+    private func settleTies(count: Int) {
+        var index = 1
+        while index < count {
+            let entry = scratch.found[index]
+            var slot = index
+            while slot > 0, scratch.found[slot &- 1].distance == entry.distance, scratch.found[slot &- 1].node < entry.node {
+                scratch.found[slot] = scratch.found[slot &- 1]
+                slot &-= 1
+            }
+            scratch.found[slot] = entry
+            index &+= 1
+        }
+    }
+
     // MARK: Search
 
     /// Finds the nearest live nodes to `query`.
@@ -252,10 +270,17 @@ struct HNSWOperation {
 
     /// Links `node`, whose blocks are allocated and empty, into the graph.
     ///
+    /// On the bottom layer the graph keeps every node reachable: a neighbour whose list is
+    /// pruned never drops the last link a node has, and a node that ends up with no incoming
+    /// link takes a slot in its nearest neighbour's list. Ties on distance go to the most recent
+    /// node, in the search results and in the pruning, so runs of identical vectors link up
+    /// into a chain instead of leaving the latecomers unreachable.
+    ///
     /// - Parameters:
     ///   - level: The top layer of `node`.
     ///   - entry: The entry point of the graph before this insertion, and `top` its level.
     ///   - layer0: Writable storage of the bottom layer; `upper` of the layers above.
+    ///   - inDegree: Per node, how many bottom-layer blocks link to it; kept current here.
     mutating func link(
         node: Int,
         level: Int,
@@ -263,6 +288,7 @@ struct HNSWOperation {
         top: Int,
         layer0: UnsafeMutablePointer<UInt32>,
         upper: UnsafeMutablePointer<UInt32>?,
+        inDegree: UnsafeMutablePointer<UInt32>,
         configuration: HNSWConfiguration
     ) throws {
         let bias = prepare(row: node, into: scratch.weights)
@@ -285,6 +311,7 @@ struct HNSWOperation {
             }
             try searchLayer(bias: bias, level: layer, ef: configuration.efConstruction, excludingDeleted: false)
             let foundCount = drainResults()
+            settleTies(count: foundCount)
 
             let chosenCount = select(
                 from: scratch.found, count: foundCount, limit: configuration.m,
@@ -294,6 +321,7 @@ struct HNSWOperation {
             own[0] = UInt32(chosenCount)
             for index in 0..<chosenCount {
                 own[index &+ 1] = scratch.chosen[index]
+                if layer == 0 { inDegree[Int(scratch.chosen[index])] &+= 1 }
             }
             // `scratch.chosen` is reused while linking back, so walk the node's own block.
             for index in 0..<chosenCount {
@@ -301,13 +329,52 @@ struct HNSWOperation {
                 connect(
                     neighbour, to: node, level: layer,
                     block: mutableBlock(of: neighbour, level: layer, layer0: layer0, upper: upper),
-                    keepsPruned: configuration.keepsPrunedConnections
+                    keepsPruned: configuration.keepsPrunedConnections,
+                    inDegree: layer == 0 ? inDegree : nil
                 )
             }
             // Everything found on this layer seeds the search of the layer below.
             seedCount = foundCount
             layer &-= 1
         }
+
+        // A node every neighbour pruned away would be unreachable: it takes a slot in the list
+        // of its nearest neighbour that can spare one (a link whose target has another).
+        if inDegree[node] == 0 {
+            let own = mutableBlock(of: node, level: 0, layer0: layer0, upper: upper)
+            let count = min(Int(own[0]), graph.width0)
+            var index = 0
+            while index < count {
+                let anchor = Int(own[index &+ 1])
+                index &+= 1
+                if adopt(node, into: mutableBlock(of: anchor, level: 0, layer0: layer0, upper: upper), inDegree: inDegree) { break }
+            }
+        }
+    }
+
+    /// Puts `node` into a full bottom-layer `block` in place of its last link whose target keeps
+    /// another incoming link. `false` when every link in the block is its target's only one.
+    private func adopt(_ node: Int, into block: UnsafeMutablePointer<UInt32>, inDegree: UnsafeMutablePointer<UInt32>) -> Bool {
+        let capacity = graph.width0
+        let count = min(Int(block[0]), capacity)
+        if count < capacity {
+            block[count &+ 1] = UInt32(node)
+            block[0] = UInt32(count &+ 1)
+            inDegree[node] &+= 1
+            return true
+        }
+        var slot = count
+        while slot > 0 {
+            let target = Int(block[slot])
+            if target != node, inDegree[target] >= 2 {
+                inDegree[target] &-= 1
+                block[slot] = UInt32(node)
+                inDegree[node] &+= 1
+                return true
+            }
+            slot &-= 1
+        }
+        return false
     }
 
     @inline(__always)
@@ -375,18 +442,23 @@ struct HNSWOperation {
 
     /// Adds `node` to the links of `neighbour`, pruning the list with the selection heuristic
     /// when it is full.
+    ///
+    /// - Parameter inDegree: On the bottom layer, the in-degrees to keep current; the pruning
+    ///   then never drops a link that is its target's only incoming one.
     private func connect(
         _ neighbour: Int,
         to node: Int,
         level: Int,
         block: UnsafeMutablePointer<UInt32>,
-        keepsPruned: Bool
+        keepsPruned: Bool,
+        inDegree: UnsafeMutablePointer<UInt32>?
     ) {
         let capacity = graph.capacity(level: level)
         let count = min(Int(block[0]), capacity)
         if count < capacity {
             block[count &+ 1] = UInt32(node)
             block[0] = UInt32(count &+ 1)
+            if let inDegree { inDegree[node] &+= 1 }
             return
         }
 
@@ -399,10 +471,12 @@ struct HNSWOperation {
             let candidate = index < count ? Int(block[index &+ 1]) : node
             index &+= 1
             let entry = HNSWEntry(distance: distance(scratch.pivotWeights, bias, to: candidate), node: UInt32(candidate))
-            // Insertion sort, nearest first; equal distances keep their order.
+            // Insertion sort, nearest first; among equal distances the most recent node first.
             var slot = listCount
-            while slot > 0, scratch.pruning[slot &- 1].distance > entry.distance {
-                scratch.pruning[slot] = scratch.pruning[slot &- 1]
+            while slot > 0 {
+                let previous = scratch.pruning[slot &- 1]
+                guard previous.distance > entry.distance || (previous.distance == entry.distance && previous.node < entry.node) else { break }
+                scratch.pruning[slot] = previous
                 slot &-= 1
             }
             scratch.pruning[slot] = entry
@@ -410,9 +484,73 @@ struct HNSWOperation {
         }
 
         let chosenCount = select(from: scratch.pruning, count: listCount, limit: capacity, keepsPruned: keepsPruned)
+        if let inDegree {
+            keepLastLinks(in: block, count: count, chosenCount: chosenCount, node: node, inDegree: inDegree)
+            // Links dropped lose an in-degree, links added gain one.
+            var old = 0
+            while old < count {
+                let target = Int(block[old &+ 1])
+                old &+= 1
+                if !isChosen(target, chosenCount: chosenCount), inDegree[target] > 0 { inDegree[target] &-= 1 }
+            }
+            var new = 0
+            while new < chosenCount {
+                let target = Int(scratch.chosen[new])
+                new &+= 1
+                if !isLinked(target, in: block, count: count) { inDegree[target] &+= 1 }
+            }
+        }
         block[0] = UInt32(chosenCount)
         for slot in 0..<chosenCount {
             block[slot &+ 1] = scratch.chosen[slot]
         }
+    }
+
+    /// Keeps every link of `block` that is its target's only incoming link, in place of the
+    /// lowest-ranked chosen node whose target has another (or of the new node, which finds its
+    /// own link elsewhere). The pathological block whose links are all sole links keeps the
+    /// selection as it is.
+    private func keepLastLinks(
+        in block: UnsafeMutablePointer<UInt32>,
+        count: Int,
+        chosenCount: Int,
+        node: Int,
+        inDegree: UnsafeMutablePointer<UInt32>
+    ) {
+        var old = 0
+        while old < count {
+            let target = Int(block[old &+ 1])
+            old &+= 1
+            guard inDegree[target] == 1, !isChosen(target, chosenCount: chosenCount) else { continue }
+            var slot = chosenCount
+            while slot > 0 {
+                slot &-= 1
+                let evicted = Int(scratch.chosen[slot])
+                if evicted == node || inDegree[evicted] >= 2 {
+                    scratch.chosen[slot] = UInt32(target)
+                    break
+                }
+            }
+        }
+    }
+
+    @inline(__always)
+    private func isChosen(_ target: Int, chosenCount: Int) -> Bool {
+        var index = 0
+        while index < chosenCount {
+            if Int(scratch.chosen[index]) == target { return true }
+            index &+= 1
+        }
+        return false
+    }
+
+    @inline(__always)
+    private func isLinked(_ target: Int, in block: UnsafeMutablePointer<UInt32>, count: Int) -> Bool {
+        var index = 0
+        while index < count {
+            if Int(block[index &+ 1]) == target { return true }
+            index &+= 1
+        }
+        return false
     }
 }

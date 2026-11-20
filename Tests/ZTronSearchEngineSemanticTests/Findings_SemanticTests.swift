@@ -774,6 +774,330 @@ final class Findings_SemanticTests: XCTestCase {
         XCTAssertEqual(compactFitted.quantization, fitted.quantization)
         XCTAssertEqual(compactFitted.codes(at: 7), fitted.codes(at: 7))
     }
+
+    // MARK: - Two-lens verification of 2026-11-20, medium entries
+
+    /// D141 (covered by C2-m03-semantic-04): continuation pieces whose first character is a
+    /// spacing or nonspacing mark, an emoji modifier or a variation selector are continuations.
+    /// (A zero-width joiner is not tested: BERT's text cleaning removes format characters, as the
+    /// reference does, so no word can carry one into the lookup.)
+    func test_D141_continuationPiecesStartingWithAnyMarkOrModifierAreFound() throws {
+        // क U+0915, ##ा U+093E (Mc), ##ि U+093F (Mc); ก U+0E01, ##ั U+0E31 (Mn); 👍 U+1F44D,
+        // ##🏻 U+1F3FB (Sk, an emoji modifier); ☀ U+2600, ##️ U+FE0F (Mn, variation selector 16).
+        let vocabulary = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "क", "##\u{093E}", "##\u{093F}", "ก", "##\u{0E31}", "👍", "##\u{1F3FB}", "☀", "##\u{FE0F}"]
+        let cased = try WordPieceTokenizer(vocabulary: vocabulary, options: .init(lowercase: false))
+        let reference = ReferenceWordPiece(vocabulary: vocabulary)
+        let words: [(String, [Int32])] = [
+            ("क\u{093E}", [4, 5]), ("क\u{093F}", [4, 6]), ("ก\u{0E31}", [7, 8]), ("👍\u{1F3FB}", [9, 10]), ("☀\u{FE0F}", [11, 12]),
+        ]
+        for (word, expected) in words {
+            XCTAssertEqual(cased.tokenize(word), expected, "'\(word)'")
+            XCTAssertEqual(cased.tokenize(word), reference.tokenize(word, lowercase: false), "'\(word)' against the reference")
+        }
+        // The same through a tokenizer.json read from disk.
+        let entries = vocabulary.enumerated().map { #""\#($0.element)": \#($0.offset)"# }.joined(separator: ",")
+        let json = #"""
+        {"normalizer": {"type": "BertNormalizer", "clean_text": true, "handle_chinese_chars": true, "strip_accents": false, "lowercase": false},
+         "pre_tokenizer": {"type": "BertPreTokenizer"},
+         "post_processor": {"type": "BertProcessing", "sep": ["[SEP]", 3], "cls": ["[CLS]", 2]},
+         "model": {"type": "WordPiece", "unk_token": "[UNK]", "continuing_subword_prefix": "##", "vocab": {\#(entries)}}}
+        """#
+        let directory = try TemporaryDirectory()
+        try Data(json.utf8).write(to: directory.file("tokenizer.json"))
+        let loaded = try TokenizerLoader.load(from: directory.url)
+        for (word, expected) in words {
+            XCTAssertEqual(loaded.tokenize(word), expected, "'\(word)' from tokenizer.json")
+        }
+    }
+
+    /// D169: items whose vectors are identical, or nearly so, inserted together, stay reachable:
+    /// every live node keeps an incoming link on the bottom layer, and a search for their vector
+    /// returns all of them. The audited pruning treated equal distances as diverse and placed
+    /// the new node last among them, so runs of identical rows left nodes no search could reach.
+    func test_D169_identicalVectorsInsertedTogetherStayReachable() async throws {
+        let dimensions = 32
+        var generator = SeededGenerator(seed: 99)
+        let duplicate = generator.unitVector(dimensions)
+        func inDegrees(_ index: HNSWIndex) async -> [Int] {
+            let nodeCount = await index.nodeCount
+            var degrees = [Int](repeating: 0, count: nodeCount)
+            for node in 0..<nodeCount {
+                for neighbour in await index.neighbours(ofRow: node, level: 0) { degrees[neighbour] += 1 }
+            }
+            return degrees
+        }
+        func check(_ entries: [(SearchableID, [Float])], query: [Float], label: String) async throws {
+            let store = try QuantizedVectorStore.build(from: entries, modelID: "m", dimensions: dimensions)
+            let index = try await HNSWIndex.build(over: store)
+            try await index.validateGraph()
+            let wanted = entries.filter { $0.0.rawValue.hasPrefix("dup-") }.count
+            let exact = try await index.exhaustiveSearch(query, limit: wanted)
+            let approximate = try await index.search(query, limit: wanted, efSearch: 4_096)
+            let exactDuplicates = exact.filter { $0.id.rawValue.hasPrefix("dup-") }.count
+            let foundDuplicates = approximate.filter { $0.id.rawValue.hasPrefix("dup-") }.count
+            XCTAssertEqual(foundDuplicates, exactDuplicates, "\(label): every item holding the query vector is found")
+            let degrees = await inDegrees(index)
+            let orphans = degrees.enumerated().filter { $0.offset > 0 && $0.element == 0 }.count
+            XCTAssertEqual(orphans, 0, "\(label): every node but the first has an incoming link on the bottom layer")
+        }
+
+        // 600 random vectors, then 200 identical ones.
+        var consecutive: [(SearchableID, [Float])] = []
+        for index in 0..<600 { consecutive.append((SearchableID("random-\(index)"), generator.unitVector(dimensions))) }
+        for index in 0..<200 { consecutive.append((SearchableID("dup-\(index)"), duplicate)) }
+        try await check(consecutive, query: duplicate, label: "consecutive")
+        // Nothing but identical vectors.
+        try await check((0..<200).map { (SearchableID("dup-\($0)"), duplicate) }, query: duplicate, label: "only duplicates")
+        // Interleaved with random ones.
+        var interleaved: [(SearchableID, [Float])] = []
+        for index in 0..<600 {
+            interleaved.append((SearchableID("random-\(index)"), generator.unitVector(dimensions)))
+            if index % 3 == 0 { interleaved.append((SearchableID("dup-\(index / 3)"), duplicate)) }
+        }
+        try await check(interleaved, query: duplicate, label: "interleaved")
+        // Nearly identical: the same vector with a little noise.
+        var near: [(SearchableID, [Float])] = []
+        for index in 0..<600 { near.append((SearchableID("random-\(index)"), generator.unitVector(dimensions))) }
+        for index in 0..<200 {
+            var vector = duplicate
+            for dimension in 0..<dimensions { vector[dimension] += (generator.unit() - 0.5) * 0.002 }
+            VectorKernels.normalize(&vector)
+            near.append((SearchableID("dup-\(index)"), vector))
+        }
+        try await check(near, query: duplicate, label: "near-identical")
+
+        // Through the public entry point: items sharing an embedding text share a vector, and a
+        // request for more than is stored returns everything, once.
+        let provider = FakeEmbeddingProvider(dimensions: 64)
+        let index = try SemanticIndex(provider: provider)
+        var vectors: [SearchableID: [Float]] = [:]
+        for item in 0..<300 { vectors[SearchableID(String(format: "item-%03d", item))] = generator.unitVector(64) }
+        let shared = FakeEmbeddingProvider.embed("image Screenshot", dimensions: 64)
+        for shot in 0..<120 { vectors[SearchableID(String(format: "screenshot-%03d", shot))] = shared }
+        try await index.upsert(vectors)
+        let everything = try await index.nearest(to: shared, limit: 1_000)
+        XCTAssertEqual(everything.count, 420, "a request for more than is stored returns everything")
+        XCTAssertEqual(Set(everything.map(\.id)).count, 420)
+        XCTAssertEqual(everything.filter { $0.id.rawValue.hasPrefix("screenshot-") }.count, 120)
+    }
+
+    /// D170 (covered by C2-m03-semantic-05): what the index holds after a failed batch is what
+    /// its bookkeeping knows, so neither the refit nor a locale switch drops vectors later.
+    func test_D170_aFailedBatchLeavesTheBookkeepingConsistentWithTheIndex() async throws {
+        let dimensions = 16
+        var generator = SeededGenerator(seed: 170)
+        func batch(_ prefix: String, _ count: Int) -> [SearchableID: [Float]] {
+            var result: [SearchableID: [Float]] = [:]
+            for index in 0..<count { result[SearchableID("\(prefix)-\(index)")] = generator.unitVector(dimensions) }
+            return result
+        }
+        // A runtime set: a cancelled upsert, then the upsert that crosses the sample count.
+        let index = try SemanticIndex(provider: FakeEmbeddingProvider(dimensions: dimensions))
+        try await index.upsert(batch("a", 10))
+        let cancelled = batch("b", 200)
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await index.upsert(cancelled)
+        }
+        do {
+            try await task.value
+            XCTFail("a cancelled upsert throws")
+        } catch is CancellationError {}
+        let afterCancel = await index.count
+        let bPresent = await index.contains("b-0")
+        try await index.upsert(batch("c", 250))
+        let afterRefit = await index.count
+        let bStill = await index.contains("b-0")
+        XCTAssertEqual(afterRefit, afterCancel + 250, "vectors the index held before the refit survive it")
+        XCTAssertEqual(bStill, bPresent, "an item that held a vector does not lose it to an unrelated upsert")
+
+        // A catalog: a cancelled upsert, then a locale switch.
+        let directory = try TemporaryDirectory()
+        let shipped = batch("item", 50).sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+        for name in ["vectors", "vectors.it"] {
+            let store = try QuantizedVectorStore.build(from: shipped, modelID: "fake-embedding-v1", dimensions: dimensions, quantization: .uniform(dimensions: dimensions))
+            try await HNSWIndex.build(over: store).write(vectorsTo: directory.file("\(name).ztvec"), graphTo: directory.file("\(name).zthnsw"))
+        }
+        let discovered = try await VectorSetCatalog.discover(in: directory.url)
+        let localized = try await SemanticIndex(provider: FakeEmbeddingProvider(dimensions: dimensions), catalog: try XCTUnwrap(discovered), languageTag: "en")
+        let runtime = batch("rt", 200)
+        let switching = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await localized.upsert(runtime)
+        }
+        _ = try? await switching.value
+        let before = await localized.count
+        let heldBefore = await localized.contains("rt-0")
+        await localized.setLocale("it")
+        let tag = await localized.activeLanguageTag
+        XCTAssertEqual(tag, "it")
+        let after = await localized.count
+        let heldAfter = await localized.contains("rt-0")
+        XCTAssertEqual(after, before, "vectors held at runtime follow a locale switch")
+        XCTAssertEqual(heldAfter, heldBefore)
+    }
+
+    /// D171 (covered by C2-m03-semantic-03): a huge limit returns everything and costs memory in
+    /// proportion to the index, not to the limit.
+    func test_D171_aHugeLimitReturnsEverythingWithoutGrowingTheWorkspace() async throws {
+        var generator = SeededGenerator(seed: 171)
+        let entries = (0..<20).map { (SearchableID("v\($0)"), generator.unitVector(16)) }
+        let semantic = try SemanticIndex(provider: FakeEmbeddingProvider(dimensions: 16))
+        try await semantic.upsert(Dictionary(uniqueKeysWithValues: entries))
+        let everything = try await semantic.nearest(to: entries[0].1, limit: Int.max)
+        XCTAssertEqual(everything.count, 20)
+        let index = try await HNSWIndex.build(over: QuantizedVectorStore.build(from: entries, modelID: "m", dimensions: 16))
+        let hits = try await index.search(entries[0].1, limit: 10_000_000)
+        XCTAssertEqual(hits.count, 20)
+        let scratch = await index.scratchEntryCapacity
+        XCTAssertLessThan(scratch, 20_000, "scratch for a 20-node index after a 10,000,000 limit: \(scratch) entries")
+    }
+
+    /// D172: a vector file whose id-offset table is not ascending, points past the id blob, or
+    /// whose sorted ordinals are out of range, repeated or unsorted, is refused at open as
+    /// `corruptFile`. The audited decoder checked the last offset only; lookups then missed and
+    /// the first `encoded()` trapped.
+    func test_D172_aDamagedIDTableIsRefusedAtOpen() async throws {
+        let directory = try TemporaryDirectory()
+        var generator = SeededGenerator(seed: 172)
+        let entries: [(SearchableID, [Float])] = ["a", "b", "c"].map { (SearchableID($0), generator.unitVector(8)) }
+        let honest = directory.file("honest.ztvec")
+        try await QuantizedVectorStore.build(from: entries, modelID: "m", dimensions: 8).write(to: honest)
+        let bytes = try Data(contentsOf: honest)
+        // Header 56, model id "m" padded to 8, offsets and scales (2 x 8 x 4), one tombstone word;
+        // then the id offsets [0, 1, 2, 3], the blob "abc" padded to 8, the sorted ordinals.
+        let idOffsetsAt = 56 + 8 + 64 + 8
+        let sortedAt = idOffsetsAt + 16 + 8
+        XCTAssertEqual((0..<4).map { bytes.uint32(at: idOffsetsAt + 4 * $0) }, [0, 1, 2, 3], "layout")
+        XCTAssertEqual((0..<3).map { bytes.uint32(at: sortedAt + 4 * $0) }, [0, 1, 2], "layout")
+
+        func refused(_ patch: (inout Data) -> Void, _ message: String) throws {
+            var damaged = bytes
+            patch(&damaged)
+            let url = directory.file("damaged-\(UUID().uuidString).ztvec")
+            try damaged.write(to: url)
+            XCTAssertThrowsError(try QuantizedVectorStore.open(url), message) { error in
+                guard case SemanticError.corruptFile = error else { return XCTFail("\(message): unexpected \(error)") }
+            }
+        }
+        try refused({ $0.setUInt32(3, at: idOffsetsAt + 4) }, "non-monotonic offsets [0, 3, 2, 3]")
+        try refused({ $0.setUInt32(9, at: idOffsetsAt + 8) }, "an offset past the blob")
+        try refused({ $0.setUInt32(1, at: idOffsetsAt) }, "a first offset that is not 0")
+        try refused({ $0.setUInt32(7, at: sortedAt + 4) }, "a sorted ordinal beyond the rows")
+        try refused({ $0.setUInt32(0, at: sortedAt + 4) }, "a sorted ordinal twice")
+        try refused({ $0.setUInt32(2, at: sortedAt); $0.setUInt32(0, at: sortedAt + 8) }, "sorted ordinals out of id order")
+        XCTAssertNoThrow(try QuantizedVectorStore.open(honest))
+    }
+
+    /// D173 (covered by C2-m03-semantic-08): two spellings of one id are one row, through upsert,
+    /// search, removal and build.
+    func test_D173_normalizationFormsOfAnIDAreOneRow() async throws {
+        let composed = SearchableID("caf\u{E9}")
+        let decomposed = SearchableID("cafe\u{301}")
+        var generator = SeededGenerator(seed: 173)
+        let v1 = generator.unitVector(16), v2 = generator.unitVector(16), v3 = generator.unitVector(16)
+        let index = try SemanticIndex(provider: FakeEmbeddingProvider(dimensions: 16))
+        try await index.upsert([composed: v1, "other": v2])
+        try await index.upsert([decomposed: v3])
+        var count = await index.count
+        XCTAssertEqual(count, 2)
+        let matches = try await index.nearest(to: v3, limit: 5)
+        XCTAssertEqual(matches.count, 2)
+        XCTAssertEqual(matches.filter { $0.id == composed }.count, 1, "one row for the id, whatever its spelling")
+        await index.remove([composed])
+        let stillThere = await index.contains(decomposed)
+        XCTAssertFalse(stillThere)
+        let afterRemoval = try await index.nearest(to: v1, limit: 5)
+        XCTAssertFalse(afterRemoval.contains { $0.id == composed }, "the old vector is not served after the removal")
+        count = await index.count
+        XCTAssertEqual(count, 1)
+        // A build with both spellings keeps one row, found under either.
+        let built = try QuantizedVectorStore.build(from: [(composed, v1), (decomposed, v3)], modelID: "m", dimensions: 16)
+        XCTAssertEqual(built.count, 1)
+        XCTAssertTrue(built.contains(composed))
+        XCTAssertTrue(built.contains(decomposed))
+    }
+
+    /// D174 (covered by C2-m03-semantic-02): a wider quantization is refused before a code is
+    /// written.
+    func test_D174_aWiderQuantizationIsRefusedBeforeEncoding() {
+        var generator = SeededGenerator(seed: 174)
+        let entries = (0..<4).map { (SearchableID("v\($0)"), generator.unitVector(16)) }
+        assertThrows(.dimensionMismatch(expected: 16, found: 384)) {
+            try QuantizedVectorStore.build(from: entries, modelID: "m", dimensions: 16, quantization: .uniform(dimensions: 384))
+        }
+        XCTAssertNoThrow(try QuantizedVectorStore.build(from: entries, modelID: "m", dimensions: 16, quantization: .uniform(dimensions: 16)))
+    }
+
+    /// D175: a sample without spread cannot be fitted; it keeps the uniform range, and a
+    /// dimension that never moves in a sample gets a range suited to unit vectors. The audited
+    /// fit collapsed the ranges of 300 identical vectors to a step of 4e-9, clamping every later
+    /// vector to the sample.
+    func test_D175_aSampleWithoutSpreadKeepsTheUniformRange() async throws {
+        let same: [Float] = [0.5, 0.5, 0.5, 0.5]
+        let identical = try VectorQuantization.fitted(to: Array(repeating: same, count: 300), dimensions: 4)
+        XCTAssertEqual(identical, try VectorQuantization.uniform(dimensions: 4), "no spread to fit: the uniform range")
+        XCTAssertEqual(try identical.decode(identical.encode([-0.5, 0.5, 0.5, 0.5]))[0], -0.5, accuracy: 0.01)
+
+        var generator = SeededGenerator(seed: 175)
+        var vectors = (0..<300).map { _ in generator.unitVector(16) }
+        for index in vectors.indices { vectors[index][3] = 0.25 }
+        let fitted = try VectorQuantization.fitted(to: vectors, dimensions: 16)
+        let range = fitted.range(dimension: 3)
+        XCTAssertGreaterThanOrEqual(range.upperBound - range.lowerBound, 0.25 - 1e-6, "a dimension that never moved still has a range suited to unit vectors")
+        XCTAssertEqual(try fitted.decode(fitted.encode(vectors[0]))[3], 0.25, accuracy: 1e-3)
+
+        // Through SemanticIndex: 300 items sharing one vector, then 500 distinct ones, which are
+        // stored as themselves instead of being crushed onto the shared vector.
+        let dimensions = 64
+        let index = try SemanticIndex(provider: FakeEmbeddingProvider(dimensions: dimensions))
+        let shared = generator.unitVector(dimensions)
+        var first: [SearchableID: [Float]] = [:]
+        for item in 0..<300 { first[SearchableID("same-\(item)")] = shared }
+        try await index.upsert(first)
+        var later: [SearchableID: [Float]] = [:]
+        for item in 0..<500 { later[SearchableID("later-\(item)")] = generator.unitVector(dimensions) }
+        try await index.upsert(later)
+        var worst: Float = 1
+        for item in stride(from: 0, to: 500, by: 10) {
+            let id = SearchableID("later-\(item)")
+            let stored = await index.vector(for: id)
+            worst = min(worst, VectorKernels.dot(try XCTUnwrap(stored), later[id]!))
+        }
+        XCTAssertGreaterThanOrEqual(worst, 0.99, "later vectors are stored as themselves")
+    }
+
+    /// D181: a batch with one malformed vector keeps its valid vectors through the lenient
+    /// `upsertValid`, which reports the refused ids; the strict `upsert` of core's boundary stays
+    /// all or nothing. The audited index only had the strict form, so one bad item cost a whole
+    /// context its semantic channel.
+    func test_D181_oneMalformedVectorDoesNotCostTheBatchItsVectors() async throws {
+        let dimensions = 64
+        var generator = SeededGenerator(seed: 181)
+        var vectors: [SearchableID: [Float]] = [:]
+        for item in 0..<50 { vectors[SearchableID("item-\(item)")] = generator.unitVector(dimensions) }
+        vectors["narrow"] = generator.unitVector(32)
+        vectors["zero"] = [Float](repeating: 0, count: dimensions)
+        let index = try SemanticIndex(provider: FakeEmbeddingProvider(dimensions: dimensions))
+
+        let refused = try await index.upsertValid(vectors)
+        XCTAssertEqual(Set(refused.keys), ["narrow", "zero"])
+        XCTAssertTrue(refused["narrow"]?.contains("32 dimensions") ?? false, "\(refused)")
+        XCTAssertTrue(refused["zero"]?.contains("direction") ?? false, "\(refused)")
+        let count = await index.count
+        XCTAssertEqual(count, 50, "the valid vectors are stored")
+        let best = try await index.nearest(to: vectors["item-7"]!, limit: 1)
+        XCTAssertEqual(best.first?.id, "item-7")
+        // A clean batch refuses nothing.
+        let clean = try await index.upsertValid(["more": generator.unitVector(dimensions)])
+        XCTAssertTrue(clean.isEmpty)
+
+        // The strict form of the boundary is all or nothing, as documented.
+        let strict = try SemanticIndex(provider: FakeEmbeddingProvider(dimensions: dimensions))
+        await assertThrowsAsync(.dimensionMismatch(expected: dimensions, found: 32)) { try await strict.upsert(vectors) }
+        let nothing = await strict.count
+        XCTAssertEqual(nothing, 0)
+    }
 }
 
 /// A stand-in model that holds `ballast` bytes of touched memory, the way weights expanded at
@@ -854,6 +1178,14 @@ private extension Data {
 
     mutating func setWord(_ value: UInt64, at offset: Int) {
         replaceSubrange(offset..<(offset + 8), with: Swift.withUnsafeBytes(of: value.littleEndian) { Array($0) })
+    }
+
+    func uint32(at offset: Int) -> UInt32 {
+        UInt32(littleEndian: withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self) })
+    }
+
+    mutating func setUInt32(_ value: UInt32, at offset: Int) {
+        replaceSubrange(offset..<(offset + 4), with: Swift.withUnsafeBytes(of: value.littleEndian) { Array($0) })
     }
 }
 
