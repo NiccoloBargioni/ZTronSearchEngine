@@ -102,6 +102,8 @@ struct ByteReader {
         var shift: UInt64 = 0
         while true {
             let next = try byte()
+            // The tenth byte may carry one bit; anything above it does not fit 64 bits.
+            if shift == 63 && next > 1 { throw SearchError.corruptIndex("varint overflow") }
             result |= UInt64(next & 0x7F) << shift
             if next & 0x80 == 0 { return result }
             shift += 7
@@ -109,9 +111,16 @@ struct ByteReader {
         }
     }
 
+    /// A length or an element count: a varint that cannot exceed the bytes left in the buffer,
+    /// because every element takes at least one byte. Never converted with a trapping `Int(_:)`.
+    mutating func count() throws -> Int {
+        let value = try varint()
+        guard value <= UInt64(buffer.count - offset) else { throw SearchError.corruptIndex("a count overruns its section") }
+        return Int(value)
+    }
+
     mutating func string() throws -> String {
-        let length = Int(try varint())
-        guard length >= 0, offset + length <= buffer.count else { throw SearchError.corruptIndex("string overruns its section") }
+        let length = try count()
         defer { offset += length }
         return String(decoding: UnsafeRawBufferPointer(rebasing: buffer[offset..<(offset + length)]), as: UTF8.self)
     }
@@ -121,7 +130,10 @@ struct ByteReader {
     }
 }
 
-/// Unchecked varint decoding for the scoring loops. The segment was validated when it was opened.
+/// Varint decoding for the scoring loops: no bounds check per byte, but never more than the
+/// five bytes a `UInt32` takes, so a run of continuation bytes in a corrupt payload cannot walk
+/// off the segment. The offset tables were validated when the segment was opened; the values a
+/// payload decodes to (document and term ordinals) are checked by the loops that index with them.
 @inline(__always)
 func readVarint(_ pointer: UnsafePointer<UInt8>, _ offset: inout Int) -> UInt32 {
     var byte = pointer[offset]
@@ -133,9 +145,25 @@ func readVarint(_ pointer: UnsafePointer<UInt8>, _ offset: inout Int) -> UInt32 
         byte = pointer[offset]
         offset += 1
         result |= UInt32(byte & 0x7F) << shift
-        if byte < 0x80 { return result }
+        if byte < 0x80 || shift >= 28 { return result }
         shift += 7
     }
+}
+
+/// Bounded varint decoding for the posting headers: `nil` when the value would run past `end`.
+@inline(__always)
+func readVarint(_ pointer: UnsafePointer<UInt8>, _ offset: inout Int, before end: Int) -> UInt32? {
+    var result: UInt32 = 0
+    var shift: UInt32 = 0
+    while offset < end {
+        let byte = pointer[offset]
+        offset += 1
+        result |= UInt32(byte & 0x7F) << shift
+        if byte < 0x80 { return result }
+        shift += 7
+        if shift > 28 { return nil }
+    }
+    return nil
 }
 
 /// A growable bitset over document ordinals.

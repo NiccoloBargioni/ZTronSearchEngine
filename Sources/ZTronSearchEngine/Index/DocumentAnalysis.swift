@@ -242,13 +242,13 @@ enum DocumentCodec {
         let title = try reader.optionalString()
         let text = try reader.string()
         var keywords: [String] = []
-        for _ in 0..<Int(try reader.varint()) { keywords.append(try reader.string()) }
+        for _ in 0..<(try reader.count()) { keywords.append(try reader.string()) }
         let caption = try reader.optionalString()
         let ocrText = try reader.optionalString()
         var alt: [String] = []
-        for _ in 0..<Int(try reader.varint()) { alt.append(try reader.string()) }
+        for _ in 0..<(try reader.count()) { alt.append(try reader.string()) }
         var filters: [FilterRecord] = []
-        for _ in 0..<Int(try reader.varint()) {
+        for _ in 0..<(try reader.count()) {
             let key = try reader.string()
             filters.append(FilterRecord(key: key, value: try reader.string()))
         }

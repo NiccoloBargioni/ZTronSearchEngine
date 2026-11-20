@@ -127,6 +127,8 @@ enum SegmentMerger {
                     var document = -1
                     while offset < end {
                         document += Int(readVarint(view.postings, &offset))
+                        // A corrupt list stops at its first ordinal past the documents.
+                        guard UInt(bitPattern: document) < UInt(mapping.count) else { break }
                         let frequency = readVarint(view.postings, &offset)
                         let mapped = mapping[document]
                         guard mapped != dead else { continue }
@@ -225,6 +227,7 @@ enum SegmentMerger {
                 var ordinal = 0
                 while offset < end {
                     ordinal += Int(readVarint(view.trigramPostings, &offset))
+                    guard ordinal < termMap.count else { break }
                     let mapped = termMap[ordinal]
                     if mapped != dead { terms.append(mapped) }
                 }
