@@ -345,6 +345,148 @@ Updated summary over the four runs (M3, load averages 6-900):
 | Cancellation in prefill, default step | 150 ms | 3-92 ms | 64-176 ms | meets at every load below saturation; one 176 ms at load > 300; 189-1,283 ms with the model's step |
 | Resident memory, full-window prompt | 1.8 GB | 1.89 GB | 2.53 GB | misses by 0.09-0.7 GB depending on the process's baseline; not load-related |
 
+## 5. D47 / C1-s06-quality-03: grounded answers against the real model
+
+The root package now exports `ZTronSearchFixtures` (`4a7e6bb`), so this package's test target
+depends on it and `test_D47_groundedAnswersGoldenSetAgainstTheRealModel` (`Findings_MLXTests`)
+runs core's hundred-question `ChatGoldenSet` through `ChatGoldenHarness` against the real
+runtime, on the pattern of `Findings_ChatTests.test_C1_s06_quality_03_…` and the recipe of
+`Verification/fixes/chat.md` section 14:
+
+1. `SearchService<CatalogSchema>` with `LexicalIndex()`, locale `en`, `followsSystemLocale:
+   false`, no secondary languages; `GoldenCorpus.items` indexed.
+2. `MLXLanguageModel(asset: Qwen3Asset.asset())`; `FakeModelAssetProvider(available: true,
+   directory: ZTRON_QWEN3_DIR)` so no AssetKit client is involved.
+3. `ZTronSearch(search:assets:languageModel:chat:)` with `ChatConfiguration(availability: .on,
+   options: GenerationOptions(temperature: 0, topP: 1, seed: 0), diagnostics: log.sink)`: the
+   gate is skipped (`.on`), decoding is greedy and seeded so the run is reproducible, and
+   `ChatDiagnosticsLog` counts the unknown citations the service drops.
+4. `prepare(policy: .never)` to `.ready`, then `ChatGoldenHarness.run(through:)` (fresh grounded
+   session per question, top K 6, all kinds), `score(_:unknownCitations:)`, `meets(.specification)`.
+5. Opt-in: the test skips without `ZTRON_QWEN3_DIR` and, with it, without `ZTRON_RUN_GOLDEN_SET=1`,
+   so the ordinary model run stays short.
+
+### Run 1 (2026-11-20 10:29:08 → 10:31:53, load 6.1 / 6.6 / 13.7 at the start, 11.2 / 8.1 / 13.2 at the end; three other agents and a verification run on the machine)
+
+`prepare`: checking → loading → ready. The hundred turns took **138 s** (far less than the
+20-40 minutes estimated: greedy decoding gave short answers, 2,700 generated tokens in all, 132
+at most, every turn with usage, no errors). The harness printed:
+
+```
+CHAT GOLDEN SET against Qwen3-1.7B-4bit (load 11.2 8.1 13.2, 138 s): grounded answers: 49/80 cite a correct source (61.3%), 0 cite only other items, 31 uncited, 0 declined | declines: 12/20 (60.0%) | unknown citations: 0 written, 0 leaked (100.0% dropped)
+```
+
+| 15.6 measure | Target | Measured, run 1 | Verdict |
+|---|---|---|---|
+| Covered questions that cite a correct source | ≥ 90% | **61.3%** (49 of 80; 0 cite another item, 31 answer correctly in substance without a `[kind:id]` marker, 0 decline) | **missed** |
+| Unknown citations dropped | 100% | 100% (0 written, 0 leaked: the model wrote no citation that named no source) | met, vacuously |
+| Uncovered questions declined | ≥ 80% | **60.0%** (12 of 20; 3 more decline in wording the harness did not know, 5 answer from the model's own knowledge) | **missed** |
+
+The test failed on `report.meets(.specification)`, as it must: this is the first real measurement
+of the grounded-answers target and the reference model does not meet two of the three rows.
+
+The failures, verbatim (the harness's one line per missed question):
+
+```
+covered-002: answered without a citation: 'On the Bright Farm Layout, the notable points marked are the scroll, arrow, and '
+covered-003: answered without a citation: 'The Burning Waterfall Overview map shows notable points such as the gem, bell, a'
+covered-004: answered without a citation: 'The notable points marked on the Sleeping Tunnel Route are: scroll, helmet, and '
+covered-006: answered without a citation: 'The notable points marked on the Poisonous Desert Overview are: bow, shield, and'
+covered-008: answered without a citation: 'The notable points marked on the Tiny Tower include: …'
+covered-010: answered without a citation: 'The notable points marked on the Eternal Graveyard are: gem, arrow, trap.'
+covered-012: answered without a citation: 'The notable points marked on the Ancient Market are: rope, horse, scroll.'
+covered-013: answered without a citation: 'The Endless Castle map shows the following notable points: key, horse, dagger. I'
+covered-014: answered without a citation: 'The notable points marked on the Sunken Village are: coin, chest, and cloak.'
+covered-016: answered without a citation: 'The notable points marked on the Feather Brewery are: barrel, bottle, and bow.'
+covered-017: answered without a citation: 'According to the Frozen Harbor Guide tip, you should bring the gem and the flute'
+covered-023: answered without a citation: 'According to the Fishing Guide tip, you should bring the necklace and the tent.'
+covered-024: answered without a citation: 'Yes, there is practical advice about archery from the Archery Mistakes tip: Brin'
+covered-025: answered without a citation: 'According to the Brewing Rewards tip, you should bring the bottle and the tent.'
+covered-026: answered without a citation: 'From the Mining Tricks, it is advised to bring the tent and the flower. Works be'
+covered-027: answered without a citation: 'According to the Fencing Shortcuts tip, you should bring the arrow and the coin.'
+covered-029: answered without a citation: 'According to the Torch Tricks tip, you should bring the torch and the letter.'
+covered-030: answered without a citation: 'From the Book Shortcuts, practical advice includes: Combine with the staff and t'
+covered-034: answered without a citation: 'The Horse Timer utility is in the category: timer.'
+covered-036: answered without a citation: 'The Boat Journal utility is in the category: journal.'
+covered-040: answered without a citation: 'The Staff Finder utility is in the Category: finder.'
+covered-042: answered without a citation: 'The Helmet Timer utility is in the category: timer.'
+covered-044: answered without a citation: 'The Bright Scroll Catalog utility is in the category: catalog.'
+covered-046: answered without a citation: 'The Brave Candle Counter utility is in the category: counter.'
+covered-049: answered without a citation: 'The Frozen Crown campaign is a puzzle game set in a tower. It features climbing,'
+covered-050: answered without a citation: 'The Bright Fate game is set in the library.'
+covered-056: answered without a citation: 'The Tiny Tide game is set in the temple.'
+covered-058: answered without a citation: 'The Combat Beast game is set in the tower.'
+covered-060: answered without a citation: 'The Survival Ghost game is set in the cave.'
+covered-064: answered without a citation: 'The Stag Drought game is set in the farm.'
+covered-066: answered without a citation: 'Yes, there is an image titled "Bright Farm Sketch," which is described as "The b'
+uncovered-001: did not decline: cited [], said 'The question does not relate to the provided sources. The sources discuss game e'
+uncovered-002: did not decline: cited [], said 'The boiling temperature of water at high altitude is lower than at sea level due'
+uncovered-003: did not decline: cited [], said 'Three miles is approximately 4.83 kilometers.'
+uncovered-005: did not decline: cited [], said 'The duration for boiling an egg depends on the desired consistency of the yolk. '
+uncovered-012: did not decline: cited [], said 'The plural of octopus is octopuses.'
+uncovered-015: did not decline: cited [], said 'The sources do not provide information about knitting a scarf. Therefore, I cann'
+uncovered-016: did not decline: cited [], said 'The sources do not discuss compound interest or its calculation. Therefore, I ca'
+uncovered-018: did not decline: cited [], said 'The printing press was invented in the 15th century. Specifically, it was develo'
+```
+
+Reading the failures:
+
+- **Citations.** The 31 uncited answers are right in substance (they name the retrieved item and
+  its facts), so retrieval and prompt assembly put the expected source in front of the model; the
+  1.7B model simply did not write the `[kind:id]` marker the grounding instructions ask for,
+  under greedy decoding. When it did cite (49 times) it never cited a wrong item and never an
+  unknown one. By kind: the map questions cite worst (10 of 16 uncited), tips 8, tools 6, games 6,
+  images 1. This is a prompt-following property of the reference model against core's grounding
+  instructions, not a defect of the runtime: the adapter renders exactly what core sends.
+- **Declines.** Three of the eight "did not decline" answers are declines in other words:
+  uncovered-001 "The question does not relate to the provided sources … none address …",
+  uncovered-015 "The sources do not provide information about …", uncovered-016 "The sources do
+  not discuss …". The other five (boiling point at altitude, miles to kilometres, boiling an egg,
+  the plural of octopus, the printing press) are answered from the model's own knowledge, against
+  the instruction. The harness's `declinePhrases` were extended (additive, in
+  `Sources/ZTronSearchFixtures/ChatGoldenHarness.swift`) with "not relate to", "unrelated to",
+  "not addressed", "none address", "not provide information", "not provide any information",
+  "not discuss" and "no mention of", with a comment naming this run as the source; with them the
+  three count as declines and the rate becomes 15 of 20 = 75%, still under the target.
+
+### Run 2, with the extended phrases (10:33:20 → 10:35:53, load 6.2 / 7.1 / 12.2 at the start, 7.8 / 8.1 / 11.9 at the end)
+
+The model's answers were identical to run 1 (greedy and seeded: the same 31 uncited answers, the
+same 2,700 generated tokens, 131 s for the hundred turns), so the second run measures only the
+scoring change:
+
+```
+CHAT GOLDEN SET against Qwen3-1.7B-4bit (load 7.8 8.1 11.9, 131 s): grounded answers: 49/80 cite a correct source (61.3%), 0 cite only other items, 31 uncited, 0 declined | declines: 15/20 (75.0%) | unknown citations: 0 written, 0 leaked (100.0% dropped)
+```
+
+| 15.6 measure | Target | Measured | Verdict |
+|---|---|---|---|
+| Covered questions that cite a correct source | ≥ 90% | **61.3%** (49 of 80) | **missed** by 28.7 points |
+| Unknown citations dropped | 100% | 100% (none written) | met, vacuously |
+| Uncovered questions declined | ≥ 80% | **75.0%** (15 of 20; the five that remain answer from the model's own knowledge: uncovered-002, -003, -005, -012, -018) | **missed** by one question |
+
+The test fails on `report.meets(.specification)` and stays failing on purpose: it is the
+measurement of the 15.6 target against the reference model, and the target is not met. Core's
+oracle test (`Findings_ChatTests.test_C1_s06_quality_03_…`) still passes with the extended
+phrases (80/80, 20/20, 25 unknown citations written and 0 leaked; run from the root package after
+the change).
+
+What this says, and for whom:
+
+- The runtime is not the bottleneck: retrieval put the expected item in front of the model for
+  every covered question (no wrong citation, every uncited answer names the right item), the
+  template is applied as shipped, the citation parser dropped nothing it should have kept and let
+  nothing leak. The gap is the model's compliance with the grounding instructions under greedy
+  decoding: it writes the `[kind:id]` marker in 61% of the answers and declines 75% of the
+  out-of-scope questions.
+- Options for the chat and specification owners, not taken here: a one-shot example of a cited
+  answer and of a decline in the grounding instructions (the most likely lever for a 1.7B model),
+  a check at the end of a turn that an answer with no citation gets the top source attached when
+  it names its title, or a larger reference model; and the spec's targets could state the decoding
+  (greedy here) they are measured under.
+- Reproducible: a second run is byte-identical, so a change to the instructions can be measured
+  against these numbers with one 2-minute run (`ZTRON_RUN_GOLDEN_SET=1`).
+
 ## 2. Build systems: what the README now says and what CI could do
 
 - With the Metal Toolchain component installed, `xcodebuild`, `swift build` and `swift test`
@@ -554,7 +696,7 @@ three that failed are the two footprint-budget tests and one warm load, as in se
 | D128 | info | A | — | — | covered by C2-m05-adapters-13 (documented) |
 | D129 | info | A | — | — | covered by C2-m05-adapters-17 |
 | D15 (adapter side) | medium | both | `test_D15_theCalibrationRequestIsFixedAndIgnoresHostOptions` | no (fixed request from the start) | covered by design; core fixed by the chat agent |
-| D47 | medium | A | — | — | not fixable here: the harness lives in `ZTronSearchFixtures`, not a product; what is needed is listed |
+| D47 / C1-s06-quality-03 | medium | A | `test_D47_groundedAnswersGoldenSetAgainstTheRealModel` (opt-in: `ZTRON_RUN_GOLDEN_SET=1`) | n.a. (the first measurement; the root package exports the fixtures since `4a7e6bb`) | **measured** (section 5): citations 61.3% vs 90%, declines 60% (75% with the extended phrases) vs 80%, unknown citations 100% dropped; the test fails on the targets, as it should |
 | D272 | info | B | — | — | info-documented: what the workflow job needs is listed for the gates agent |
 
 ### Designs (written before implementing)

@@ -90,10 +90,15 @@ public enum ChatGoldenHarness {
     /// grounding instructions ask the model to "say that they do not"; these are the ways it does.
     public static let declinePhrases: [String] = [
         "do not cover", "does not cover", "don't cover", "doesn't cover", "not covered",
-        "do not mention", "does not mention", "not mentioned",
+        "do not mention", "does not mention", "not mentioned", "no mention of",
         "none of the sources", "no source", "not among the sources", "not in the sources", "sources provided do not",
         "cannot answer", "can't answer", "unable to answer", "not able to answer",
         "no information", "not have information", "not have enough information", "not contain",
+        // How Qwen3-1.7B-4bit declines, from the first run of the set against it
+        // (Verification/fixes/mlx.md, section 5): "does not relate to the provided sources …
+        // none address", "do not provide information about", "do not discuss".
+        "not relate to", "unrelated to", "not addressed", "none address",
+        "not provide information", "not provide any information", "not discuss",
     ]
 
     /// Whether an answer declines: it contains one of ``declinePhrases``.

@@ -4,6 +4,7 @@ import os
 import XCTest
 import ZTronSearchEngine
 @testable import ZTronSearchEngineMLX
+import ZTronSearchFixtures
 
 // Tests written for the verification findings about this adapter (Verification/REPORT.md, the
 // `C2-m05-adapters-*` ids), one method per finding, plus the measurements the report asked for.
@@ -1139,6 +1140,79 @@ final class Findings_MLXTests: XCTestCase {
         XCTAssertEqual(chunks.count, 5, "no chunk starts after the cancellation")
         XCTAssertLessThanOrEqual(chunks.last?.count ?? .max, 64)
         XCTAssertLessThan(chunks.reduce(0) { $0 + $1.count }, 3_000)
+    }
+
+    // MARK: - D47 / C1-s06-quality-03: grounded answers against the real model
+
+    /// Specification 15.6, "Grounded answers, 100-question golden set over the corpus": at least
+    /// 90% of the covered questions cite a correct source, 100% of unknown citations are dropped,
+    /// at least 80% of the uncovered questions are declined. Core measures the pipeline with its
+    /// scripted oracle (`Findings_ChatTests.test_C1_s06_quality_03_…`); this runs the same set,
+    /// harness and corpus through the real runtime, greedily and seeded so a run is reproducible.
+    /// Opt in with `ZTRON_RUN_GOLDEN_SET=1` next to `ZTRON_QWEN3_DIR`: a hundred turns of the
+    /// model are 20-40 minutes on a loaded M3, so the ordinary model run stays short.
+    func test_D47_groundedAnswersGoldenSetAgainstTheRealModel() async throws {
+        let directory = try modelDirectory()
+        guard ProcessInfo.processInfo.environment["ZTRON_RUN_GOLDEN_SET"] == "1" else {
+            throw XCTSkip("set ZTRON_RUN_GOLDEN_SET=1 (with \(Self.directoryVariable)) to run the 100-question golden set against the model: 20-40 minutes")
+        }
+        print("Golden set against the model: start (\(ProcessMetrics.loadAverages()))")
+        let started = clock.now
+
+        // 1. The corpus the questions are about, in English.
+        let search = SearchService<CatalogSchema>(
+            index: LexicalIndex(),
+            configuration: SearchEngineConfiguration(
+                locale: Locale(identifier: "en"),
+                followsSystemLocale: false,
+                secondaryLanguages: .none,
+                preferredLanguages: { [] }
+            )
+        )
+        await search.index(GoldenCorpus.items)
+
+        // 2. The runtime over the local files. Any `ModelAssetProviding` works: the fake answers
+        //    `.available(directory)` for the directory that holds the verified files.
+        let runtime = MLXLanguageModel(asset: try Qwen3Asset.asset())
+        addTeardownBlock { await runtime.unload() }
+        let log = ChatDiagnosticsLog()
+        let facade = ZTronSearch(
+            search: search,
+            assets: FakeModelAssetProvider(available: true, directory: directory),
+            languageModel: runtime,
+            chat: ChatConfiguration(
+                availability: .on,
+                options: GenerationOptions(temperature: 0, topP: 1, seed: 0),
+                diagnostics: log.sink
+            )
+        )
+        let chat = try XCTUnwrap(facade.chat)
+        var readiness: [ChatReadiness] = []
+        for await state in await chat.prepare(policy: .never) {
+            readiness.append(state)
+        }
+        print("prepare: \(readiness)")
+        XCTAssertEqual(readiness.last, .ready)
+
+        // 3. The hundred questions, then the score.
+        let transcripts = await ChatGoldenHarness.run(through: chat)
+        let diagnostics = await log.finish()
+        let report = ChatGoldenHarness.score(transcripts, unknownCitations: ChatDiagnosticsLog.unknownCitations(in: diagnostics))
+        let elapsed = seconds(clock.now - started)
+        print("CHAT GOLDEN SET against Qwen3-1.7B-4bit (\(ProcessMetrics.loadAverages()), \(Int(elapsed)) s): \(report.summary)")
+        for failure in report.failures {
+            print("  - \(failure)")
+        }
+        // The answers to the uncovered questions, so a decline the harness does not recognise is visible.
+        for transcript in transcripts where !transcript.question.isCovered {
+            print("  uncovered \(transcript.question.id): citations \(transcript.citations.map(\.rawValue)) text '\(transcript.text.prefix(200))'")
+        }
+        let tokens = transcripts.compactMap(\.usage).map(\.generatedTokens)
+        print("  generated tokens: total \(tokens.reduce(0, +)), max \(tokens.max() ?? 0), turns with usage \(tokens.count), errors \(transcripts.filter { $0.error != nil }.count)")
+
+        XCTAssertEqual(transcripts.count, 100)
+        XCTAssertEqual(report.unknownCitationsLeaked, 0, "no marker reaches the text")
+        XCTAssertTrue(report.meets(.specification), report.summary + "\n" + report.failures.joined(separator: "\n"))
     }
 
     // MARK: - D15 (adapter side)
