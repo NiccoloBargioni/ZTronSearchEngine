@@ -30,12 +30,16 @@ Every "after" output comes from runs on 2026-11-20 between 09:16 and 09:35 (load
 | 11 | C1-s03-engine-api-07 | low | `test_C1_s03_engine_api_07_scanScoringChecksCancellationEveryThousandPostings` | yes ("1 is less than 4") | 2 | yes | same run | fixed |
 | 12 | C2-m01-text-index-11 | low | `TextPipelineTests.testTrigramFilterIsLossless` (seeded), `test_C2_m01_text_index_11_queriesAreAnsweredFromTheOldIndexWhileTheRebuildIsHeldOpen`, inner corruption by the #1 tests | n.a. (test-integrity finding) | 3 | yes | same run | fixed |
 | 13 | C1-s01-contracts-10 remainder | low | `test_C1_s01_contracts_10_aFilterRecordUnknownToTheSchemaNeverMatches` | yes (3 assertions, both strategies matched `platform=watch`) | 1 | yes | same run | fixed |
-| 14 | Performance (C2-m06-tests-gates-02, C2-m01-text-index-02) | high | - | - | - | - | - | not started at this checkpoint (next) |
+| 14 | Performance (C2-m06-tests-gates-02, C2-m01-text-index-02) | high | `test_performance_aChunkedParallelBuildIsByteIdenticalToOneBuild` (results identical) | n.a. (measured, see Performance) | 5 | yes | 363 tests, 0 failures | partial: rebuild 1.1-1.4x faster, upsert 1.3-1.6x faster in A/B runs at load 8-12; both budgets still missed (rebuild 1.6-2.3x, upsert 2.5-3.6x over the scaled allowance) |
 
-Full target after this batch: `swift test --skip-build --filter ZTronSearchEngineTests` ->
-`Executed 336 tests, with 21 tests skipped and 9 failures` at 09:34 (load 56 / 48 / 73) where the 9
-failures were the four pre-existing tests that asserted the always-indexed base surface (finding 8);
-after their update the run is repeated (result recorded in the final section when it lands).
+Full target results (`swift test --skip-build --filter ZTronSearchEngineTests`):
+- after findings 1-13 (first batch), 09:34, load 56 / 48 / 73: `Executed 336 tests, with 21 tests
+  skipped and 9 failures`, the 9 being the four pre-existing tests that asserted the always-indexed
+  base surface (finding 8); after their update, 09:36 -> 09:40, load 15 -> 5: `Executed 345 tests,
+  with 21 tests skipped and 0 failures`;
+- after the performance work and the second verification's entries, 10:11 -> 10:16, load 8 -> 5.6:
+  `Executed 363 tests, with 23 tests skipped and 0 failures` (the two new skips are the release-only
+  measurement harness).
 `swift build`: zero warnings after every step.
 
 ## Status: the second verification (TWO_LENS_VERIFICATION_2026-11-20)
@@ -57,7 +61,26 @@ after their update the run is repeated (result recorded in the final section whe
 | D231 | low | B | `test_D231_plansPastSixtyFourClausesKeepEveryMatchedDocument` | same mechanism as #3 (failed before) | covered by #3 |
 | D85 | low | A | `test_C1_s01_contracts_10_aFilterRecordUnknownToTheSchemaNeverMatches` | - | covered by #13 for matching, by the service owner for logging; `document(for:)` still returns the stored record as projected (the record is ignored for matching, not erased from the projection) |
 | D100 | low | A | `test_C2_m01_text_index_10_...` | - | info-documented: see #9 |
-| others (D138, D139, D140, D150, D151, D153, D182, D184, D185, D191, D31, D101, D102, D103, D104, D193, D230, D232, D233, D266) | | | | | not started at this checkpoint; worked after the performance item, in severity order |
+| D138 | medium | B | `test_D138_halfwidthKatakanaWithSoundMarksFoldToOneSpelling` | report probe (B1: ﾃﾞｰﾀ folded to [30C6 3099 30FC 30BF]); written with the fix | fixed; normalizer version 2 |
+| D139 | medium | B | `test_D139_theChineseTokenizerFollowsTheScriptSubtagBeforeTheRegion` | report probe (B1: zh-Hans-HK -> zh-Hant) | fixed |
+| D140 | medium | B | `test_D140_aBridgedStringTokenizesLikeANativeOneInLinearTime` | report probe (B1: 495 KB bridged text 16.5 s) | fixed |
+| D150 | medium | B | `test_D150_aDocumentDecodedWithFewerLanguageTagsThanAltSurfacesIsStoredAndReadBack` | report probe (B2: round trip "unexpected end of data") | fixed |
+| D151 | medium | B | `test_D151_aMergeDropsTheKindsAndFiltersOnlyDeletedDocumentsCarried` | report probe (B2: merged kinds [secret-kind, tool]) | fixed |
+| D153 | medium | B | `test_D153_aWordHeldWholeByOneDocumentDoesNotHideItsBigramsInAnother` | report probe (B3: corpus {A, B} -> [A]) | fixed (the fallback is also planned when the word is rarer than its rarest bigram) |
+| D182 | medium | B | `test_D182_malformedVectorsAreSkippedAndTheSemanticOrderStaysTotal` | report probe (BG1: NaN item ranks first) | fixed |
+| D184 | medium | B | `test_D184_deletionsMadeWhileAMergeRunsAreCarriedOver` | report probe (BG2: large merge never lands under a stream) | fixed (deletions carried over; `mergeStatistics.dropped` stays 0) |
+| D185 | medium | B | `test_D185_anUpsertDuringCompactionOrSavingIsNotHeldUpAndIsKept` | report probe (BG2: one upsert waits for a whole-index merge) | fixed (the lock is released for the merge and the write; a gated test proves the mutation lands meanwhile) |
+| D191 | medium | B | `test_D191_aPersistedIndexWhoseSecondaryLanguagesDifferIsDiscarded` | report mutation (BG3) | fixed (test added here; also touches: gates) |
+| D31 | low | both | `test_D31_moreThanThreePinsNeverDisplaceOrganicResults` | - | covered: the service owner's `didSet` clamp on `EditorialPolicy.maximumPins`; asserted here |
+| D101 | low | A | `test_D101_theTokensOfAURLAreNeverFuzzedOrCompleted` | report probe (A4: "https://exemple.com/calk" found tool-calc) | fixed |
+| D102 | low | A | - | - | not fixable here: the bounded distance is the optimal-string-alignment variant by design (the trigram filter's losslessness proof and the bit-parallel pattern assume it); the spec's "Damerau-Levenshtein" would need the unrestricted algorithm; for the spec owner |
+| D103 | low | A | - | - | info-documented: the trailing-space rule ("the word is complete") is deliberate and tested (`TextPipelineTests.testLastTokenIsPrefixUnlessFollowedBySpaceOrAnIdentifier`); the spec owner decides whether 7.1 means the last token whatever follows it |
+| D104 | low | A | - | - | partial / needs the service: a provider's failure is remembered only inside one `rank` or `applyingPins` call; across the phases of a query the service creates a ranker per `fuse`, so per-query memory belongs there |
+| D193 | low | B | (asserted inside `test_D101_...`'s parse and `TextPipelineTests`) | report probe (B1: compound with U+2010 not exact-only) | fixed |
+| D230 | low | B | - | - | not fixable here without a throwing build path: a segment of more than 65,535 kinds or 4 GB per section traps in `SegmentWriter`; both limits are far above the specification's 100k items; documented |
+| D232 | low | B | `test_D232_aKindBoostForTheEmptyKindAppliesToEveryDocumentOfIt` | report probe (B3) | fixed |
+| D233 | low | B | `test_D182_...` (the wrong-width first vector) | report probe (B4) | partial: `ScanEngine` takes the model's width and skips every other vector; the service has to pass `semantic.dimensions` (SearchService+Context.swift, not mine) for the width to be known before the first vector |
+| D266 | low | B | `test_D266_resolveDropsARemovedSemanticNeighbour` | report mutation (BG3) | fixed (test added) |
 
 ## Findings
 
@@ -413,21 +436,238 @@ Decodable escape-hatch records (`tier=pro`) still match.
 Pass output after: `test_C1_s01_contracts_10_aFilterRecordUnknownToTheSchemaNeverMatches passed (0.002 seconds)`.
 Files: `Query/BM25F.swift`.
 
-## Performance
+## The second verification's entries that needed new code
 
-Not started at this checkpoint; next.
+All "before" evidence for these is the report's own probes (adapted as the tests named in the
+table); the tests were written together with the fixes. After: `Findings_TextIndexTests`
+`Executed 44 tests, with 0 failures` (10:09, load 6.7 / 13.5 / 34), and the index, parity, text,
+ranking, highlighter and fuzzy classes `Executed 95 tests, with 0 failures`.
+
+### D138 (with the normalizer version bump)
+
+`SearchNormalizer.normalize` returns the folded string recomposed (NFC) on the non-ASCII path, so
+"ﾃﾞｰﾀ" and "データ" are one spelling and the function is idempotent; `SearchNormalizer.version` is
+2, so every persisted index is rebuilt once. `TextPipelineTests.testWidthFolding` still holds.
+
+### D139
+
+`TokenizerSession.languageKey(for:)` splits the tag into subtags: Hans or Hant decides, then a
+Traditional region (TW, HK, MO), then Simplified.
+
+### D140
+
+`DocumentTokenizer.add` tokenizes a native, contiguous copy of each surface (`makeContiguousUTF8`),
+so NLTokenizer, the apostrophe and connector byte walks and the span offsets are constant-time on
+a string bridged from Objective-C. The test tokenizes a 60,000-word bridged text with spans and
+checks the spans equal the native text's; the quadratic version took tens of seconds.
+
+### D150
+
+`DocumentCodec.encode` writes exactly one language entry per `localizedAlt` element (nil when the
+document carries fewer tags), which is what `decode` reads. Well-formed documents encode as before.
+
+### D151
+
+`SegmentMerger` fills the merged kind and filter tables as live documents reference them, in
+document order, so a value only deleted documents carried is gone and the result is byte for byte
+the segment a build of the survivors gives (the test compares the bytes).
+
+### D153
+
+`QueryPlanner` plans the bigram fallback of an unspaced-script word also when fewer documents hold
+the word as a token than hold its rarest bigram (other documents hold it inside a longer token);
+a word every document holds whole plans exactly as before, so same-language queries do not move.
+
+### D182 and D233 (partial)
+
+`ScanEngine` skips a vector with a non-finite value, a zero norm or another width than the model's
+(`vectorDimensions`, given by the caller, else the first valid vector's), and `RankFusion.precedes`
+orders a NaN score last, so the sort stays total. The service has to pass the model's width for a
+wrong-width first vector not to set it (SearchService+Context.swift is not mine).
+
+### D184
+
+`SegmentMerger.mergeWithMapping` returns, per input, the merged ordinal of every input ordinal.
+`LexicalIndex.install(_:mergedFrom:)` compares each input's tombstones with the snapshot the merge
+read, maps the deletions made meanwhile and deletes them in the merged entry (statistics stay
+exact: `IndexEntry.delete` reads the merged forward list), so a merge that ran aside is installed
+instead of dropped and redone; it is dropped only when an input entry vanished altogether.
+`mergeStatistics` (inline, offActor, installed, carried, dropped / retried) records it.
+
+### D185
+
+`compact`, `save`, `serialized` and `compactedSegment` take the mutation lock only to snapshot the
+entries and the metadata; the merge (and the file write) run without it; then the result installs
+with carried-over deletions. A `save` that raced a mutation keeps the newer segments in memory and
+records the snapshot's revision as persisted, so the next save writes again. The gated test pauses
+a compaction and a save between snapshot and merge (`setPauseBeforeCompaction`, tests only),
+performs an upsert and a removal meanwhile, and checks both land, are kept after the install, and
+that the file holds the snapshot's state until the next save.
+
+### D191
+
+Tests only: a persisted index whose `secondaryLanguages` or `includesAllLanguages` differ from the
+expected metadata is refused by `load(from:expecting:)` and the file discarded.
+
+### D101
+
+`QueryParser.urlSpans(in:)` finds the runs without whitespace that hold `://`, or a dotted host
+followed by a `/` path; every token inside one matches exactly only (section 7.2).
+
+### D193, D232, D135
+
+`ScriptClass.isExactOnly` treats U+2010 and U+2011 as connectors; `ResultRanker.rank` starts its
+kind-boost cache empty; `TopSelector.accepts` accepts nothing under a limit of zero or less (the
+service owner's clamps keep the limits above zero).
+
+### Thread Sanitizer
+
+`swift test --sanitize=thread --scratch-path .build-tsan --filter 'Findings_TextIndexTests|IndexMaintenanceTests'`
+(10:11 -> 10:13, load 8 / 12 / 30): `Executed 62 tests, with 0 failures`, no ThreadSanitizer report
+(the first batch alone, 09:36: 28 tests, 0 failures, no report).
+
+### Hooks for the gates owner (additive)
+
+- `LexicalIndex.mergeStatistics`: `inline`, `offActor`, `installed`, `carried`, `dropped`
+  (`retried` reads `dropped`), `@testable` internal, incremented where a merge runs on or off the
+  actor and where its result is installed, carried or dropped.
+- `QueryPlanner`: the bigram-fallback path accumulates `timings.lookup` before its `continue`, so a
+  bigram clause's lookups reach `LexicalTimings.prefixLookup`.
+
+## Performance (C2-m06-tests-gates-02, C2-m01-text-index-02; aging risk B5)
+
+Budgets (spec 15.1, scaled by 6 on this Mac): locale rebuild of 100k items 2 s -> 333 ms here;
+incremental upsert 0.1 ms per document -> 0.0167 ms here. Every number below carries the `uptime`
+printed next to it; the machine was shared with other agents' builds throughout, so ratios between
+runs made minutes apart are what count, not absolute values.
+
+### Before (this branch after findings 1-13, release, `swift test -c release -Xswiftc -enable-testing --filter PerformanceTests`)
+
+09:40 -> 09:42, load averages 7.6 / 19 / 51 at the start and 7.3 / 16 / 46 at the end:
+
+- lexical rebuild on locale change, 100k items (worst of 2): **659 ms** (allowed 333; 2.0x)
+- incremental upsert, new documents: **0.051 ms** per document (allowed 0.0167; 3.1x); replaced:
+  **0.066 ms** (3.9x); one call upserting 100 documents p50 5.9 ms; NLTokenizer alone 0.014 ms per
+  document of 57 words
+- the admission change of finding 10 against the 15.1 budgets: prefix lookup 0.003 ms (0.5 allowed),
+  BM25F scoring 0.159 ms (0.5), fuzzy expansion 0.344 ms (1.0), first snapshot 1.07 ms (2.0): within
+- the same five tests on the pre-change snapshot `e4101ee` (09:47 -> 09:49, load 12 -> 188: another
+  agent's build landed mid-run): rebuild 1,376 ms, upsert 0.059 / 0.074 ms, scoring 0.069 ms, so no
+  before/after ratio can be read off that run; the DB-source gates (`testDatabaseSources`, not mine)
+  failed on both snapshots under load.
+
+Phase breakdown (`TextIndexMeasurements`, release, `ZTRON_MEASURE=1`, 09:43 -> 09:44, load 3.6 / 12
+/ 41 -> 3.5 / 11 / 40), 20,445 of 100,420 items carry localizations:
+
+| phase | one thread | as the index runs it |
+|---|---|---|
+| filter the localized items (service) | 19.8 ms | - |
+| projection under the new languages (service) | 69.8 ms | 45.6 ms (8 chunks) |
+| NLTokenizer alone, 1,170,608 words | 323.6 ms | - |
+| `DocumentTokenizer.tokenize` (NLTokenizer + normalization + interning) | 513.0 ms | 170.3 ms (5 chunks of 4,096) |
+| `SegmentBuilder.build` | 134.2 ms (one batch) / 189.6 ms (5 chunks) | in the chunk tasks |
+| `SegmentMerger.merge` of the 5 chunk segments | 85.8 ms | serial |
+| `IndexSegment` open (the new table validation) of the 22.7 MB result | 1.1 ms | - |
+| `LexicalIndex.mutate` end to end (compare, build, mark the old versions) | - | 256.5 ms |
+| `setLocale` it / de, as the service runs it (no concurrent queries) | - | 331 / 492 ms |
+
+So inside the index the tokenizer dominates (513 ms of CPU, 63% NLTokenizer which the spec
+mandates), it ran on 5 cores at most, and the merge, the comparison with the stored versions and
+the marking of the old versions were serial; the service adds about 75 ms (filter, projection,
+fingerprint) and the performance test's probe queries, which hit the same actor and cores while the
+rebuild runs, add the rest (659 ms there against 331-492 ms here).
+
+### Steps (all in `Index/LexicalIndex.swift` and `Index/ByteCoding.swift`)
+
+1. `LexicalIndex.chunkRanges(count:)`: a batch is cut into about two chunks per core (never under 32
+   documents each) instead of fixed chunks of 4,096, so a 20k rebuild uses every core and a
+   100-document upsert is tokenized in three parallel chunks instead of one task. `build` uses it
+   for every batch above the inline limit; the chunk segments are merged as before.
+2. `difference` (the byte comparison with the stored versions) runs in parallel chunks for batches
+   above 1,024 documents; `Bitset.formUnion` combines the per-chunk "present" sets of a replacement.
+3. `apply`: the marking of the old versions (`deleting`) runs alongside the build instead of after
+   it; both only read the snapshot the mutation lock keeps still.
+4. The de-duplication of a batch stays on the actor up to 1,024 documents (one actor hop less per
+   100-document upsert).
+5. Proof: `test_performance_aChunkedParallelBuildIsByteIdenticalToOneBuild` (the merged chunks are,
+   section by section and byte for byte, the segment one build gives; a locale-style replacement
+   answers seven queries with the same ids and scores as a fresh index); the existing
+   `IndexMaintenanceTests` byte-for-byte merge test; the full target.
+
+### After: two A/B runs, A = the branch before the performance work (commit `3084087`, a scratch copy), B = this tree
+
+Both sides release, back to back, twice per run, so each pair shares the load of its minute. The
+machine was never quiet (load averages 8 to 12 during the pairs, another agent's debug tests
+running alongside the second run), so no budget is claimed; the ratios are what the runs show.
+
+| | A/B run 1, 10:00 -> 10:01, load 9.7 to 12.5 | A/B run 2, 10:17 -> 10:20, load 7.9 to 11.6 |
+|---|---|---|
+| `PerformanceTests` rebuild, worst of 2 (A / B) | 709 / 567 ms, 576 / 527 ms | 1,107 / 774 ms, 918 / 744 ms |
+| `PerformanceTests` upsert, new documents, per document (A / B) | 0.052 / 0.041, 0.051 / 0.041 ms | 0.076 / 0.090, 0.080 / 0.060 ms |
+| `PerformanceTests` upsert, replaced documents, per document (A / B) | 0.069 / 0.049, 0.066 / 0.049 ms | 0.119 / 0.112, 0.110 / 0.073 ms |
+| one call upserting 100 documents, p50 (A / B) | 6.2 / 4.3, 6.0 / 4.3 ms | 8.8 / 9.1, 9.0 / 6.6 ms |
+| harness: upsert of 2,000 documents in calls of 100, amortized (A / B) | 0.048 / 0.036, 0.047 / 0.042 ms | 0.085 / 0.054, 0.084 / 0.054 ms |
+| harness: `LexicalIndex.mutate` of the 20,445 changed documents (A / B) | 287 / 483 ms, 292 / 341 ms | 578 / 406 ms, 404 / 425 ms |
+| harness: `setLocale` it / de (A ; B) | 366 / 556 ; 547 / 1,171 and 363 / 527 ; 415 / 507 ms | 599 / 893 ; 508 / 747 and 485 / 778 ; 511 / 754 ms |
+
+Run 1 measured an intermediate state (sixteen chunks each built into its own segment, a 16-way
+merge): the tokenization gained, the merge lost (`SegmentMerger.merge` of 16 inputs 213 / 197 ms
+against 88 / 87 ms for 5), which is why the chunks are now built four batches to a segment before
+the merge (run 2 and the committed code). Read as ratios:
+
+- locale rebuild, the gate's own number: 1.25x, 1.09x (run 1) and 1.43x, 1.23x (run 2) faster;
+  still **1.6x to 2.3x over** the 333 ms allowed here.
+- incremental upsert: 1.27x / 1.41x (run 1) and, in run 2, 0.84x / 1.06x then 1.33x / 1.51x
+  (the first pair of run 2 fell into the other target's test run); the harness, which times the
+  index alone, 1.33x / 1.12x (run 1) and 1.57x / 1.56x (run 2); still **2.5x to 3.6x over** the
+  0.0167 ms allowed here. The NLTokenizer floor alone is 0.014 ms per document here, 85% of
+  that allowance, and the specification mandates NLTokenizer.
+- the 15.1 stage budgets after the admission change: prefix lookup, BM25F scoring, fuzzy
+  expansion, first snapshot all within (see "Before"); cold start 5.5 ms against 41.7 ms allowed
+  at 09:42 (a 373 ms outlier at 09:56 under a load average of 150 was load, not the table checks,
+  which open the 22.7 MB segment in 1.1 to 1.2 ms in the harness).
+
+What remains, in order of size, for the rebuild: the tokenizer (513 ms of CPU for 20k documents,
+63% of it NLTokenizer; interning and normalization make the rest), the serial merge of the chunk
+segments (86 ms for 5 inputs), the service's own phases (filter 20 ms, projection 46 ms,
+fingerprint; SearchService+Context.swift is being reworked by its owner), and the probe queries
+of the performance test that share the actor and the cores with the rebuild. For the upsert: the
+same tokenizer, and the per-call cost of a 100-document segment (build 0.7 ms, actor hops).
+Neither budget is met on this machine; the measurements were never taken below a load of 7.
 
 ## Needed elsewhere
 
 - Semantic owner: report #21 is settled as **NFC at construction** in `SearchableID.init`; keying by
   NFC on the semantic side is consistent. Non-ASCII ids that reach the semantic index through
   `SearchableID` are already NFC.
-- Everyone: `SegmentFormat.version` is now 3 (ids in NFC); every cached index file is rebuilt once at
-  the next launch. The normalizer version is unchanged so far (D138 will bump it).
-- Service owner: `Findings_ServiceContextTests.test_C2_m02_query_service_02_...` now queries "special"
-  (not "tool") for its filter-edit assertions, and `test_C1_s01_contracts_02_...` expects an empty
-  `localizedAlt` under the Italian engine: under section 5 the shadowed English title of an Italian
-  projection is a fallback, not an indexed surface, unless English is a secondary language.
-- Spec owner: D100 / C2-m01-text-index-10: the dotless-i fold is kept; section 5.4 could list it.
-- Gates owner: nothing yet; the performance section will say whether the admission change moves the
-  15.1 numbers.
+- Everyone: two version bumps, each rebuilding every cached index once at the next launch:
+  `SegmentFormat.version` 2 -> 3 (ids in NFC) and `SearchNormalizer.version` 1 -> 2 (the folded
+  text is recomposed). The SQLite adapter's stored segments go through the same `IndexSegment`
+  check, so they rebuild too.
+- Service owner (SearchService+Context.swift, not touched here):
+  - `Findings_ServiceContextTests.test_C2_m02_query_service_02_...` now queries "special" (not
+    "tool") for its filter-edit assertions, and `test_C1_s01_contracts_02_...` expects an empty
+    `localizedAlt` under the Italian engine: under section 5 the shadowed English title of an
+    Italian projection is a fallback, not an indexed surface, unless English is a secondary language.
+  - D233: `ScanEngine.init` takes `vectorDimensions:`; pass `semantic.dimensions` where the scan
+    engine is built so a wrong-width first vector cannot set the width.
+  - D104: a provider that threw is remembered only inside one `rank` / `applyingPins` call; per-query
+    memory needs one `ResultRanker` per query passed through the phases.
+  - `ResolvedLanguages.secondary` now keeps script and regional variants of the active language; the
+    projector indexes any secondary surface that did not win a field (finding 6).
+- Service owner, found while running every target: `ZTronSearchEngineUITests.LintTests
+  .testNothingBlocksTheCooperativePool` fails on the merged baseline itself (`e4101ee`), not on
+  anything here: `SearchService+Context.swift:877, :903, :906` use `DispatchGroup` (commit
+  `f85019c`, the parallel fingerprint digest), which the lint of section 11 rule 7 flags. The other
+  three targets: `ZTronSearchFixturesTests` and `ZTronSearchEngineSemanticTests` 0 failures,
+  `ZTronSearchEngineUITests` that one failure (10:15 -> 10:19, load 6 -> 9.5).
+- Gates owner: the two hooks (`LexicalIndex.mergeStatistics` with `inline` / `offActor` /
+  `installed` / `carried` / `dropped` and `retried`; the planner's lookup timing on the bigram
+  fallback path) are in. D191's tests sit in `Findings_TextIndexTests` (not in
+  `StrategyParityTests`). The admission change (finding 10, D136, D38) reads whole posting lists
+  when the candidate cap is exceeded; the 15.1 stage budgets stayed within on this machine (BM25F
+  scoring p95 0.159-0.200 ms against 0.5 ms allowed, up from 0.069 ms on the pre-change snapshot
+  under a heavier load): worth a look on the reference device.
+- Spec owner: D100 / C2-m01-text-index-10 (the dotless-i fold is kept; 5.4 could list it);
+  D102 (optimal-string-alignment distance stands in for Damerau-Levenshtein); D103 (a trailing
+  space ends prefix expansion by design).
