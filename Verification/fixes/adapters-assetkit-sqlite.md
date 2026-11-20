@@ -606,6 +606,15 @@ New tests: the `test_D…` methods in `Findings_SQLiteTests.swift` and `Findings
 adapted from the report's probes. SQLite suite: 93 debug tests (2 release-only skipped), TSan clean,
 0 warnings. AssetKit suite: 120 debug tests, TSan clean (120, no ThreadSanitizer report), 0 warnings.
 
+Final runs on the finished code (2026-11-20, `uptime` shown): SQLite debug 93/0 (load 9.7); AssetKit
+debug 120/0 and TSan 120/0 with no report (load 9.7–9.8, 33 s and 31 s); SQLite release targets
+alone at load 4.9–5.0: context creation 151.5 ms (budget 250 ms here), one page p95 4.23 ms (6.67),
+incremental upsert p95 5.16 ms (8.33), round trip write 8.1 ms / load 1.75 ms (66.7 / 41.7), all
+within; adapter share of commit-to-searchable p95 3.1 ms: hooks+publication p95 0.023 ms, read 100
+rows p95 0.146 ms. The same release run made while the AssetKit TSan suite ran concurrently (load
+~10–11, my own contention) measured 482 ms and 248 ms, over; nothing was loosened, the targets were
+rerun alone.
+
 | D-id | sev | lens | pkg | test | failed before? | status |
 |---|---|---|---|---|---|---|
 | D21 | medium | both | SQLite | `test_D21_aViewSourceHearsOfChangesToItsTable` | no (already fixed) | covered by C2-m05-adapters-03 |
