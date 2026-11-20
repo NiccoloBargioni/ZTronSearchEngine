@@ -168,9 +168,13 @@ def main(argv=None) -> int:
         else:
             verify(mlmodel, scorer, tokenizer, names, arguments.verification_tolerance)
 
-        artifact = common.save_and_compile(mlmodel, extension, arguments.output_dir, arguments.name)
+        # Everything is written into the work directory first and published only once every
+        # check has passed: a conversion over its budget leaves the previous run's files alone.
+        staging = os.path.join(work_directory, "out")
+        artifact = common.save_and_compile(mlmodel, extension, staging, arguments.name)
         size = common.enforce_budget(artifact, int(arguments.budget_mb * 1024 * 1024), "the cross-encoder")
-        tokenizer_directory = common.write_tokenizer(tokenizer, arguments.output_dir, arguments.name)
+        tokenizer_directory = common.write_tokenizer(tokenizer, staging, arguments.name)
+        artifact, tokenizer_directory = common.publish([artifact, tokenizer_directory], arguments.output_dir)
 
     parameters = {
         "source": arguments.model,

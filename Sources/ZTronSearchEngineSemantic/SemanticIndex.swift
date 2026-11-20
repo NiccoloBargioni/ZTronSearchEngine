@@ -19,8 +19,11 @@ import ZTronSearchEngine
 /// ``unload()`` releases it; core calls `unload()` after 60 s without a semantic query and on
 /// memory warnings.
 ///
-/// Changes are serialized among themselves; searches never wait for them and run against the
-/// state they find.
+/// Changes are serialized among themselves and never queue a search: a search runs against the
+/// state it finds, waiting at most for the insertion in progress and the chunk before the next
+/// yield (``HNSWIndex/insertionCheckInterval`` insertions, about 16 ms on the reference device).
+/// The one longer wait is the quantization and encoding of a set being created from runtime
+/// vectors, which run on the actor (about 50 ms per 100,000 vectors on a Mac).
 public actor SemanticIndex: SemanticSearching {
     /// When a set is compacted on its own.
     ///
@@ -96,7 +99,10 @@ public actor SemanticIndex: SemanticSearching {
     private var isQuantizationProvisional = false
     /// The exact vectors of a set that is still provisional, so that the refit quantizes the
     /// originals and not their coarse codes. Never more than `quantizationSampleCount` vectors.
+    /// Empty, with ``provisionalVectorsAreExact`` false, for a set reopened from files while
+    /// provisional: its exact vectors are gone, and the refit works from what it stores.
     private var provisionalVectors: [SearchableID: [Float]] = [:]
+    private var provisionalVectorsAreExact = false
     /// Ids changed at runtime, so that a locale switch can carry the changes to the next set.
     private var upsertedAtRuntime: Set<SearchableID> = []
     private var removedAtRuntime: Set<SearchableID> = []
@@ -175,6 +181,12 @@ public actor SemanticIndex: SemanticSearching {
         self.index = loaded.index
         self.activeSet = loaded.languageTag
         self.vectorSetLoadCount = 1
+        // A set saved while provisional carries the uniform range and fewer rows than the
+        // sample count: it is provisional still, and refitted once it gets there.
+        if loaded.index.quantization == (try VectorQuantization.uniform(dimensions: provider.dimensions)),
+           await loaded.index.count < configuration.quantizationSampleCount {
+            self.isQuantizationProvisional = true
+        }
     }
 
     // MARK: SemanticSearching
@@ -387,11 +399,16 @@ public actor SemanticIndex: SemanticSearching {
                 throw error
             }
             if pending.count >= 32 {
-                embedded.append(contentsOf: try await storeMissing(pending))
+                // Stored in a task of its own, like the batch of the failure path: the store
+                // may rebuild the set (the refit), which honours cancellation, and a batch that
+                // was embedded is not thrown away because the caller was cancelled meanwhile.
+                let batch = pending
+                embedded.append(contentsOf: try await Task { try await self.storeMissing(batch) }.value)
                 pending.removeAll(keepingCapacity: true)
             }
         }
-        embedded.append(contentsOf: try await storeMissing(pending))
+        let batch = pending
+        embedded.append(contentsOf: try await Task { try await self.storeMissing(batch) }.value)
         return embedded
     }
 
@@ -556,7 +573,7 @@ public actor SemanticIndex: SemanticSearching {
     /// Stores validated, unit-length vectors. Runs inside ``exclusively(_:)``.
     private func store(_ entries: [(SearchableID, [Float])]) async throws {
         guard !entries.isEmpty else { return }
-        if let index, isQuantizationProvisional {
+        if let index, isQuantizationProvisional, provisionalVectorsAreExact {
             var all = provisionalVectors
             for entry in entries {
                 all[entry.0] = entry.1
@@ -568,6 +585,19 @@ public actor SemanticIndex: SemanticSearching {
             } else {
                 try await index.insert(contentsOf: entries)
                 provisionalVectors = all
+            }
+        } else if let index, isQuantizationProvisional {
+            // Reopened while provisional: the exact vectors of what it stores are gone. When a
+            // batch takes the set to the sample count, the ranges are refitted first, from the
+            // stored rows (within half a coarse step of their originals) and the batch's own
+            // values, and the batch is then stored at the fitted precision.
+            if await index.count + entries.count >= configuration.quantizationSampleCount {
+                let refitted = try await index.compacted(refitting: configuration.quantizationSampleCount, observing: entries.map(\.1))
+                try await refitted.insert(contentsOf: entries)
+                self.index = refitted
+                isQuantizationProvisional = false
+            } else {
+                try await index.insert(contentsOf: entries)
             }
         } else if let index {
             try await index.insert(contentsOf: entries)
@@ -596,6 +626,7 @@ public actor SemanticIndex: SemanticSearching {
         index = try await HNSWIndex.build(over: store, configuration: configuration.hnsw)
         isQuantizationProvisional = store.count < configuration.quantizationSampleCount
         provisionalVectors = isQuantizationProvisional ? Dictionary(entries, uniquingKeysWith: { _, last in last }) : [:]
+        provisionalVectorsAreExact = isQuantizationProvisional
     }
 
     /// Runs `body` after every change that was requested before it has finished.

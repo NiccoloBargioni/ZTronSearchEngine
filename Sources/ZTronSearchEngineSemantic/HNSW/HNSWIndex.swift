@@ -17,8 +17,10 @@ import ZTronSearchEngine
 /// - Levels come from a seeded, counter-based generator: the same vectors inserted in the same
 ///   order with the same seed give the same graph and the same results.
 /// - A search checks for task cancellation every 64 node visits (specification section 11,
-///   rule 4, asks for at least every 100). An insertion is never interrupted half-way; bulk
-///   insertions check between vectors.
+///   rule 4, asks for at least every 100). An insertion is never interrupted half-way, so that
+///   no node is left half-linked; a build, and a bulk insertion long enough to be interrupted,
+///   check before every insertion and yield every ``insertionCheckInterval`` of them, so a
+///   search on the actor waits for at most that many insertions.
 /// - The graph is written to a compact file and attached again without rebuilding; its link
 ///   sections are used in place from the memory-mapped file until the first change.
 ///
@@ -37,6 +39,8 @@ public actor HNSWIndex {
     private var store: QuantizedVectorStore
     private var graph: HNSWGraph
     private var workspace: HNSWWorkspace
+    /// Rows linked since the index was created, rolled-back ones included: a diagnostic for tests.
+    private(set) var linkedRowsTotal = 0
 
     // MARK: Creation
 
@@ -174,12 +178,12 @@ public actor HNSWIndex {
     /// Inserts many vectors.
     ///
     /// Every vector is validated before the first one is inserted, so a vector that does not
-    /// fit the space leaves the index unchanged. The work yields every 128 insertions and checks
-    /// for cancellation there. A batch long enough to be interrupted (more than 128 vectors) is
-    /// all or nothing: cancelled, or failed on a damaged graph file, it leaves the index exactly
-    /// as it was before the call. A shorter batch has no interruption point. Callers serialize
-    /// their changes, as ``SemanticIndex`` does: a change another caller makes while a batch
-    /// runs would be undone with it.
+    /// fit the space leaves the index unchanged. A batch longer than ``insertionCheckInterval``
+    /// (16) can be interrupted: it checks for cancellation before every insertion, yields every
+    /// 16, and is all or nothing: cancelled, or failed on a damaged graph file, it leaves the
+    /// index exactly as it was before the call. A shorter batch has no interruption point, and
+    /// no checkpoint to pay for. Callers serialize their changes, as ``SemanticIndex`` does: a
+    /// change another caller makes while a batch runs would be undone with it.
     ///
     /// - Returns: How many vectors were added or replaced; repeats of a stored vector do not count.
     @discardableResult
@@ -194,9 +198,11 @@ public actor HNSWIndex {
         var changed = 0
         do {
             for (position, entry) in vectors.enumerated() {
-                if position > 0, position % Self.insertionCheckInterval == 0 {
-                    await Task.yield()
+                if checkpoint != nil {
                     try Task.checkCancellation()
+                    if position > 0, position % Self.insertionCheckInterval == 0 {
+                        await Task.yield()
+                    }
                 }
                 if try insert(entry.0, vector: entry.1) {
                     changed += 1
@@ -212,8 +218,10 @@ public actor HNSWIndex {
         return changed
     }
 
-    /// Bulk insertions and builds yield, and check for cancellation, every this many rows.
-    static let insertionCheckInterval = 128
+    /// Bulk insertions and builds yield every this many rows, and a batch longer than this can
+    /// be interrupted. Sixteen insertions take about 16 ms on the reference device: the most a
+    /// search on the actor waits.
+    public static let insertionCheckInterval = 16
 
     /// Removes the vector of `id`. Its node is tombstoned.
     ///
@@ -310,12 +318,18 @@ public actor HNSWIndex {
     /// and the graph rebuilt. Worth it once ``tombstoneCount`` is a sizeable share of
     /// ``nodeCount``.
     ///
-    /// - Parameter minimumSampleCount: Live rows needed for the refit.
+    /// - Parameters:
+    ///   - minimumSampleCount: Live rows, and `vectors`, needed for the refit.
+    ///   - vectors: Raw vectors about to be inserted, taken into the refit
+    ///     (``QuantizedVectorStore/compacted(refitting:observing:)``).
     public func compacted(
         configuration: HNSWConfiguration? = nil,
-        refitting minimumSampleCount: Int = VectorQuantization.defaultMinimumSampleCount
+        refitting minimumSampleCount: Int = VectorQuantization.defaultMinimumSampleCount,
+        observing vectors: [[Float]] = []
     ) async throws -> HNSWIndex {
-        try await HNSWIndex.build(over: store.compacted(refitting: minimumSampleCount), configuration: configuration ?? graph.configuration)
+        try await HNSWIndex.build(
+            over: store.compacted(refitting: minimumSampleCount, observing: vectors), configuration: configuration ?? graph.configuration
+        )
     }
 
     // MARK: Internals
@@ -341,6 +355,7 @@ public actor HNSWIndex {
     /// already tombstoned is linked too, as a tombstoned node.
     private func linkNextRow() throws {
         let node = graph.nodeCount
+        linkedRowsTotal += 1
         try store.withRows { rows in
             try graph.insert(rows: rows, quantization: quantization, workspace: &workspace)
         }
@@ -356,13 +371,14 @@ public actor HNSWIndex {
         }
     }
 
-    /// Links the rows of a store the index was just created over, yielding regularly.
+    /// Links the rows of a store the index was just created over, yielding regularly. The index
+    /// is discarded when this throws, so cancellation is honoured before every row.
     private func linkPendingRows() async throws {
         graph.reserveCapacity(nodes: store.count)
         while graph.nodeCount < store.count {
+            try Task.checkCancellation()
             if graph.nodeCount > 0, graph.nodeCount % Self.insertionCheckInterval == 0 {
                 await Task.yield()
-                try Task.checkCancellation()
             }
             try linkNextRow()
         }

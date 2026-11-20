@@ -1098,6 +1098,508 @@ final class Findings_SemanticTests: XCTestCase {
         let nothing = await strict.count
         XCTAssertEqual(nothing, 0)
     }
+
+    // MARK: - Two-lens verification of 2026-11-20, low and info entries
+
+    private var packageRoot: URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    }
+
+    /// D32 (covered by C2-m03-semantic-14): the scripts' usage lines, requirements lines and
+    /// error message name files that exist.
+    func test_D32_scriptPathsInTheScriptsExist() throws {
+        for script in ["convert_embedding_model.py", "convert_cross_encoder.py", "ztron_conversion.py", "test_vocabulary_pruning.py"] {
+            let text = try String(contentsOf: packageRoot.appendingPathComponent("Scripts/semantic/\(script)"), encoding: .utf8)
+            XCTAssertFalse(text.contains("Scripts/requirements.txt"), "\(script) names the old requirements path")
+            XCTAssertFalse(text.contains("Scripts/convert_"), "\(script) names the old script path")
+            XCTAssertFalse(text.contains("Scripts/test_vocabulary"), "\(script) names the old test path")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: packageRoot.appendingPathComponent("Scripts/semantic/requirements.txt").path))
+    }
+
+    /// D33 (byte fallback covered by C2-m03-semantic-09): a file with an added token that is not
+    /// special is refused by name, as byte fallback is; special added tokens are what the
+    /// supported models carry and load. Precompiled maps other than `nmt_nfkc` cannot be told
+    /// apart and stay documented (see the fixes report).
+    func test_D33_nonSpecialAddedTokensAreRefusedByName() throws {
+        func json(special: Bool) -> Data {
+            Data(#"""
+            {"added_tokens": [{"id": 0, "content": "<s>", "special": true}, {"id": 3, "content": "<unk>", "special": true},
+                              {"id": 5, "content": "<custom>", "special": \#(special)}],
+             "model": {"type": "Unigram", "unk_id": 3, "byte_fallback": false,
+                       "vocab": [["<s>", 0], ["<pad>", 0], ["</s>", 0], ["<unk>", 0], ["▁a", -1.0], ["<custom>", -2.0]]},
+             "pre_tokenizer": {"type": "Metaspace", "replacement": "▁", "prepend_scheme": "always", "split": true}}
+            """#.utf8)
+        }
+        XCTAssertNoThrow(try TokenizerLoader.tokenizer(fromTokenizerJSON: json(special: true)))
+        do {
+            _ = try TokenizerLoader.tokenizer(fromTokenizerJSON: json(special: false))
+            XCTFail("an added token that is not special is matched in raw text by the reference, which this package does not do")
+        } catch let error as SemanticError {
+            guard case .tokenizerUnavailable(let reason) = error else { return XCTFail("unexpected \(error)") }
+            XCTAssertTrue(reason.contains("<custom>"), reason)
+        }
+    }
+
+    /// D99: a per-locale set in another script of the same language is not a match: `zh-Hans`
+    /// does not serve `zh-Hant-TW` or `zh-TW`; the base set does.
+    func test_D99_aSetInAnotherScriptFallsBackToTheBaseSet() {
+        let base = VectorSetCatalog.Files(vectors: URL(fileURLWithPath: "/v/vectors.ztvec"))
+        func files(_ tag: String) -> VectorSetCatalog.Files { .init(vectors: URL(fileURLWithPath: "/v/vectors.\(tag).ztvec")) }
+        let simplified = VectorSetCatalog(base: base, localized: ["zh-Hans": files("zh-Hans")])
+        XCTAssertNil(simplified.resolve("zh-Hant-TW").languageTag)
+        XCTAssertNil(simplified.resolve("zh-TW").languageTag)
+        XCTAssertNil(simplified.resolve("zh-Hant").languageTag)
+        XCTAssertEqual(simplified.resolve("zh-Hans-CN").languageTag, "zh-Hans")
+        XCTAssertEqual(simplified.resolve("zh-CN").languageTag, "zh-Hans")
+        XCTAssertEqual(simplified.resolve("zh-Hans").languageTag, "zh-Hans")
+        let traditional = VectorSetCatalog(base: base, localized: ["zh-Hant": files("zh-Hant")])
+        XCTAssertEqual(traditional.resolve("zh-TW").languageTag, "zh-Hant")
+        XCTAssertEqual(traditional.resolve("zh-Hant-HK").languageTag, "zh-Hant")
+        XCTAssertNil(traditional.resolve("zh-CN").languageTag)
+        let serbian = VectorSetCatalog(base: base, localized: ["sr-Latn": files("sr-Latn")])
+        XCTAssertNil(serbian.resolve("sr-Cyrl-RS").languageTag)
+        XCTAssertEqual(serbian.resolve("sr-Latn-RS").languageTag, "sr-Latn")
+        // A regional variant of the same script still matches, as before.
+        let portuguese = VectorSetCatalog(base: base, localized: ["pt-BR": files("pt-BR")])
+        XCTAssertEqual(portuguese.resolve("pt-PT").languageTag, "pt-BR")
+    }
+
+    /// D106 (covered by C2-m03-semantic-10): the provider itself encodes a document with the
+    /// document prefix and a query with the query prefix.
+    func test_D106_theProviderEncodesDocumentsWithTheDocumentPrefix() async throws {
+        let tokenizer = try WordPieceTokenizer(vocabulary: WordPieceTokenizerTests.vocabulary)
+        let recorder = InputRecorder()
+        let provider = CoreMLEmbeddingProvider(
+            configuration: .init(modelURL: URL(fileURLWithPath: "/models/Model.mlmodelc"), modelID: "m", dimensions: 8, queryPrefix: "hello , ", documentPrefix: "world . "),
+            loader: SequenceModelLoader(footprint: { _ in 1 }, tokenizer: { _, _ in tokenizer }, model: { _, _, _, _, _ in RecordingModel(recorder) })
+        )
+        _ = try await provider.encodeDocument("the cat", locale: nil)
+        _ = try await provider.encode("the cat", locale: nil)
+        XCTAssertEqual(recorder.rows.first, tokenizer.encode("world . the cat").inputIDs)
+        XCTAssertEqual(recorder.rows.last, tokenizer.encode("hello , the cat").inputIDs)
+    }
+
+    /// D108 and D261: a bulk insertion that can be interrupted checks for cancellation before
+    /// every insertion, and yields often enough that a search never waits through a long chunk
+    /// of insertions. The audited code checked, and yielded, every 128 insertions only.
+    func test_D108_cancellationIsCheckedBeforeEveryInsertionOfAnInterruptibleBatch() async throws {
+        XCTAssertLessThanOrEqual(HNSWIndex.insertionCheckInterval, 16, "a search waits for at most this many insertions")
+        var generator = SeededGenerator(seed: 108)
+        let entries = (0..<300).map { (SearchableID("v\($0)"), generator.unitVector(16)) }
+        let index = try HNSWIndex(modelID: "m", dimensions: 16, quantization: .uniform(dimensions: 16))
+        try await index.insert(contentsOf: Array(entries.prefix(10)))
+        let linkedBefore = await index.linkedRowsTotal
+        XCTAssertEqual(linkedBefore, 10)
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await index.insert(contentsOf: Array(entries.dropFirst(10)))
+        }
+        do {
+            _ = try await task.value
+            XCTFail("a cancelled bulk insertion throws")
+        } catch is CancellationError {}
+        let linkedAfter = await index.linkedRowsTotal
+        XCTAssertEqual(linkedAfter, 10, "no row is linked after the cancellation: the check comes before the first insertion, not after 128")
+        let count = await index.count
+        XCTAssertEqual(count, 10)
+    }
+
+    /// D109: a stored verdict is not reused on a device with too little memory, and the
+    /// fingerprint a verdict is stored under names the device model.
+    func test_D109_aStoredVerdictIsNotReusedOnASmallerDevice() async throws {
+        let device = D109Device(memory: 2 * 1_073_741_824, fingerprint: "app 1.0 (1), os 15.8")
+        let store = D109Store()
+        let gate = RerankCalibrationGate(modelID: "r", store: store, environment: device)
+        // The verdict of a 4 GB device, restored under the same app and OS version.
+        let restored = RerankCalibrationVerdict(
+            isEnabled: true, reason: .withinBudget, modelID: "r", fingerprint: "app 1.0 (1), os 15.8",
+            p95PerPair: 0.005, physicalMemory: 4 * 1_073_741_824, measuredAt: Date(timeIntervalSince1970: 1_800_000_000)
+        )
+        await store.setVerdictData(try JSONEncoder().encode(restored), forKey: gate.storageKey)
+        let reranker = D109Reranker()
+        let enabled = await gate.isEnabled(calibrating: reranker)
+        XCTAssertFalse(enabled, "2 GB is below the 3 GB the stage needs, whatever the verdict says")
+        let calls = await reranker.calls
+        XCTAssertEqual(calls, 0, "the model is not loaded to decide")
+        let verdict = await gate.storedVerdict()
+        XCTAssertEqual(verdict?.isEnabled, false)
+        XCTAssertEqual(verdict?.reason, .insufficientMemory)
+
+        // The live fingerprint names the device model, so a verdict never travels between models.
+        let fingerprint = LiveCalibrationEnvironment.fingerprint(appVersion: "1.0", appBuild: "1", systemVersion: "15.8", deviceModel: "iPhone8,1")
+        XCTAssertTrue(fingerprint.contains("iPhone8,1"), fingerprint)
+        let live = await LiveCalibrationEnvironment().fingerprint()
+        XCTAssertTrue(live.contains("device "), live)
+        XCTAssertFalse(live.hasSuffix("device "), "the device model is read, not left empty: \(live)")
+    }
+
+    /// D113 (covered by C2-m03-semantic-01): the cross-encoder's loaded memory is gated too.
+    func test_D113_theCrossEncodersLoadedMemoryIsGated() async throws {
+        let megabyte: Int64 = 1_048_576
+        let tokenizer = try WordPieceTokenizer(vocabulary: WordPieceTokenizerTests.vocabulary)
+        let reranker = CoreMLCrossEncoder(
+            configuration: .init(modelURL: URL(fileURLWithPath: "/models/Model.mlmodelc"), modelID: "r", residentBudget: 8 * megabyte),
+            loader: SequenceModelLoader(footprint: { _ in 1 }, tokenizer: { _, _ in tokenizer }, model: { _, _, _, _, _ in HeavyModel(ballast: Int(72 * megabyte), outputWidth: 1) })
+        )
+        do {
+            _ = try await reranker.scores(query: "the cat", passages: ["the mat"])
+            XCTFail("over the resident budget")
+        } catch let error as SemanticError {
+            guard case .modelResidentOverBudget(let bytes, let budget) = error else { return XCTFail("unexpected \(error)") }
+            XCTAssertGreaterThanOrEqual(bytes, 72 * megabyte)
+            XCTAssertEqual(budget, 8 * megabyte)
+        }
+        let loaded = await reranker.isLoaded
+        XCTAssertFalse(loaded)
+    }
+
+    /// D195: ids a tokenizer could emit outside `0..<vocabularySize` are refused at load.
+    func test_D195_idsOutsideTheVocabularyAreRefused() {
+        func assertRefused(_ json: String, _ message: String, line: UInt = #line) {
+            XCTAssertThrowsError(try TokenizerLoader.tokenizer(fromTokenizerJSON: Data(json.utf8)), message, line: line) { error in
+                guard case SemanticError.tokenizerUnavailable = error else { return XCTFail("\(message): unexpected \(error)", line: line) }
+            }
+        }
+        // A template that places id 999 over a vocabulary of 6.
+        assertRefused(#"""
+        {"model": {"type": "Unigram", "unk_id": 3, "vocab": [["<s>", 0], ["<pad>", 0], ["</s>", 0], ["<unk>", 0], ["▁", -1], ["▁a", -2]]},
+         "post_processor": {"type": "TemplateProcessing",
+           "single": [{"SpecialToken": {"id": "<s>", "type_id": 0}}, {"Sequence": {"id": "A", "type_id": 0}}, {"SpecialToken": {"id": "</s>", "type_id": 0}}],
+           "pair": [{"SpecialToken": {"id": "<s>", "type_id": 0}}, {"Sequence": {"id": "A", "type_id": 0}}, {"Sequence": {"id": "B", "type_id": 0}}],
+           "special_tokens": {"<s>": {"id": "<s>", "ids": [999], "tokens": ["<s>"]}, "</s>": {"id": "</s>", "ids": [2], "tokens": ["</s>"]}}}}
+        """#, "a template special id beyond the vocabulary")
+        // A negative id.
+        assertRefused(#"""
+        {"model": {"type": "WordPiece", "unk_token": "[UNK]", "vocab": {"[PAD]": 0, "[UNK]": 1, "[CLS]": 2, "[SEP]": 3, "cat": -7}}}
+        """#, "a negative WordPiece id")
+        assertRefused(#"""
+        {"added_tokens": [{"id": -1, "content": "<x>", "special": true}],
+         "model": {"type": "Unigram", "unk_id": 3, "vocab": [["<s>", 0], ["<pad>", 0], ["</s>", 0], ["<unk>", 0], ["▁a", -2]]}}
+        """#, "a negative added-token id")
+        // A padding id beyond the vocabulary.
+        assertRefused(#"""
+        {"padding": {"pad_id": 40, "pad_token": "<pad>"},
+         "model": {"type": "Unigram", "unk_id": 3, "vocab": [["<s>", 0], ["<pad>", 0], ["</s>", 0], ["<unk>", 0], ["▁a", -2]]}}
+        """#, "a padding id beyond the vocabulary")
+    }
+
+    /// D196: every added token marked special is reserved by the WordPiece path, so `[MASK]`
+    /// spelled in the text never becomes the mask token, with any pre-tokenizer.
+    func test_D196_addedSpecialTokensAreNeverProducedFromText() throws {
+        let json = #"""
+        {"added_tokens": [{"id": 0, "content": "[PAD]", "special": true}, {"id": 1, "content": "[UNK]", "special": true},
+                          {"id": 2, "content": "[CLS]", "special": true}, {"id": 3, "content": "[SEP]", "special": true},
+                          {"id": 4, "content": "[MASK]", "special": true}],
+         "normalizer": {"type": "NFC"},
+         "pre_tokenizer": {"type": "WhitespaceSplit"},
+         "post_processor": {"type": "BertProcessing", "sep": ["[SEP]", 3], "cls": ["[CLS]", 2]},
+         "model": {"type": "WordPiece", "unk_token": "[UNK]", "vocab": {"[PAD]": 0, "[UNK]": 1, "[CLS]": 2, "[SEP]": 3, "[MASK]": 4, "cat": 5, "<mask>": 6}}}
+        """#
+        let tokenizer = try TokenizerLoader.tokenizer(fromTokenizerJSON: Data(json.utf8))
+        let ids = tokenizer.tokenize("cat [MASK]")
+        XCTAssertEqual(ids.first, 5)
+        XCTAssertFalse(ids.contains(4), "a special token spelled in the text is plain text: \(ids)")
+        XCTAssertTrue(ids.contains(1))
+        // The vocab.txt path reserves the mask token of its configuration as well.
+        let plain = try WordPieceTokenizer(vocabulary: ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "cat"], options: .init(lowercase: false))
+        XCTAssertFalse(plain.tokenize("[MASK]").contains(4))
+    }
+
+    /// D197 (covered by C2-m03-semantic-09): a normalizer or pre-tokenizer step without a type,
+    /// or that is not an object, is refused, not dropped.
+    func test_D197_malformedSequenceStepsAreRefused() {
+        let json = #"""
+        {"normalizer": {"type": "Sequence", "normalizers": [{"type": "NFKC"}, {"typ": "Lowercase"}]},
+         "pre_tokenizer": {"type": "Sequence", "pretokenizers": ["WhitespaceSplit", {"type": "Metaspace", "replacement": "▁", "prepend_scheme": "always", "split": true}]},
+         "model": {"type": "Unigram", "unk_id": 3, "vocab": [["<s>", 0], ["<pad>", 0], ["</s>", 0], ["<unk>", 0], ["▁", -1], ["▁hello", -2]]}}
+        """#
+        XCTAssertThrowsError(try TokenizerLoader.tokenizer(fromTokenizerJSON: Data(json.utf8))) { error in
+            guard case SemanticError.tokenizerUnavailable(let reason) = error else { return XCTFail("unexpected \(error)") }
+            XCTAssertTrue(reason.contains("normalizer without a type"), reason)
+            XCTAssertTrue(reason.contains("pre-tokenizer without a type"), reason)
+        }
+    }
+
+    /// D198 (covered by C2-m03-semantic-09): a `null` normalizer applies none.
+    func test_D198_aNullNormalizerAppliesNoNormalization() throws {
+        let pieces = WordPieceTokenizerTests.vocabulary.enumerated().map { #""\#($0.element)": \#($0.offset)"# }.joined(separator: ",")
+        let json = #"""
+        {"normalizer": null, "pre_tokenizer": {"type": "BertPreTokenizer"},
+         "post_processor": {"type": "BertProcessing", "sep": ["[SEP]", 3], "cls": ["[CLS]", 2]},
+         "model": {"type": "WordPiece", "unk_token": "[UNK]", "continuing_subword_prefix": "##", "vocab": {\#(pieces)}}}
+        """#
+        let tokenizer = try TokenizerLoader.tokenizer(fromTokenizerJSON: Data(json.utf8))
+        XCTAssertEqual(tokenizer.tokenize("Hello café"), [36, 34, 35])
+    }
+
+    /// D199: an `invalidate()` that lands while a measured verdict is on its way to the store
+    /// wins: nothing stays persisted, and the stage is off for the launch.
+    func test_D199_anInvalidationDuringPersistenceWins() async throws {
+        // decide() reads the wall clock twice: `started`, then the verdict's date; the second
+        // reading is parked so that invalidate() runs between the invalidation check and the write.
+        let device = ParkingDevice(parkOnNowCall: 2)
+        let store = D109Store()
+        let reranker = D109Reranker()
+        let gate = RerankCalibrationGate(modelID: "r", store: store, environment: device)
+        let decision = Task { await gate.isEnabled(calibrating: reranker) }
+        var waited = 0
+        while !(await device.isParked) {
+            try await Task.sleep(nanoseconds: 2_000_000)
+            waited += 1
+            if waited > 2_500 { return XCTFail("the gate never reached its second clock reading") }
+        }
+        await gate.invalidate()
+        await device.release()
+        let enabled = await decision.value
+        XCTAssertFalse(enabled, "off for this launch")
+        let stored = await store.data(forKey: gate.storageKey)
+        XCTAssertNil(stored, "after invalidate() no verdict stays persisted")
+        // The next launch measures again.
+        let next = RerankCalibrationGate(modelID: "r", store: store, environment: ParkingDevice(parkOnNowCall: 0))
+        let fresh = D109Reranker()
+        _ = await next.isEnabled(calibrating: fresh)
+        let calls = await fresh.calls
+        XCTAssertEqual(calls, 17, "16 timed pairs plus the warm-up")
+    }
+
+    /// D200: a task cancelled while the model loads does not run the prediction.
+    func test_D200_aTaskCancelledDuringTheLoadDoesNotPredict() async throws {
+        let tokenizer = try WordPieceTokenizer(vocabulary: WordPieceTokenizerTests.vocabulary)
+        let recorder = InputRecorder()
+        let loader = SequenceModelLoader(
+            footprint: { _ in 1 }, tokenizer: { _, _ in tokenizer },
+            model: { _, _, _, _, _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return RecordingModel(recorder)
+            }
+        )
+        let provider = CoreMLEmbeddingProvider(configuration: .init(modelURL: URL(fileURLWithPath: "/models/Model.mlmodelc"), modelID: "m", dimensions: 8), loader: loader)
+        do {
+            _ = try await provider.encode("the cat", locale: nil)
+            XCTFail("cancelled during the load")
+        } catch is CancellationError {}
+        let predictions = await provider.predictionCount
+        XCTAssertEqual(predictions, 0)
+        XCTAssertTrue(recorder.rows.isEmpty, "the model was not run")
+        let reranker = CoreMLCrossEncoder(configuration: .init(modelURL: URL(fileURLWithPath: "/models/Model.mlmodelc"), modelID: "r"), loader: loader)
+        do {
+            _ = try await reranker.scores(query: "the cat", passages: ["the mat"])
+            XCTFail("cancelled during the load")
+        } catch is CancellationError {}
+        let rerankPredictions = await reranker.predictionCount
+        XCTAssertEqual(rerankPredictions, 0)
+    }
+
+    /// D201: a NaN fraction reads as the cautious percentile, the slowest sample, instead of trapping.
+    func test_D201_percentileOfANaNFractionIsTheSlowestSample() {
+        XCTAssertEqual(RerankCalibrationGate.percentile([0.3, 0.1, 0.2], .nan), 0.3)
+        XCTAssertEqual(RerankCalibrationGate.percentile([0.3, 0.1, 0.2], .infinity), 0.3)
+        XCTAssertEqual(RerankCalibrationGate.percentile([0.3, 0.1, 0.2], -.infinity), 0.1)
+        XCTAssertEqual(RerankCalibrationGate.percentile([], .nan), .infinity)
+    }
+
+    /// D202: the pair count stays at least one through its setter, so a pass always measures a pair.
+    func test_D202_thePairCountIsClampedThroughItsSetter() async throws {
+        var thresholds = RerankCalibrationGate.Thresholds()
+        thresholds.pairCount = 0
+        XCTAssertEqual(thresholds.pairCount, 1)
+        thresholds.pairCount = -5
+        XCTAssertEqual(thresholds.pairCount, 1)
+        let gate = RerankCalibrationGate(modelID: "r", store: D109Store(), environment: ParkingDevice(parkOnNowCall: 0), thresholds: thresholds)
+        let reranker = D109Reranker()
+        let enabled = await gate.isEnabled(calibrating: reranker)
+        XCTAssertTrue(enabled)
+        let calls = await reranker.calls
+        XCTAssertEqual(calls, 2, "one timed pair plus the warm-up")
+    }
+
+    /// D259: a runtime set saved while still provisional is refitted once it reaches the sample
+    /// count after reopening, from what it stores and what arrives. The audited index kept the
+    /// uniform range forever after a reopen.
+    func test_D259_aReopenedProvisionalSetIsRefittedWhenItReachesTheSampleCount() async throws {
+        // 64 dimensions: unit vectors spread over +-0.4 per component, where a fitted range is
+        // finer than the uniform one (in 16 dimensions the uniform range is already tight).
+        let dimensions = 64
+        var generator = SeededGenerator(seed: 259)
+        func batch(_ prefix: String, _ count: Int) -> [SearchableID: [Float]] {
+            var result: [SearchableID: [Float]] = [:]
+            for index in 0..<count { result[SearchableID("\(prefix)-\(index)")] = generator.unitVector(dimensions) }
+            return result
+        }
+        let directory = try TemporaryDirectory()
+        let provider = FakeEmbeddingProvider(dimensions: dimensions)
+        let young = try SemanticIndex(provider: provider)
+        try await young.upsert(batch("early", 100))
+        try await young.save(vectorsTo: directory.file("v.ztvec"), graphTo: directory.file("v.zthnsw"))
+        XCTAssertEqual(try QuantizedVectorStore.open(directory.file("v.ztvec")).quantization, try VectorQuantization.uniform(dimensions: dimensions), "provisional when saved")
+
+        let reopened = try await SemanticIndex(provider: provider, vectors: directory.file("v.ztvec"), graph: directory.file("v.zthnsw"))
+        let late = batch("late", 400)
+        try await reopened.upsert(late)
+        try await reopened.save(vectorsTo: directory.file("w.ztvec"), graphTo: directory.file("w.zthnsw"))
+        let store = try QuantizedVectorStore.open(directory.file("w.ztvec"))
+        XCTAssertNotEqual(store.quantization, try VectorQuantization.uniform(dimensions: dimensions), "a set that reached the sample count has fitted ranges")
+        XCTAssertEqual(store.liveCount, 500)
+        // The batch that took the set to the sample count is stored at the fitted precision:
+        // within half a fitted step on every component, a quarter of the uniform step at most.
+        let uniformHalfStep = try VectorQuantization.uniform(dimensions: dimensions).maximumRoundTripError(dimension: 0)
+        for (id, vector) in late.prefix(20) {
+            let stored = try XCTUnwrap(store.vector(for: id))
+            for dimension in 0..<dimensions {
+                let halfStep = store.quantization.maximumRoundTripError(dimension: dimension)
+                XCTAssertLessThan(halfStep, uniformHalfStep * 0.75, "dimension \(dimension) is finer than the uniform range")
+                XCTAssertLessThanOrEqual(abs(stored[dimension] - vector[dimension]), halfStep * 1.001 + 1e-6, "'\(id)' dimension \(dimension) is stored at the fitted precision")
+            }
+        }
+    }
+
+    /// D260: a batch of embedded items is stored even when the task is cancelled while the
+    /// store runs (the refit's graph build checks for cancellation). The audited code ran the
+    /// periodic store in the caller's task, so the cancellation threw the batch away.
+    func test_D260_anEmbeddedBatchIsStoredThroughACancellation() async throws {
+        let dimensions = 16
+        let provider = QuietlyCancellingProvider(dimensions: dimensions, cancelAtText: "text 159")
+        let index = try SemanticIndex(provider: provider, configuration: .init(quantizationSampleCount: 150))
+        let texts = (0..<200).map { (SearchableID("item-\($0)"), "text \($0)") }
+        do {
+            _ = try await index.embedMissing(texts)
+            XCTFail("the pass was cancelled")
+        } catch is CancellationError {}
+        let count = await index.count
+        XCTAssertEqual(count, 160, "five batches of 32 were embedded before the cancellation and every one is stored")
+        let last = await index.contains("item-159")
+        XCTAssertTrue(last)
+    }
+
+    /// D270: padding rows are not read when the token embeddings are pooled, so a NaN or
+    /// infinity in a masked position does not poison the sentence vector.
+    func test_D270_paddingRowsDoNotPoisonTheMean() throws {
+        var values = [Float](repeating: .nan, count: 4 * 8)
+        for axis in 0..<8 { values[axis] = Float(axis); values[8 + axis] = Float(axis) + 2 }
+        values[3 * 8] = .infinity
+        let pooled = try EmbeddingPooling.meanPool(tokenEmbeddings: values, sequenceLength: 4, hiddenSize: 8, attentionMask: [1, 1, 0, 0] as [Int32])
+        XCTAssertEqual(pooled, (0..<8).map { Float($0) + 1 })
+        // A mask that is not a prefix of ones is honoured row by row.
+        var scattered = [Float](repeating: .nan, count: 4 * 8)
+        for axis in 0..<8 { scattered[axis] = 1; scattered[2 * 8 + axis] = 3 }
+        let sparse = try EmbeddingPooling.meanPool(tokenEmbeddings: scattered, sequenceLength: 4, hiddenSize: 8, attentionMask: [1, 0, 1, 0] as [Int32])
+        XCTAssertEqual(sparse, [Float](repeating: 2, count: 8))
+        let vector = try EmbeddingPooling.sentenceVector(from: ModelOutputRow(shape: [1, 4, 8], values: values), attentionMask: [1, 1, 0, 0] as [Int32], strategy: .mean, dimensions: 8)
+        XCTAssertTrue(vector.allSatisfy(\.isFinite))
+    }
+
+    /// D271 (covered by C2-m03-semantic-14): the cross-encoder's documentation describes the
+    /// longest-first truncation the code applies.
+    func test_D271_theTruncationDocumentationMatchesTheRule() throws {
+        let doc = try String(contentsOf: packageRoot.appendingPathComponent("Sources/ZTronSearchEngineSemantic/CoreML/CoreMLCrossEncoder.swift"), encoding: .utf8)
+        XCTAssertTrue(doc.contains("cutting the longer text first"), "the doc describes longest-first truncation")
+        XCTAssertFalse(doc.contains("the passage giving way when the pair is too long"))
+        // The rule: a query longer than its passage is the one cut.
+        let kept = PairTruncation.lengths(first: 200, second: 10, budget: 125)
+        XCTAssertEqual(kept.first, 115)
+        XCTAssertEqual(kept.second, 10)
+    }
+}
+
+/// A device whose memory and versions are set by the test, for the calibration gate.
+private actor D109Device: CalibrationEnvironment {
+    private let memory: UInt64
+    private let versions: String
+    private var uptime: UInt64 = 1_000_000_000
+
+    init(memory: UInt64, fingerprint: String) {
+        self.memory = memory
+        self.versions = fingerprint
+    }
+
+    func now() async -> Date { Date(timeIntervalSince1970: 1_800_000_000) }
+    func uptimeNanoseconds() async -> UInt64 {
+        uptime += 1_000_000
+        return uptime
+    }
+    func physicalMemory() async -> UInt64 { memory }
+    func lastMemoryWarning() async -> Date? { nil }
+    func fingerprint() async -> String { versions }
+}
+
+/// A 4 GB device whose wall clock can be parked on its n-th reading until the test releases it.
+private actor ParkingDevice: CalibrationEnvironment {
+    private var nowCalls = 0
+    private var uptime: UInt64 = 1_000_000_000
+    private let parkOnNowCall: Int
+    private var parked: CheckedContinuation<Void, Never>?
+    private var released = false
+
+    init(parkOnNowCall: Int) {
+        self.parkOnNowCall = parkOnNowCall
+    }
+
+    func now() async -> Date {
+        nowCalls += 1
+        if nowCalls == parkOnNowCall, !released {
+            await withCheckedContinuation { parked = $0 }
+        }
+        return Date(timeIntervalSince1970: 1_800_000_000)
+    }
+    func uptimeNanoseconds() async -> UInt64 {
+        uptime += 1_000_000
+        return uptime
+    }
+    func physicalMemory() async -> UInt64 { 4 * 1_073_741_824 }
+    func lastMemoryWarning() async -> Date? { nil }
+    func fingerprint() async -> String { "app 1.0 (1), os 15.8" }
+
+    var isParked: Bool { parked != nil }
+
+    func release() {
+        released = true
+        parked?.resume()
+        parked = nil
+    }
+}
+
+private actor D109Store: CalibrationVerdictStore {
+    private var values: [String: Data] = [:]
+
+    func verdictData(forKey key: String) async -> Data? { values[key] }
+    func setVerdictData(_ data: Data?, forKey key: String) async { values[key] = data }
+    func data(forKey key: String) -> Data? { values[key] }
+}
+
+/// A reranker that answers at once and counts its calls.
+private actor D109Reranker: Reranking {
+    nonisolated let modelID = "r"
+    private(set) var calls = 0
+
+    func isEnabled() async -> Bool { true }
+    func scores(query: String, passages: [String]) async throws -> [Float] {
+        calls += 1
+        return passages.map { _ in 0.5 }
+    }
+    func unload() async {}
+}
+
+/// A provider that cancels the task asking for one text, without throwing itself, so the
+/// cancellation is first seen by whatever the index does next with the embedded batch.
+private actor QuietlyCancellingProvider: EmbeddingProvider {
+    nonisolated let modelID = "quietly-cancelling"
+    nonisolated let dimensions: Int
+    private let cancelAtText: String
+
+    init(dimensions: Int, cancelAtText: String) {
+        self.dimensions = dimensions
+        self.cancelAtText = cancelAtText
+    }
+
+    func encode(_ text: String, locale: Locale?) async throws -> [Float] {
+        if text == cancelAtText {
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
+        return FakeEmbeddingProvider.embed(text, dimensions: dimensions)
+    }
+
+    func unload() async {}
 }
 
 /// A stand-in model that holds `ballast` bytes of touched memory, the way weights expanded at

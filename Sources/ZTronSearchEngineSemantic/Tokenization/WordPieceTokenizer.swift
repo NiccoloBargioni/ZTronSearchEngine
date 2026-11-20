@@ -28,6 +28,8 @@ public struct WordPieceTokenizer: TextTokenizing {
         public var separatorToken: String
         /// The token that fills the window after the last token.
         public var padToken: String
+        /// The mask token of the vocabulary, when it has one. Never produced from text.
+        public var maskToken: String?
 
         /// Creates options.
         public init(
@@ -39,7 +41,8 @@ public struct WordPieceTokenizer: TextTokenizing {
             unknownToken: String = "[UNK]",
             classifierToken: String = "[CLS]",
             separatorToken: String = "[SEP]",
-            padToken: String = "[PAD]"
+            padToken: String = "[PAD]",
+            maskToken: String? = "[MASK]"
         ) {
             self.lowercase = lowercase
             self.stripAccents = stripAccents
@@ -50,6 +53,7 @@ public struct WordPieceTokenizer: TextTokenizing {
             self.classifierToken = classifierToken
             self.separatorToken = separatorToken
             self.padToken = padToken
+            self.maskToken = maskToken
         }
     }
 
@@ -92,13 +96,18 @@ public struct WordPieceTokenizer: TextTokenizing {
 
     /// The designated initializer: `tokenizer.json` files bring their own normalizer and
     /// template.
+    ///
+    /// - Parameter reservedIDs: Ids text must never segment into, beyond the template's special
+    ///   tokens, the unknown and the padding token: the other special tokens of the file
+    ///   (`[MASK]`), which the reference never produces from text either.
     init(
         entries: [(piece: String, id: Int32)],
         vocabularySize: Int,
         normalizer: TextNormalizer,
         preTokenizer: TextPreTokenizer,
         template: SequenceTemplate?,
-        options: Options
+        options: Options,
+        reservedIDs: Set<Int32> = []
     ) throws {
         // Special tokens are looked up by their full spelling, whatever they start with.
         let whole = PieceTable(entries)
@@ -112,8 +121,12 @@ public struct WordPieceTokenizer: TextTokenizing {
         let pad = try id(of: options.padToken)
         let template = try template ?? .bert(cls: id(of: options.classifierToken), sep: id(of: options.separatorToken))
 
-        // Special tokens are placed by the template only; text never spells one.
-        let reserved = template.specialIDs.union([unknown, pad])
+        // Special tokens are placed by the template only; text never spells one. The mask token,
+        // when the vocabulary has one, is a special token too.
+        var reserved = template.specialIDs.union([unknown, pad]).union(reservedIDs)
+        if let mask = options.maskToken, let maskID = whole.id(of: mask) {
+            reserved.insert(maskID)
+        }
         // The prefix is matched on bytes, as the reference tokenizer matches it on code points:
         // a piece such as "##" + U+0902 continues a word with a combining mark, and on
         // `Character`s the second "#" and the mark would be one grapheme that is not "#".

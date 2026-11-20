@@ -132,6 +132,8 @@ public actor CoreMLCrossEncoder: Reranking {
         guard !passages.isEmpty else { return [] }
         try Task.checkCancellation()
         let (tokenizer, model) = try load()
+        // The load can take hundreds of milliseconds; a task cancelled meanwhile does not run the model.
+        try Task.checkCancellation()
         let batch = ModelInputBatch.pairs(
             query: query, passages: passages, tokenizer: tokenizer, sequenceLength: configuration.sequenceLength
         )

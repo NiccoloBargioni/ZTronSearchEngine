@@ -159,6 +159,8 @@ public actor CoreMLEmbeddingProvider: EmbeddingProvider {
     private func encode(_ text: String, prefix: String) throws -> [Float] {
         try Task.checkCancellation()
         let (tokenizer, model) = try load()
+        // The load can take hundreds of milliseconds; a task cancelled meanwhile does not run the model.
+        try Task.checkCancellation()
         let batch = ModelInputBatch.texts([prefix + text], tokenizer: tokenizer, sequenceLength: configuration.sequenceLength)
         predictionCount += 1
         let outputs = try model.predict(batch)

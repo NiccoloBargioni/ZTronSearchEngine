@@ -500,17 +500,26 @@ public struct QuantizedVectorStore: Sendable {
     /// when none of them sits at the clamp limit, and keeps its ranges when one does, because a
     /// clamped code cannot say what the value was. A refit happens only when it is worth the
     /// re-encoding: when a value the store has seen lies outside the current range of its
-    /// dimension (it was clamped), or when the new step would be at most half the current one
-    /// somewhere (the range was far too wide, as the provisional range of a runtime set is);
+    /// dimension (it was clamped), or when the new step would be at most three quarters of the
+    /// current one somewhere (the range was too wide, as the provisional range of a runtime set is);
     /// ranges that already fit their data are kept and the codes copied as they are. A row
     /// re-encoded onto new ranges gains at most half the new step of error on top of the half
     /// step it had; the vectors given again afterwards, as core gives them on every rebuild, are
     /// stored precisely.
     ///
-    /// - Parameter minimumSampleCount: Live rows needed for a refit
-    ///   (``VectorQuantization/defaultMinimumSampleCount`` by default).
-    public func compacted(refitting minimumSampleCount: Int = VectorQuantization.defaultMinimumSampleCount) throws -> QuantizedVectorStore {
-        let refit = try refittedQuantization(minimumSampleCount: minimumSampleCount)
+    /// - Parameters:
+    ///   - minimumSampleCount: Live rows, and `vectors`, needed for a refit
+    ///     (``VectorQuantization/defaultMinimumSampleCount`` by default).
+    ///   - vectors: Raw vectors about to be stored, taken into the fit as if they were: a set
+    ///     refitted just before a batch is stored stores the batch at the fitted precision.
+    public func compacted(
+        refitting minimumSampleCount: Int = VectorQuantization.defaultMinimumSampleCount,
+        observing vectors: [[Float]] = []
+    ) throws -> QuantizedVectorStore {
+        for vector in vectors where vector.count != dimensions {
+            throw SemanticError.dimensionMismatch(expected: dimensions, found: vector.count)
+        }
+        let refit = try refittedQuantization(minimumSampleCount: minimumSampleCount, observing: vectors)
         let parameters = refit?.quantization ?? quantization
         var codes: [Int8] = []
         codes.reserveCapacity(liveCount * dimensions)
@@ -557,8 +566,9 @@ public struct QuantizedVectorStore: Sendable {
 
     /// The ranges to compact with, or `nil` when the current ones stay: too few rows for a fit,
     /// no raw values and a code at the clamp limit, or a fit that equals the current ranges.
-    private func refittedQuantization(minimumSampleCount: Int) throws -> (quantization: VectorQuantization, minima: [Float], maxima: [Float])? {
-        guard liveCount >= max(2, minimumSampleCount) else { return nil }
+    private func refittedQuantization(minimumSampleCount: Int, observing vectors: [[Float]] = []) throws -> (quantization: VectorQuantization, minima: [Float], maxima: [Float])? {
+        let sampleCount = liveCount + vectors.count
+        guard sampleCount >= max(2, minimumSampleCount), liveCount > 0 else { return nil }
         let length = vDSP_Length(dimensions)
         var minima = [Float](repeating: .greatestFiniteMagnitude, count: dimensions)
         var maxima = [Float](repeating: -.greatestFiniteMagnitude, count: dimensions)
@@ -572,6 +582,12 @@ public struct QuantizedVectorStore: Sendable {
                 }
             }
         }
+        for vector in vectors {
+            vector.withUnsafeBufferPointer { values in
+                guard let base = values.baseAddress else { return }
+                Self.observe(base, minima: &minima, maxima: &maxima, dimensions: dimensions)
+            }
+        }
         if let observedMinima, let observedMaxima {
             // The raw values say what every clamped component really was.
             minima.withUnsafeMutableBufferPointer { low in
@@ -581,7 +597,7 @@ public struct QuantizedVectorStore: Sendable {
                     vDSP_vmax(highBase, 1, observedMaxima, 1, highBase, 1, length)
                 }
             }
-        } else {
+        } else if vectors.isEmpty {
             // A decoded extreme within half a step of the edge of its range is a code at the
             // clamp limit: the value behind it is unknown, and so are the ranges it would need.
             for dimension in 0..<dimensions {
@@ -592,18 +608,18 @@ public struct QuantizedVectorStore: Sendable {
                 }
             }
         }
-        let fitted = try VectorQuantization.fitted(minima: minima, maxima: maxima, sampleCount: liveCount)
+        let fitted = try VectorQuantization.fitted(minima: minima, maxima: maxima, sampleCount: sampleCount)
         guard fitted != quantization, isWorthRefitting(to: fitted, minima: minima, maxima: maxima) else { return nil }
         return (fitted, minima, maxima)
     }
 
     /// `true` when the current ranges clamp a value the store has seen, or when `fitted` makes
-    /// the step at most half the current one on some dimension.
+    /// the step at most three quarters of the current one on some dimension.
     private func isWorthRefitting(to fitted: VectorQuantization, minima: [Float], maxima: [Float]) -> Bool {
         for dimension in 0..<dimensions {
             let range = quantization.range(dimension: dimension)
             if minima[dimension] < range.lowerBound || maxima[dimension] > range.upperBound { return true }
-            if fitted.scales[dimension] * 2 <= quantization.scales[dimension] { return true }
+            if fitted.scales[dimension] * 4 <= quantization.scales[dimension] * 3 { return true }
         }
         return false
     }

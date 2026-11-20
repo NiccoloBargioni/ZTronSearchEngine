@@ -182,6 +182,34 @@ class RemappingTests(unittest.TestCase):
         self.assertEqual(len(common.pieces_by_id(pruned)), len(kept))
 
 
+class PublishingTests(unittest.TestCase):
+    def test_artifacts_replace_their_predecessors_only_when_published(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as work, tempfile.TemporaryDirectory() as output:
+            previous_model = os.path.join(output, "Model.mlmodelc")
+            os.makedirs(previous_model)
+            with open(os.path.join(previous_model, "old.bin"), "w") as handle:
+                handle.write("old")
+            with open(os.path.join(output, "Model.json"), "w") as handle:
+                handle.write("{}")
+            staged_model = os.path.join(work, "Model.mlmodelc")
+            os.makedirs(staged_model)
+            with open(os.path.join(staged_model, "new.bin"), "w") as handle:
+                handle.write("new")
+            staged_tokenizer = os.path.join(work, "Model.tokenizer")
+            os.makedirs(staged_tokenizer)
+            # Until publish, the output directory is untouched.
+            self.assertTrue(os.path.exists(os.path.join(previous_model, "old.bin")))
+            published = common.publish([staged_model, staged_tokenizer], output)
+            self.assertEqual(published, [previous_model, os.path.join(output, "Model.tokenizer")])
+            self.assertFalse(os.path.exists(os.path.join(previous_model, "old.bin")))
+            self.assertTrue(os.path.exists(os.path.join(previous_model, "new.bin")))
+            self.assertTrue(os.path.isdir(os.path.join(output, "Model.tokenizer")))
+            self.assertFalse(os.path.exists(staged_model))
+            self.assertTrue(os.path.exists(os.path.join(output, "Model.json")), "other files are left alone")
+
+
 class MiscellaneousTests(unittest.TestCase):
     def test_the_model_identity_depends_on_how_the_model_was_converted(self):
         first = common.model_identity("org/some-model", {"weights": "int8-linear", "vocabulary_size": 1000})

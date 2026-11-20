@@ -109,6 +109,9 @@ public enum TokenizerLoader: Sendable {
             if let token = tokenName(object["cls_token"]) { options.classifierToken = token }
             if let token = tokenName(object["sep_token"]) { options.separatorToken = token }
             if let token = tokenName(object["pad_token"]) { options.padToken = token }
+            if let token = tokenName(object["mask_token"]) { options.maskToken = token }
+            if let token = tokenName(object["mask_token"]) { options.maskToken = token }
+            if let token = tokenName(object["mask_token"]) { options.maskToken = token }
         }
         return try WordPieceTokenizer(vocabulary: lines, options: options)
     }
@@ -139,9 +142,12 @@ public enum TokenizerLoader: Sendable {
     ///
     /// - Throws: ``SemanticError/tokenizerUnavailable(_:)`` when the file is malformed, or when
     ///   it uses a feature this package does not implement, every such feature named in the
-    ///   message: another model type (byte-pair encoding), `byte_fallback`, or a normalizer,
-    ///   pre-tokenizer or post-processor of a type not listed above or without a type. Nothing
-    ///   unsupported is approximated.
+    ///   message: another model type (byte-pair encoding), `byte_fallback`, an added token that
+    ///   is not special (the reference matches those in raw text), or a normalizer, pre-tokenizer
+    ///   or post-processor of a type not listed above or without a type. Nothing unsupported is
+    ///   approximated. A file whose tables name an id outside `0..<vocabularySize` (a negative
+    ///   id, a template or padding id past the vocabulary) is refused as well: the model has no
+    ///   embedding for it.
     public static func tokenizer(fromTokenizerJSON data: Data) throws -> any TextTokenizing {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let model = root["model"] as? [String: Any] else {
@@ -179,6 +185,27 @@ public enum TokenizerLoader: Sendable {
         var features: [String] = []
         if model["byte_fallback"] as? Bool == true {
             features.append("byte_fallback")
+        }
+        // The reference matches an added token that is not special in the raw text, before the
+        // model; this package only places special tokens, by the template.
+        for token in root["added_tokens"] as? [[String: Any]] ?? [] {
+            if let content = token["content"] as? String, token["special"] as? Bool != true {
+                features.append("the added token '\(content)' that is not special")
+            }
+        }
+        // The reference matches an added token that is not special in the raw text, before the
+        // model; this package only places special tokens, by the template.
+        for token in root["added_tokens"] as? [[String: Any]] ?? [] {
+            if let content = token["content"] as? String, token["special"] as? Bool != true {
+                features.append("the added token '\(content)' that is not special")
+            }
+        }
+        // The reference matches an added token that is not special in the raw text, before the
+        // model; this package only places special tokens, by the template.
+        for token in root["added_tokens"] as? [[String: Any]] ?? [] {
+            if let content = token["content"] as? String, token["special"] as? Bool != true {
+                features.append("the added token '\(content)' that is not special")
+            }
         }
         collectUnsupported(root["normalizer"], kind: "normalizer", supported: supportedNormalizers, children: "normalizers", into: &features)
         collectUnsupported(root["pre_tokenizer"], kind: "pre-tokenizer", supported: supportedPreTokenizers, children: "pretokenizers", into: &features)
@@ -250,6 +277,15 @@ public enum TokenizerLoader: Sendable {
         let template = try template(from: root["post_processor"], specials: specials)
             ?? .roberta(bos: specials.id(of: "<s>") ?? 0, eos: specials.id(of: "</s>") ?? 2)
         let padTokenID = padID(root: root, specials: specials, names: ["<pad>", "[PAD]"])
+        try checkIDs(added.map(\.id), within: vocabularySize, "an added token")
+        try checkIDs(Array(template.specialIDs), within: vocabularySize, "the template")
+        try checkIDs([padTokenID, Int32(unknown)], within: vocabularySize, "the padding or unknown token")
+        try checkIDs(added.map(\.id), within: vocabularySize, "an added token")
+        try checkIDs(Array(template.specialIDs), within: vocabularySize, "the template")
+        try checkIDs([padTokenID, Int32(unknown)], within: vocabularySize, "the padding or unknown token")
+        try checkIDs(added.map(\.id), within: vocabularySize, "an added token")
+        try checkIDs(Array(template.specialIDs), within: vocabularySize, "the template")
+        try checkIDs([padTokenID, Int32(unknown)], within: vocabularySize, "the padding or unknown token")
         let reserved = UnigramTokenizer.reserved(
             Set(added.filter(\.isSpecial).map(\.id)), template: template, unknownTokenID: Int32(unknown), padTokenID: padTokenID
         )
@@ -300,8 +336,8 @@ public enum TokenizerLoader: Sendable {
         var entries: [(piece: String, id: Int32)] = []
         entries.reserveCapacity(vocabulary.count)
         for (piece, value) in vocabulary {
-            guard let id = integer(value) else {
-                throw SemanticError.tokenizerUnavailable("the WordPiece vocabulary holds a malformed entry")
+            guard let id = integer(value), id >= 0 else {
+                throw SemanticError.tokenizerUnavailable("the WordPiece vocabulary holds a malformed entry: '\(piece)' has id \(value)")
             }
             entries.append((piece, Int32(id)))
         }
@@ -319,16 +355,31 @@ public enum TokenizerLoader: Sendable {
             vocabulary: { name in integer(vocabulary[name]).map(Int32.init) }
         )
         let vocabularySize = Int(max(entries.last?.id ?? -1, added.map(\.id).max() ?? -1)) + 1
+        try checkIDs(added.map(\.id), within: vocabularySize, "an added token")
+        let template = try template(from: root["post_processor"], specials: specials)
+        if let template {
+            try checkIDs(Array(template.specialIDs), within: vocabularySize, "the template")
+        }
         // A file without a normalizer applies none, as the reference does. BERT's uncased
         // defaults belong to `vocab.txt` files (`wordPieceTokenizer(fromVocabulary:configuration:)`).
+        // Every added token marked special is reserved: text never spells one, whatever the
+        // pre-tokenizer leaves whole.
         return try WordPieceTokenizer(
             entries: entries,
             vocabularySize: vocabularySize,
             normalizer: try normalizer(from: root["normalizer"]) ?? .sequence([]),
             preTokenizer: try preTokenizer(from: root["pre_tokenizer"]) ?? .bert,
-            template: try template(from: root["post_processor"], specials: specials),
-            options: options
+            template: template,
+            options: options,
+            reservedIDs: Set(added.filter(\.isSpecial).map(\.id))
         )
+    }
+
+    /// Refuses ids the model has no embedding for.
+    private static func checkIDs(_ ids: [Int32], within vocabularySize: Int, _ what: String) throws {
+        for id in ids where id < 0 || Int(id) >= vocabularySize {
+            throw SemanticError.tokenizerUnavailable("\(what) names id \(id), outside the vocabulary of \(vocabularySize) ids")
+        }
     }
 
     private static func padID(root: [String: Any], specials: SpecialTokens, names: [String]) -> Int32 {

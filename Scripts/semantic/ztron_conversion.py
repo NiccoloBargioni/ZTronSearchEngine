@@ -465,6 +465,25 @@ def enforce_budget(path: str, budget: int, what: str) -> int:
     return size
 
 
+def publish(paths: Sequence[str], output_directory: str) -> List[str]:
+    """Moves finished artifacts into ``output_directory``, replacing what was there with the same name.
+
+    Called only once every check has passed, so a rejected conversion never touches the previous
+    run's files: the scripts convert into a temporary directory first.
+    """
+    os.makedirs(output_directory, exist_ok=True)
+    published = []
+    for path in paths:
+        target = os.path.join(output_directory, os.path.basename(path.rstrip(os.sep)))
+        if os.path.isdir(target) and not os.path.islink(target):
+            shutil.rmtree(target)
+        elif os.path.lexists(target):
+            os.remove(target)
+        shutil.move(path, target)
+        published.append(target)
+    return published
+
+
 def write_tokenizer(tokenizer, output_directory: str, name: str) -> str:
     """Writes the tokenizer files into ``<name>.tokenizer`` next to the model."""
     directory = os.path.join(output_directory, name + ".tokenizer")

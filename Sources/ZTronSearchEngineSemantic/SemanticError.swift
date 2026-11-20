@@ -81,6 +81,10 @@ extension SemanticError: CustomStringConvertible, LocalizedError {
 }
 
 /// Fixed limits of the semantic channel (specification sections 7.3 and 10).
+///
+/// The model budgets are binary megabytes (1,048,576 bytes), the unit the fixtures'
+/// `PerformanceBudget` and the conversion scripts use throughout the package; the specification
+/// writes "MB" without defining it. Read as decimal megabytes the budgets would be 4.9% tighter.
 public enum SemanticLimits: Sendable {
     /// Item and query vectors have at most this many dimensions.
     public static let maximumDimensions = 384
