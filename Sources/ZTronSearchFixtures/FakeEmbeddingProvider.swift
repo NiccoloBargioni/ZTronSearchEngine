@@ -137,13 +137,17 @@ public struct FakeEmbeddingProvider: FakeEmbedding {
     private let conceptVectors: [Float]
     private let conceptCount: Int
 
-    /// Creates a space. `dimensions` is clamped to `8...384`.
+    /// Creates a space. `dimensions` is clamped to `8...384` and rounded down to a multiple of 16
+    /// (8 stays 8): the space is cut into power-of-two blocks (384 is 256 + 128), and a block
+    /// narrower than 16 coordinates let concepts of different groups coincide or oppose (at 100
+    /// dimensions two concepts had cosine -1; D222). `modelID` names the dimensions in force.
     public init(
         dimensions: Int = FakeEmbeddingProvider.defaultDimensions,
         unknownTokenWeight: Float = 0.3,
         recognizesPartialWords: Bool = false
     ) {
-        let clamped = min(max(dimensions, 8), Self.maximumDimensions)
+        let bounded = min(max(dimensions, 8), Self.maximumDimensions)
+        let clamped = bounded < 16 ? 8 : bounded - bounded % 16
         self.dimensions = clamped
         self.unknownTokenWeight = unknownTokenWeight
         self.recognizesPartialWords = recognizesPartialWords
@@ -276,7 +280,9 @@ public struct FakeEmbeddingProvider: FakeEmbedding {
     /// for the concept's group, and scaled to unit length. Rows of a Hadamard matrix are
     /// orthogonal and the signs cancel in a product of two rows of one group, so a group is
     /// exactly orthonormal; two groups use different signs, so their vectors overlap like random
-    /// ones, by about `1 / sqrt(dimensions)`.
+    /// ones, by about `1 / sqrt(block)` for the block both rows live in: `1 / sqrt(dimensions)`
+    /// when there is one block, more for the smaller block of a dimension such as 384, and never
+    /// worse than a 16-coordinate block allows, because dimensions are rounded to multiples of 16.
     ///
     /// Every entry is `+1/sqrt(size)` or `-1/sqrt(size)` and nothing is accumulated, so the
     /// result is bit-identical on every platform.

@@ -592,11 +592,19 @@ final class DatabaseSourceTests: XCTestCase {
     func testAChangeBatchReadUnderAnOlderGenerationIsDropped() async {
         let connection = await seededConnection()
         let service = await service(connection, tables: [toolsSource()])
+        await connection.resetLog()
 
-        // 1. A row is inserted: the change stream starts re-reading it, slowly.
+        // 1. A row is inserted: the change stream starts re-reading it, slowly. The read counts
+        //    its transaction before it sleeps, so waiting for one more transaction than the
+        //    insert's is waiting for that read to have begun. (The earlier wait, `>= 3`, already
+        //    held before the insert: the seed inserts and the first page read made three, so the
+        //    update and the refresh always ran before the slow read, and no stale batch ever
+        //    existed; D188.)
         await connection.scriptReadDelays(nanoseconds: [400_000_000])
         let rowID = await connection.insert(into: "tools", toolRow(50, "Alpha Version", "The stale text."))
-        _ = await eventually { await connection.transactions() >= 3 }
+        let afterInsert = await connection.transactions()
+        let reading = await eventually { await connection.transactions() > afterInsert }
+        XCTAssertTrue(reading, "the change stream's re-read began")
         // 2. Meanwhile the row changes again, silently, and the host asks for a full refresh.
         await connection.setSilent(true)
         await connection.update("tools", rowID: rowID, ["title": .text("Beta Version"), "body": .text("The current text.")])
@@ -607,7 +615,16 @@ final class DatabaseSourceTests: XCTestCase {
         // 3. The slow read now returns the row as it was. It was read under the generation the
         //    refresh replaced, so it must not be applied.
         try? await Task.sleep(nanoseconds: 600_000_000)
+        let statements = await connection.statements()
+        let staleRead = statements.first { $0.sql.template.contains("rowid IN") }
+        let refreshRead = statements.first { !$0.isWrite && !$0.sql.template.contains("rowid IN") && $0.transaction > afterInsert }
+        XCTAssertNotNil(staleRead, "the change stream re-read the inserted row")
+        XCTAssertNotNil(refreshRead, "the refresh read the table")
+        if let staleRead, let refreshRead {
+            XCTAssertLessThan(staleRead.transaction, refreshRead.transaction, "the scenario: the stale batch was read under the generation the refresh replaced")
+        }
         let stale = await TestSupport.final(service, "alpha")
+        XCTAssertNotNil(stale, "the query published its final snapshot")
         XCTAssertTrue(TestSupport.ids(stale).isEmpty, "a stale batch overwrote the refreshed document")
         let stillCurrent = await TestSupport.final(service, "beta")
         XCTAssertEqual(TestSupport.ids(stillCurrent), ["tools#50"])

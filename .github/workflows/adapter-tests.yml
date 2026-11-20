@@ -125,3 +125,10 @@ jobs:
         env:
           ZTRON_ASSETKIT_PATH: ${{ github.workspace }}/ZTronAssetKit
         run: swift test
+
+      # The bridge coordinates downloads and the engine's observers across tasks (D89).
+      - name: Test under Thread Sanitizer
+        working-directory: ZTronSearchEngine/Adapters/ZTronSearchEngineAssetKit
+        env:
+          ZTRON_ASSETKIT_PATH: ${{ github.workspace }}/ZTronAssetKit
+        run: swift test --sanitize=thread

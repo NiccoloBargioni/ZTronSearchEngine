@@ -42,7 +42,11 @@ final class EngineSmokeTests: XCTestCase {
         return outcomes
     }
 
-    func report(_ title: String, _ queries: [GoldenQuery], _ outcomes: [String: Outcome], items: [AnySearchable<CatalogKind>], verbose: Bool) {
+    /// Prints the section 15.3 numbers of a run and returns the per-class means, so a caller can
+    /// hold a floor against them (D273).
+    @discardableResult
+    func report(_ title: String, _ queries: [GoldenQuery], _ outcomes: [String: Outcome], items: [AnySearchable<CatalogKind>], verbose: Bool) -> [GoldenQueryClass: Double] {
+        var means: [GoldenQueryClass: Double] = [:]
         print("---- \(title)")
         for queryClass in GoldenQueryClass.allCases {
             let ofClass = queries.filter { $0.queryClass == queryClass }
@@ -76,14 +80,22 @@ final class EngineSmokeTests: XCTestCase {
             let variants = byVariant.keys.sorted().map { "\($0)=\(String(format: "%.3f", RelevanceMetrics.mean(byVariant[$0] ?? [])))(\(byVariant[$0]?.count ?? 0))" }
             print(String(format: "%@: %d queries, mean %.4f, below 1: %d", queryClass.rawValue, ofClass.count, RelevanceMetrics.mean(values), failures.count), variants.joined(separator: " "))
             if verbose { for failure in failures.prefix(8) { print(failure) } }
+            means[queryClass] = RelevanceMetrics.mean(values)
         }
+        return means
     }
 
+    /// A diagnostic with a floor: the golden corpus alone must answer its own exact titles and
+    /// constrained queries through the lexical channels; the semantic numbers are printed for
+    /// the record and gated in the core's RelevanceTests (D273).
     func testGoldenSetAgainstFrozenCore() async {
         let queries = GoldenSet.queries
         let golden = GoldenCorpus.items
         let lexical = await run(queries, items: golden, dimensions: 64, semantic: false)
-        report("golden corpus, lexical and fuzzy only", queries, lexical, items: golden, verbose: false)
+        let lexicalMeans = report("golden corpus, lexical and fuzzy only", queries, lexical, items: golden, verbose: false)
+        XCTAssertGreaterThanOrEqual(lexicalMeans[.exactTitle] ?? 0, 0.95, "exact titles over the golden corpus alone")
+        XCTAssertGreaterThanOrEqual(lexicalMeans[.filterAndKind] ?? 0, 0.99, "constrained queries over the golden corpus alone (an empty list is a miss)")
+        XCTAssertGreaterThanOrEqual(lexicalMeans[.localizedTitle] ?? 0, 0.95, "localized titles over the golden corpus alone")
         let outcomes = await run(queries, items: golden, dimensions: 64)
         report("golden corpus, 64 dimensions", queries, outcomes, items: golden, verbose: true)
         let tolerant = await run(queries, items: golden, dimensions: 64, partialWords: true)

@@ -164,10 +164,21 @@ final class RelevanceTests: XCTestCase {
         query.gatedValue(ranked: ranked, allowed: allowed ?? [])
     }
 
-    private func mean(_ queryClass: GoldenQueryClass, _ outcomes: [String: Outcome], items: [AnySearchable<CatalogKind>]) -> Double {
+    /// The queries a class is gated on: every query of the class, except that the typo gate is
+    /// defined on tokens of six or more characters (15.3), so typo queries that corrupt a shorter
+    /// word are reported on their own (D83).
+    private func gatedQueries(_ queryClass: GoldenQueryClass) -> [GoldenQuery] {
         let queries = GoldenSet.queries(of: queryClass)
+        return queryClass == .typo ? queries.filter { !$0.typoCorruptsAShortToken } : queries
+    }
+
+    private func mean(_ queryClass: GoldenQueryClass, _ outcomes: [String: Outcome], items: [AnySearchable<CatalogKind>]) -> Double {
+        mean(of: gatedQueries(queryClass), outcomes, items: items)
+    }
+
+    private func mean(of queries: [GoldenQuery], _ outcomes: [String: Outcome], items: [AnySearchable<CatalogKind>]) -> Double {
         let values = queries.map { query -> Double in
-            let allowed = queryClass == .filterAndKind ? query.allowedIDs(in: items) : nil
+            let allowed = query.queryClass == .filterAndKind ? query.allowedIDs(in: items) : nil
             return value(of: query, ranked: outcomes[query.id]?.ranked ?? [], allowed: allowed)
         }
         return RelevanceMetrics.mean(values)
@@ -217,13 +228,14 @@ final class RelevanceTests: XCTestCase {
     func testEveryStageReportsItsNumbers() async {
         let evaluation = Evaluation.shared
         let items = await evaluation.items()
-        print("RELEVANCE \(GoldenSet.queries.count) golden queries among \(Evaluation.corpusDescription)")
+        let shortTypos = GoldenSet.queries(of: .typo).filter(\.typoCorruptsAShortToken)
+        print("RELEVANCE \(GoldenSet.queries.count) golden queries among \(Evaluation.corpusDescription); the typo gate covers \(gatedQueries(.typo).count) of \(GoldenSet.queries(of: .typo).count) typo queries (the others corrupt a word shorter than six characters)")
         for stage in Stage.allCases {
             let outcomes = await evaluation.outcomes(stage)
             let cells = GoldenQueryClass.allCases.map { queryClass in
                 "\(queryClass.rawValue) \(String(format: "%.4f", mean(queryClass, outcomes, items: items)))"
             }
-            print("RELEVANCE \(stage.rawValue): \(cells.joined(separator: ", "))")
+            print("RELEVANCE \(stage.rawValue): \(cells.joined(separator: ", ")); typo on short words (informational, \(shortTypos.count) queries) \(String(format: "%.4f", mean(of: shortTypos, outcomes, items: items)))")
         }
     }
 

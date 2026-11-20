@@ -247,23 +247,45 @@ final class InternationalizationTests: XCTestCase {
         let firstPage = try XCTUnwrap(pageSnapshot)
         let cursor = try XCTUnwrap(firstPage.nextCursor)
 
-        // Queries issued while the rebuild runs are answered from the old index.
-        async let rebuild: Void = service.setLocale(Locale(identifier: "it_IT"))
-        var answered = 0
+        // Queries issued while the rebuild runs are answered from the old index, not held until
+        // it finishes. Two queries alternate: "zyxquartz", found in both indexes, and "porto
+        // ghiacciato", found only under Italian; each completion is recorded against the moment
+        // the rebuild returns. The earlier version asserted only that "zyxquartz" was found, which
+        // holds when every query waits for the rebuild (D86).
+        async let rebuildEnded: Date = {
+            await service.setLocale(Locale(identifier: "it_IT"))
+            return Date()
+        }()
+        var completions: [(at: Date, italianFound: Bool?)] = []
         var cancelled = 0
-        for _ in 0..<20 {
+        for round in 0..<20 {
             // The one search in flight when the locale changes is cancelled, by design; every
-            // other query is answered from the old index.
-            guard let snapshot = await TestSupport.final(service, "zyxquartz") else {
-                cancelled += 1
-                continue
+            // other query is answered.
+            if round % 2 == 0 {
+                guard let snapshot = await TestSupport.final(service, "zyxquartz") else {
+                    cancelled += 1
+                    continue
+                }
+                XCTAssertEqual(snapshot.hits.first?.id, "probe")
+                completions.append((Date(), nil))
+            } else {
+                guard let snapshot = await TestSupport.final(service, "porto ghiacciato") else {
+                    cancelled += 1
+                    continue
+                }
+                completions.append((Date(), snapshot.hits.first?.id == "harbor"))
             }
-            XCTAssertEqual(snapshot.hits.first?.id, "probe")
-            answered += 1
         }
-        await rebuild
+        let ended = await rebuildEnded
         XCTAssertLessThanOrEqual(cancelled, 1)
-        XCTAssertEqual(answered + cancelled, 20, "no query comes back wrong or empty during the rebuild")
+        XCTAssertEqual(completions.count + cancelled, 20, "no query comes back wrong or empty during the rebuild")
+        let duringRebuild = completions.filter { $0.at < ended }
+        XCTAssertGreaterThanOrEqual(duringRebuild.count, 10, "queries completed while the rebuild was running instead of waiting for it (\(duringRebuild.count) of \(completions.count))")
+        // Answered from the old index: the Italian surface is not there yet. (A query that
+        // completed in the instant between the install and the return may already see Italian;
+        // what must never happen is a wrong answer.)
+        let oldIndexAnswers = duringRebuild.filter { $0.italianFound == false }.count
+        XCTAssertGreaterThan(oldIndexAnswers, 0, "at least one Italian query during the rebuild was answered from the old index")
 
         let languages = await service.resolvedLanguages
         XCTAssertEqual(languages.active, "it-IT")

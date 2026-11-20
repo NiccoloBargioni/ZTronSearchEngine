@@ -64,6 +64,22 @@ public struct GoldenQuery: Sendable, Identifiable {
     /// `true` when the query carries a kind, filter or phrase token.
     public var hasHardConstraints: Bool { !tokens.isEmpty }
 
+    /// For a typo query: `true` when a corrupted token comes from a source word shorter than six
+    /// characters. Specification 15.3 defines the typo gate on "tokens of 6 or more characters";
+    /// the generator also corrupts shorter words (every fourth title query, second typos, short
+    /// keywords), so the gate's mean leaves those queries out and reports them on their own
+    /// (D83). `false` for every other class.
+    public var typoCorruptsAShortToken: Bool {
+        guard queryClass == .typo, let entry = GoldenCorpus.entry(for: sourceID) else { return false }
+        let sourceWords = Set(FixtureText.latinTokens(entry.title) + entry.keywords.flatMap(FixtureText.latinTokens))
+        for token in FixtureText.latinTokens(text) where !sourceWords.contains(token) {
+            // The source word this token was corrupted from: the nearest by edit distance.
+            guard let source = sourceWords.min(by: { FixtureText.editDistance($0, token) < FixtureText.editDistance($1, token) }) else { continue }
+            if source.count < 6 { return true }
+        }
+        return false
+    }
+
     /// The judged ids, best grade first, then by id.
     public var relevantIDs: [SearchableID] {
         judgments.keys.sorted { lhs, rhs in

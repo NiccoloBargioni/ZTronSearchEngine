@@ -55,6 +55,14 @@ extension GoldenQuery {
 /// This is the pessimistic case for a ranking: real popularity and real affinity tend to agree
 /// with relevance, and a signal that agrees with it cannot cost a class anything. Weights that
 /// hold every gate against these hold it against signals that carry information.
+///
+/// Invariant behind `@unchecked Sendable` (the only such declaration in test code; the lint
+/// `LintTests.testNoUncheckedSendableInTestCodeBeyondTheOneDocumentedHelper` allows this file
+/// alone): the four mutable fields are read and written only under `lock`, every other member is
+/// immutable, and the providers' protocols are synchronous, so neither an actor nor an immutable
+/// struct can replace it while `SignalTuningTests` reconfigures one instance per seed
+/// (`SearchService` has no way to swap signal providers). On the iOS 15 floor there is no
+/// checked lock type (D64).
 final class RelevanceBlindSignals: PopularityProvider, PersonalizationProvider, EditorialProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var seed: UInt64

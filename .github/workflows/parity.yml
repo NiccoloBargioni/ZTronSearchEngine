@@ -25,8 +25,12 @@ on:
   pull_request:
     paths:
       - "Sources/ZTronSearchEngineUI/**"
+      # The parity host conforms to core protocols and is built by no other workflow (D228).
+      - "Sources/ZTronSearchEngine/**"
+      - "Package.swift"
       - "ParityHost/**"
       - "Scripts/generate_ui_assets.py"
+      - ".github/workflows/parity.yml"
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
@@ -57,11 +61,15 @@ jobs:
         run: sudo xcode-select -s "$XCODE_APP" && xcodebuild -version
       - name: Sample every runnable iOS version
         run: ParityHost/Tools/sample.sh
+      # Every sampled value counts, not only the two generated files: older versions' colors,
+      # event profiles, final states, rects and defaults feed neither of them (D225). The
+      # sampling date changes on every run and is ignored.
       - name: Regenerate and compare
         run: |
           python3 Scripts/generate_ui_assets.py
           git diff --exit-code -- Sources/ZTronSearchEngineUI/Resources/Colors.xcassets \
             Sources/ZTronSearchEngineUI/ZTronSearchFieldMetrics+Sampled.swift
+          git diff -I '"date":' --exit-code -- ParityHost/Samples
       - name: Keep the samples
         if: always()
         uses: actions/upload-artifact@v4

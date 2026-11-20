@@ -51,7 +51,12 @@ enum TestSupport {
         )
     }
 
-    /// The final snapshot of a submitted query.
+    /// The final snapshot of a submitted query, or `nil` when the stream ended without one: a
+    /// query that published nothing, or a stream cancelled or superseded after a non-final
+    /// snapshot. A test that treats `nil` as "no hits" is checked by
+    /// `Findings_GatesTests.test_D268_*`: a zero-hit query does publish its final snapshot, so the
+    /// engine mutation that makes it publish nothing turns that pin red rather than the negative
+    /// assertions green (D268).
     static func final<Schema: SearchSchema>(
         _ service: SearchService<Schema>,
         _ query: SearchQuery<Schema>,
@@ -61,7 +66,7 @@ enum TestSupport {
         for await snapshot in await service.results(for: query, trigger: trigger) {
             last = snapshot
         }
-        return last
+        return last?.isFinal == true ? last : nil
     }
 
     static func final<Schema: SearchSchema>(_ service: SearchService<Schema>, _ text: String) async -> SearchSnapshot<Schema>? {

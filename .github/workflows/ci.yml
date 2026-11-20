@@ -45,6 +45,10 @@ jobs:
         run: sudo xcode-select -s "$XCODE_APP" && swift --version
       - name: Test
         run: swift test
+      # The only automated check of the conversion scripts' token selection and token-id
+      # remapping; standard library only (D229).
+      - name: Vocabulary pruning tests of the conversion scripts
+        run: python3 Scripts/semantic/test_vocabulary_pruning.py
 
   thread-sanitizer:
     name: Thread Sanitizer
@@ -138,6 +142,16 @@ jobs:
         run: sudo xcode-select -s "$XCODE_APP" && swift --version
       # The native build system skips the Metal shaders, which need the Metal toolchain
       # component. The tests that generate with real weights skip themselves without
-      # ZTRON_QWEN3_DIR.
+      # ZTRON_QWEN3_DIR; the step after the tests says so in the job's annotations, so the
+      # unmeasured section 15.6 targets are visible rather than silently skipped (D272).
       - name: Test
-        run: swift test --build-system native
+        run: swift test --build-system native 2>&1 | tee test.log
+      - name: Note the real-weight tests that skipped
+        run: |
+          if grep -q "Qwen3IntegrationTests.*skipped" test.log; then
+            echo "::warning::Qwen3IntegrationTests skipped on this runner (no ZTRON_QWEN3_DIR, and the native build system compiles no Metal kernels): the section 15.6 targets are not measured in CI."
+          fi
+      # Thread Sanitizer on the runtime adapter too (specification 16, "Thread Sanitizer on in
+      # CI"): its dedicated-thread executor, token loop and cancellation (D89).
+      - name: Test under Thread Sanitizer
+        run: swift test --build-system native --sanitize=thread

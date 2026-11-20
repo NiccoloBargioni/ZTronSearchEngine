@@ -72,18 +72,19 @@ final class PerformanceTests: XCTestCase {
     /// The free-text queries of the golden set in the engine's locale.
     static let queries: [SearchQuery<CatalogSchema>] = GoldenSet.queries.filter { $0.locale == "en" && !$0.text.isEmpty }.map(\.query)
 
-    /// Printed once per process: how this machine compares to the one the slowdown factor was
-    /// estimated on (aging risk G2).
-    nonisolated(unsafe) private static var calibrationPrinted = false
+    /// Printed once per process, the first time a test of the class runs: how this machine
+    /// compares to the one the slowdown factor was estimated on (aging risk G2).
+    private static let calibrationLine: String = {
+        let line = "PERF calibration: \(ReferenceDevice.calibrate())"
+        print(line)
+        return line
+    }()
 
     override func setUpWithError() throws {
         #if DEBUG
         throw XCTSkip("budgets are asserted on optimized builds: swift test -c release -Xswiftc -enable-testing --filter PerformanceTests")
         #else
-        if !Self.calibrationPrinted {
-            Self.calibrationPrinted = true
-            print("PERF calibration: \(ReferenceDevice.calibrate())")
-        }
+        _ = Self.calibrationLine
         #endif
     }
 
@@ -354,7 +355,11 @@ final class PerformanceTests: XCTestCase {
         let service = CatalogService(index: LexicalIndex(), semantic: timed, configuration: configuration)
         await service.index(items)
         var samples: [SnapshotLatency] = []
-        for query in GoldenSet.queries(of: .paraphrase).prefix(12).map(\.query) {
+        // Paraphrase and cross-language queries, the classes the semantic snapshot is for; 24 of
+        // them, so the p95 is the second-worst rather than the worst (D81). The corpus is 5,000
+        // items behind the brute-force fake, not 100k behind HNSW: the semantic module is not a
+        // dependency of this test target, and the fake's search is inside the engine share.
+        for query in Self.semanticQueries {
             let start = DispatchTime.now().uptimeNanoseconds
             for await snapshot in await service.results(for: query, trigger: .typing) where snapshot.phase == .semantic {
                 let end = DispatchTime.now().uptimeNanoseconds
@@ -364,12 +369,18 @@ final class PerformanceTests: XCTestCase {
                 ))
             }
         }
-        XCTAssertEqual(samples.count, 12)
+        XCTAssertEqual(samples.count, Self.semanticQueries.count)
         report(
             "semantic snapshot after the typing pause", samples,
             budget: PerformanceBudget.semanticSnapshot, budgetedFakes: configuration.semanticDebounce + PerformanceBudget.queryEmbedding
         )
     }
+
+    /// Twelve paraphrase and twelve cross-language golden queries: what the semantic snapshot
+    /// exists for, timed on the English engine (the cross-language ones are Italian, German and
+    /// Japanese text, which the engine embeds all the same).
+    private static let semanticQueries: [SearchQuery<CatalogSchema>] =
+        (GoldenSet.queries(of: .paraphrase).prefix(12) + GoldenSet.queries(of: .crossLanguage).prefix(12)).map(\.query)
 
     func testRerankedSnapshotAfterTheTypingPause() async {
         // 750 ms from the last keystroke on devices past the calibration gate: the 300 ms
@@ -388,7 +399,7 @@ final class PerformanceTests: XCTestCase {
         let service = CatalogService(index: LexicalIndex(), semantic: timed, reranker: reranker, configuration: configuration)
         await service.index(items)
         var samples: [SnapshotLatency] = []
-        for query in GoldenSet.queries(of: .paraphrase).prefix(12).map(\.query) {
+        for query in Self.semanticQueries {
             let start = DispatchTime.now().uptimeNanoseconds
             for await snapshot in await service.results(for: query, trigger: .typing) where snapshot.phase == .reranked {
                 let end = DispatchTime.now().uptimeNanoseconds
@@ -399,9 +410,9 @@ final class PerformanceTests: XCTestCase {
                 ))
             }
         }
-        XCTAssertEqual(samples.count, 12, "every query reaches the reranked snapshot")
+        XCTAssertEqual(samples.count, Self.semanticQueries.count, "every query reaches the reranked snapshot")
         let calls = await reranker.calls
-        XCTAssertEqual(calls, 12, "one batched cross-encoder call per query")
+        XCTAssertEqual(calls, Self.semanticQueries.count, "one batched cross-encoder call per query")
         report(
             "reranked snapshot after the typing pause (devices past the calibration gate)", samples,
             budget: PerformanceBudget.rerankedSnapshot,
@@ -531,28 +542,33 @@ final class PerformanceTests: XCTestCase {
         let service = CatalogService(index: LexicalIndex(), configuration: Self.configuration())
         await service.index(items)
         // A query stream stays live while the rebuild runs: the rebuild never blocks a query.
-        let probe = Task { () -> TimeInterval in
-            var worst: TimeInterval = 0
+        let probe = Task { () -> [TimeInterval] in
+            var durations: [TimeInterval] = []
             while !Task.isCancelled {
                 let start = DispatchTime.now().uptimeNanoseconds
                 for await snapshot in await service.results(for: Self.queries[3], trigger: .submit) where snapshot.isFinal { _ = snapshot }
-                worst = max(worst, Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9)
+                durations.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9)
             }
-            return worst
+            return durations
         }
         let italian = await seconds { await service.setLocale(Locale(identifier: "it")) }
         let german = await seconds { await service.setLocale(Locale(identifier: "de")) }
         probe.cancel()
-        let worstQuery = await probe.value
+        let duringRebuild = await probe.value
         let languages = await service.resolvedLanguages
         XCTAssertEqual(languages.active, "de")
-        print("PERF locale change: \(localized) of \(items.count) items carry localizations; slowest query during the rebuilds \(milliseconds(worstQuery))")
+        print("PERF locale change: \(localized) of \(items.count) items carry localizations; \(duringRebuild.count) queries ran during the rebuilds, p50 \(milliseconds(Measure.p50(duringRebuild))), p95 \(milliseconds(Measure.p95(duringRebuild))), slowest \(milliseconds(duringRebuild.max() ?? 0))")
         check(
             "lexical rebuild on locale change, 100k items (worst of 2)", max(italian, german), budget: PerformanceBudget.localeRebuild,
             knownGap: "re-indexing the items that carry localizations (a fifth of this corpus, 57 words each) is more work than the reference device does in 2 s by this estimate: the word tokenizer alone takes a third of it, and that device has two cores to spread it over. Measured 853 ms against 333 ms allowed on an M3 at load 6 (2.6x), 1,134-2,568 ms under heavier load (Verification/REPORT.md, C2-m06-tests-gates-02)"
         )
-        // Asserted on its own: the waiver above covers the rebuild's duration only.
-        XCTAssertLessThan(worstQuery, 0.25, "a query never waits for the rebuild")
+        // Asserted on its own: the waiver above covers the rebuild's duration only. "Never
+        // blocking a query" is held to the first-lexical-snapshot budget at the p95 and to a
+        // quarter second at the worst, both scaled like every other timing (D80: the earlier
+        // 250 ms was unscaled, 1.5 s on the device by the suite's own factor).
+        XCTAssertGreaterThan(duringRebuild.count, 10, "enough queries ran during the rebuilds to measure")
+        check("query during the locale rebuild (p95)", Measure.p95(duringRebuild), budget: PerformanceBudget.lexicalSnapshot)
+        check("query during the locale rebuild (worst)", duringRebuild.max() ?? 0, budget: 0.25)
     }
 
     func testIncrementalUpsert() async {
@@ -660,6 +676,11 @@ final class PerformanceTests: XCTestCase {
         let file = (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
         print("PERF index file \(megabytes(file)) for \(items.count) items: index \(megabytes(structural)) (of which term lists for deletions \(megabytes(segment.sectionRange(.forwardBytes).count))), stored documents \(megabytes(store.count))")
         print("PERF after the \(Self.queries.count) queries of the golden set: \(megabytes(storeTouched)) of the stored documents paged in for their hits; \(megabytes(heap)) of scratch on the heap")
+        // The 40 MB row is held to the index proper; whether the stored projection belongs to it
+        // is open in the specification (15.9 names "projection plus index" separately). The figure
+        // with the store is printed here and held to the 110 MB steady state by
+        // testSteadyStateWithModelsUnloaded (D49).
+        print("PERF lexical index with the stored-document pages the golden set touched: \(megabytes(touched + storeTouched + heap)) (not held to the 40 MB row; inside the 110 MB steady state)")
         check("lexical index, 100k documents: resident after the golden set (mapped pages touched, plus scratch)", bytes: touched + heap, budget: PerformanceBudget.lexicalIndexBytes)
         XCTAssertEqual(Measure.referencedBytes(of: segment.data, in: segment.sectionRange(.forwardBytes)) < segment.sectionRange(.forwardBytes).count / 4, true,
                        "searching leaves the per-document term lists on disk")

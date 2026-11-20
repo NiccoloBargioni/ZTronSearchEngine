@@ -23,7 +23,7 @@ Three packages keep their dependencies out of these products:
 | `Adapters/ZTronSearchEngineSQLite` | SQLite.swift | The reference adapter of the database boundary |
 | `Adapters/ZTronSearchEngineMLX` | mlx-swift, mlx-swift-lm (iOS 17, macOS 14) | The reference local language-model runtime |
 | `Adapters/ZTronSearchEngineAssetKit` | ZTronAssetKit | The model-asset boundary over ZTronAssetKit |
-| `ParityHost` | UIKit | The reference rendering the SwiftUI field is compared with; the only UIKit in the repository |
+| `ParityHost` | UIKit | The reference rendering the SwiftUI field is compared with; the only UIKit outside test code (the UI unit tests host views in a `UIWindow` on iOS) |
 
 ## Searching
 
@@ -264,10 +264,13 @@ queries come from, so the paraphrase, cross-language and reranked-head gates are
 with a real model: `ZTRON_NON_ORACLE=1` runs the semantic and reranked stages with an embedding
 that hashes tokens and a reranker that counts token overlap and prints what each gate measures
 then (the paraphrase and cross-language gates must fail there, or they would be measuring lexical
-leakage). The distractors are easy negatives, so the gated figures are the same among 5,000 and
-100,000 of them; `ZTRON_HARD_NEGATIVES=1` makes one in twenty a near miss of a golden title, the
-only way a distractor reaches the head of a title query, and a gate that fails under it is a
-relevance result, not a flake.
+leakage). At 100,000 distractors that run reads paraphrase and cross-language 0.0, and also title
+prefix 0.83 and typo 0.81, below their gates: a weak embedding's neighbours demote judged items in
+the fusion, which the oracle never shows, so those two gates too depend on the model's quality.
+The distractors are easy negatives, so the gated figures are the same among 5,000 and 100,000 of
+them; `ZTRON_HARD_NEGATIVES=1` makes one in twenty a near miss of a golden title, the only way a
+distractor reaches the head of a title query (title-prefix MRR moves from 0.987 to 0.966 at
+100,000; every gate holds), and a gate that fails under it is a relevance result, not a flake.
 
 The parity gate of section 15.7 is not met yet. `ParityHost/Results/summary.md` holds the last
 run: the field matches the reference on iOS 17.5 and 18.6 on 3x iPhones, left to right, at the
