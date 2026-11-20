@@ -174,54 +174,6 @@ unaffected (they are derived from other actions), and the per-action event profi
 input of the generator, but the 18.0 profile should not be used as evidence of anything. The
 18.2 to 18.6 profiles, sampled after the spike, are complete.
 
-### 4.1 iOS 17.5 and the five 18.x minors: identical to the committed samples
-
-At the default content size every length, every color and every behavior flag is the same on
-17.5, 18.0, 18.2, 18.4, 18.5 and 18.6, and the same as in the committed `ios-17.json` and
-`ios-18.json`. The only values that move between runs are the two frame-counted durations:
-
-| Metric (L, iPhone 15) | 17.5 | 18.0 | 18.2 | 18.4 | 18.5 | 18.6 | committed 17 / 18 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Token insertion (s) | 0.017 | 0.017 | 0.033 | 0.05 | 0.033 | 0.05 | 0 / 0.017 |
-| Cancel animation (s) | 0.25 | 0.233 | 0.233 | 0.233 | 0.233 | 0.233 | 0.25 / 0.233 |
-
-Those are one to two frames of jitter in the display-link recording (`tokenInsertionRecording`
-reads "2 changed of 89 frames" one run and "3 changed of 88" the next); the generator takes the
-median over the twelve content sizes rounded to whole frames, which is the same in every run.
-Every other difference between a fresh sample and its committed counterpart is an object
-address in a `tokenSelectedFillSource` description string, or, in the 18.x behavior profiles,
-a lost keystroke (below). The behavior flags are the same everywhere: `clearRemovesTokens`
-yes, `clearBeginsEditing` yes, `typingReplacesSelectedTokens` no, `submitKeepsEditing` yes,
-`conversionSelectsToken` yes.
-
-What the CI `sample` job would see (`python3 Scripts/generate_ui_assets.py --check` with the
-fresh sample standing in for the committed one of its major):
-
-| Fresh sample in place of | `--check` | Generated difference |
-|---|---|---|
-| 17.5 → `ios-17.json` | exit 0 | none |
-| 18.6 → `ios-18.json` | exit 0 | none |
-| 18.0, 18.2, 18.4, 18.5 → `ios-18.json` | exit 1 | only the comment `/// Sampled on iOS 18.x (iPhone 15).` (no metric, flag or color changes) |
-
-So the drift check holds on 17.5 and 18.6, and the four other 18.x minors differ from 18.6 in
-nothing the product reads. Metrics worth having in the record, identical across all six
-(default content size, iPhone 15 at 3x): field 36 pt high, corner radius 10 (continuous),
-glyph at (6, 8.33) 20.33 x 18.67 pt, text leading 31.33, text trailing 7 (34.67 with the clear
-button), first baseline 24.33, clear button 19.67 x 19 at y 8.67 trailing 5.67, token 24.33 pt
-high at y 6 with radius 4, horizontal padding 4, icon spacing 4, label top 2, font 17, token
-spacing 3, leading inset 1.67, token-to-text spacing 2.67, width limit 157 pt, overflow fade
-50 pt, Cancel 53 x 30 at y 2 spaced 11 pt with a 17 pt title at y 6.67. Field height by
-content size (xS → AX5): 31, 32.67, 34.33, 36, 39.33, 42.67, 47.33, 55.67, 65.33, 78.67,
-91.67, 101.33.
-
-Lost keys during the load spike: in the 18.0 behavior profile (sampled while the load average
-was 600 to 900) the actions `type`, `tap-token-after-typing` and the five backspace actions
-record "the software keyboard delivered nothing to the reference for type("ab")" or logs that
-stop after `didBeginEditing`, on the reference and on the clone alike. The five flags were
-unaffected (they are derived from other actions), and the per-action event profile is not an
-input of the generator, but the 18.0 profile should not be used as evidence of anything. The
-18.2 to 18.6 profiles, sampled after the spike, are complete.
-
 ### 4.2 iOS 26.5 and 27.0: a different control (never sampled before)
 
 The committed sampler cannot sample iOS 26 or 27 at all. On both, `UISearchBar`'s text field
@@ -344,82 +296,6 @@ per color and sampled major.)
 
 Nothing in `Sources/ZTronSearchEngineUI` (the product) was changed by hand; section 6 covers
 what the generator wrote.
-
-## 5. Baseline matrix on the committed code
-
-`Tools/run-matrix.sh --results ParityHost/Results --skip-build` with the host app built in
-step 2 (the clone is the committed `ZTronSearchEngineUI`; the sampler changes of 4.3 do not
-touch anything a cell measures), one or two simulators at a time. A run of one appearance and
-content size is 40 cells: both directions, both inputs, the ten scripts. The committed
-`Results/summary.md` of commit `cee4620` was copied to `ParityHost/.derived/summary-before.md`
-first; its numbers for the same configurations are quoted as "before".
-
-Per-cell timing: the median cell took 5.2 to 6.7 s; a 40-cell configuration took 267 to
-330 s of wall time plus the boot of its simulator and the one-off hardware-keyboard
-preparation test.
-
-### 5.1 iPhone 15, light, L: 17.5 and every 18.x
-
-| iOS | Pass | Fail | Not runnable | Pixels | Metrics | Event log | Accessibility | Animation | State | Worst px % | Worst ΔE | Worst metric (pt) | Wall time | Load at start | Before (`cee4620`) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
-| 17.5 | 17 | 14 | 9 | 17/31 | 21/31 | 30/31 | 30/31 | 2/3 | 30/31 | 20.654 | 100.00 | 50.00 | 267 s | 140.69 585.03 506.96 | 18 pass, 13 fail, 9 n/r |
-| 18.0 | 17 | 14 | 9 | 17/31 | 21/31 | 28/31 | 30/31 | 2/3 | 30/31 | 20.623 | 100.00 | 50.00 | 295 s | (same run) | not in the matrix |
-| 18.2 | 15 | 16 | 9 | 18/31 | 21/31 | 28/31 | 31/31 | 0/3 | 31/31 | 20.623 | 100.00 | 50.00 | 330 s (second attempt) | 83.38 275.32 300.34 | not in the matrix |
-| 18.4 | 16 | 15 | 9 | 17/31 | 21/31 | 28/31 | 30/31 | 1/3 | 30/31 | 20.623 | 100.00 | 50.00 | 289 s | (same run) | not in the matrix |
-| 18.5 | 17 | 14 | 9 | 17/31 | 21/31 | 28/31 | 30/31 | 2/3 | 30/31 | 20.623 | 100.00 | 50.00 | 305 s | (same run) | not in the matrix |
-| 18.6 | 17 | 14 | 9 | 17/31 | 21/31 | 28/31 | 30/31 | 2/3 | 30/31 | 20.623 | 100.00 | 50.00 | 282 s | (same run) | 18 pass, 13 fail, 9 n/r |
-
-The first attempt at 18.2 (16:01, in the same `matrix.py` run as 17.5 and 18.0) died in 6 s
-with `ParityHostUITests-Runner ... Early unexpected exit, operation never finished
-bootstrapping ... The test runner crashed before establishing connection`, right after the
-hardware-keyboard preparation test had succeeded on the same simulator; `matrix.py` wrote its
-40 cells as not-runnable with that message and the configuration was run again 20 minutes
-later without incident. The crash happened while the load average was above 250.
-
-What the 40 cells are, on every one of these six versions:
-
-- The 9 not-runnable cells are the harness's known limits, not the clone's: 4 hardware
-  `backspace-select` / `backspace-delete` cells (both directions; XCUITest does not deliver the
-  delete key to either field), 4 RTL software cells whose script types "map" (the Arabic
-  on-screen keyboard has no "m" key: `type`, `cancel`, `submit`, `text-to-token`) and 1 RTL
-  software cell that types "x" (`token-overflow`). Seven of the nine had already failed the
-  pixel or metrics comparison at their initial checkpoint before the driver gave up (the
-  result files keep those failures under `checkpoints`), which is the overwrite of finding
-  C2-m04-ui-11: the counts below understate the RTL failures by those seven cells.
-- The 17 passes are every LTR cell except one. That one, `ltr/hardware/type`, fails on five
-  of the six versions with `typed state: text: reference "mp", clone "map"`: the reference
-  lost the hardware "a" (its log has `shouldChange(1, 0, "p")` where the clone's has
-  `shouldChange(1, 0, "a")`), the flake the cycle-1 verification already saw on 18.6 Pro Max.
-  On 18.2 the same cell passed and two other LTR cells failed instead: `text-to-token` in
-  both inputs on the animation comparator (`reference 17 ms (2 changed frames), clone 50 ms
-  (2), difference 33.3 ms, final frame same`: the clone's two changed frames were 33 ms apart
-  under load, where the threshold is one frame) and `software/token-overflow` because the
-  on-screen keyboard delivered nothing for "x" to the reference. 18.4 had one such animation
-  failure. Those are load flakes of the driver and the display link; the same cells pass on
-  the other versions.
-- The 13 failures that are the same on every version are all 13 RTL cells that ran, and
-  they fail at the **initial** checkpoint, before any input. Two defects of the clone under
-  the Arabic right-to-left interface:
-  1. With content (`clear`, `tap-select`, `type`, `text-to-token`, `token-overflow`,
-     `cancel`, `submit`): `initial metrics: token.0.x reference 222.67, clone 272.67, off by
-     50.00 pt` and `token.0.height reference 26.33, clone 24.33, off by 2.00 pt`,
-     `token.0.y reference 5.00, clone 6.00`. The reference lays the token out to the left of
-     the text ("[Maps] harbor" reading towards the glyph on the right); the clone puts the
-     text to the left of the token ("harbor [Maps]"), 50 pt is the width of "harbor" plus
-     the spacing. And under the Arabic locale the reference's token is 26.33 pt tall and
-     starts at y 5 (the label's line height follows the locale's font metrics), while the
-     clone keeps the 24.33 pt sampled under en-US. Pixels: 3.4 to 20.7% differ, ΔE up to
-     100 (white text over blue selection where the other field has background).
-  2. Without content (`focus-round-trip`, `clear` after clearing): `initial pixels: 1.081%
-     differ (limit 0.5%), max ΔE 28.74`, metrics within 0.33 pt. The difference image shows
-     the whole placeholder "Search" and the glyph outline: the clone's placeholder sits a
-     fraction of a point off the reference's under RTL. The same cells pass under LTR.
-
-So at the default content size, light appearance, iPhone 15, the clone matches UIKit on
-iOS 17.5 through 18.6 for left-to-right interfaces and does not match for right-to-left ones;
-nothing distinguishes the five 18.x minors from each other or from 17.5 apart from flakes.
-Compared with the committed results (18 pass, 13 fail, 9 not-runnable on 17.5 and 18.6) the
-one extra failure per version is the dropped-key flake.
 
 ## 5. Baseline matrix on the committed code
 
