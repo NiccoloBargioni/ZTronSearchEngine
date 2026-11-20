@@ -8,6 +8,10 @@ public enum ChatError: Error, Sendable, Hashable {
     /// The system prompt, the sources and the message alone exceed the context budget.
     case messageTooLong(required: Int, budget: Int)
     case generationFailed(String)
+    /// The service cut the turn short: the model was unloaded by `unload()` or a memory warning
+    /// while the turn ran. What was generated stays in the transcript and the history; the next
+    /// message reloads the weights. A turn the host cancelled ends with `CancellationError` instead.
+    case interrupted
 }
 
 /// Grounded chat over the indexed corpus through a local language model
@@ -53,6 +57,8 @@ public actor ChatService<Schema: SearchSchema> {
         var history: [ChatMessage] = []
         var turn: UUID?
         var task: Task<Void, Never>?
+        /// The turn an `unload()` cut short, which ends with `ChatError.interrupted`.
+        var interruptedTurn: UUID?
     }
 
     /// What one calibration run yielded.
@@ -81,6 +87,8 @@ public actor ChatService<Schema: SearchSchema> {
     private var currentReadiness: ChatReadiness = .checking
     private var observers: [UUID: AsyncStream<ChatReadiness>.Continuation] = [:]
     private var preparation: Task<Void, Never>?
+    /// The policy of a `prepare()` that arrived while a cancelled preparation was unwinding.
+    private var pendingRestart: DownloadPolicy?
     private var preparationWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var sessions: [ChatSessionID: Session] = [:]
     /// One generation at a time: held while a turn runs, the other turns queued in arrival order.
@@ -108,6 +116,18 @@ public actor ChatService<Schema: SearchSchema> {
     }
 
     // MARK: Readiness
+
+    /// The model asset the service fetches and loads: what a consent card states before the
+    /// first fetch (`asset.totalBytes`, specification section 14.5).
+    public nonisolated var asset: ModelAsset {
+        model.descriptor.asset
+    }
+
+    /// Sessions that have not been ended. A host-owned `ZTronChatModel` ends its session when it
+    /// is released.
+    public var sessionCount: Int {
+        sessions.count
+    }
 
     /// What the readiness card shows right now.
     public var readiness: ChatReadiness {
@@ -176,10 +196,16 @@ public actor ChatService<Schema: SearchSchema> {
         continuation.onTermination = { [weak self] _ in
             Task { await self?.removeObserver(id) }
         }
-        if preparation == nil {
-            startPreparation(policy: policy)
+        if let running = preparation {
+            if running.isCancelled {
+                // A cancelled preparation is still unwinding: this call is served by the one that
+                // follows it, started from the unwind under the first policy asked for.
+                if pendingRestart == nil { pendingRestart = policy }
+            } else {
+                continuation.yield(readiness)
+            }
         } else {
-            continuation.yield(readiness)
+            startPreparation(policy: policy)
         }
         return stream
     }
@@ -220,7 +246,16 @@ public actor ChatService<Schema: SearchSchema> {
     private func runPreparation(policy: DownloadPolicy) async {
         defer {
             preparation = nil
-            finishObservers()
+            if let restart = pendingRestart, !observers.isEmpty {
+                // A prepare() arrived while this preparation was being cancelled: start over for
+                // it, keeping its observers, so its stream ends on a terminal readiness.
+                pendingRestart = nil
+                startPreparation(policy: restart)
+            } else {
+                pendingRestart = nil
+                finishObservers()
+            }
+            // Waiters wait for whatever preparation is running, the restarted one included.
             let waiters = preparationWaiters
             preparationWaiters = [:]
             for waiter in waiters.values { waiter.resume() }
@@ -251,8 +286,13 @@ public actor ChatService<Schema: SearchSchema> {
                 settle(.failed(.downloadNotAllowed), .unavailable(.downloadNotAllowed))
                 return
             }
-            // Free disk of at least twice the asset before a download starts.
-            if case .missing = availability, let free = device.freeDiskBytes {
+            // Free disk of at least twice the asset before a download starts (section 14.4),
+            // whatever the provider reported before, `.missing` or a failure left by an earlier
+            // fetch; a fetch that is already running is only attached to. The check is a gate
+            // criterion, so `.on` skips it with the rest of the gate.
+            var startsADownload = true
+            if case .downloading = availability { startsADownload = false }
+            if startsADownload, configuration.availability == .auto, let free = device.freeDiskBytes {
                 let (required, overflow) = asset.totalBytes.multipliedReportingOverflow(by: 2)
                 if overflow || free < required {
                     settle(.failed(.insufficientDisk), .unavailable(.insufficientDisk))
@@ -320,8 +360,11 @@ public actor ChatService<Schema: SearchSchema> {
         case .auto:
             let descriptor = model.descriptor
             let device = device
+            // Memory is compared in whole gigabytes, as devices are sold: a device sold as 6 GB
+            // reports fewer than 6 x 1024^3 bytes.
             guard ChatDeviceProfile.version(device.operatingSystem, isAtLeast: descriptor.minimumOS),
-                  device.physicalMemory >= descriptor.minimumPhysicalMemory else { return .device }
+                  ChatDeviceProfile.wholeGigabytes(device.physicalMemory) >= ChatDeviceProfile.wholeGigabytes(descriptor.minimumPhysicalMemory)
+            else { return .device }
             if await calibrationStore.verdict(forKey: calibrationKey) == false { return .device }
             return nil
         }
@@ -423,8 +466,9 @@ public actor ChatService<Schema: SearchSchema> {
         // unload ended the run. Neither measured anything.
         guard let finished, finished.reason != .cancelled, !Task.isCancelled else { return .interrupted }
         let generated = max(reported ?? pieces, pieces)
-        // The first token is timed from the request; the rate needs at least one more token.
-        guard let first, generated >= 2 else { return .inconclusive }
+        // The first token is timed from the request; the rate needs at least one more token, and
+        // at least two deltas: tokens that arrive bunched in one delta give no decode window.
+        guard let first, generated >= 2, pieces >= 2 else { return .inconclusive }
         let timeToFirstToken = Double(first - started) / 1_000_000_000
         // The first token belongs to the prefill; the rate runs from it to the end of the turn.
         let decodeSeconds = max(Double(finished.at - first) / 1_000_000_000, 1e-9)
@@ -487,6 +531,8 @@ public actor ChatService<Schema: SearchSchema> {
                     continuation.yield(event)
                 }
                 continuation.finish()
+            } catch is CancellationError {
+                continuation.finish(throwing: self.ending(of: turn, in: session))
             } catch {
                 continuation.finish(throwing: error)
             }
@@ -495,6 +541,14 @@ public actor ChatService<Schema: SearchSchema> {
         sessions[session]?.task = task
         continuation.onTermination = { _ in task.cancel() }
         return stream
+    }
+
+    /// What a cancelled turn reports: `.interrupted` when the service cut it short (an unload or a
+    /// memory warning), the cancellation itself when the host did.
+    private func ending(of turn: UUID, in id: ChatSessionID) -> any Error {
+        guard sessions[id]?.interruptedTurn == turn else { return CancellationError() }
+        sessions[id]?.interruptedTurn = nil
+        return ChatError.interrupted
     }
 
     /// Cancels the generation in flight in a session.
@@ -507,7 +561,10 @@ public actor ChatService<Schema: SearchSchema> {
     public func unload() async {
         idleTask?.cancel()
         use &+= 1
-        for session in sessions.values { session.task?.cancel() }
+        for (id, session) in sessions {
+            if let turn = session.turn, session.task != nil { sessions[id]?.interruptedTurn = turn }
+            session.task?.cancel()
+        }
         switch lifecycle {
         case .ready(let directory), .generating(let directory):
             await model.unload()
@@ -675,6 +732,9 @@ public actor ChatService<Schema: SearchSchema> {
             remember()
             throw CancellationError()
         } catch {
+            // What the host already shows stays the history the next prompt sees.
+            forward(parser.finish())
+            remember()
             throw ChatError.generationFailed(String(describing: error))
         }
         forward(parser.finish())
@@ -762,13 +822,14 @@ public actor ChatService<Schema: SearchSchema> {
         if activeTurns == 0 { armIdleTimer() }
     }
 
-    /// Starts the idle countdown, when the weights are resident and no turn is using them.
+    /// Starts the idle countdown, when the weights are resident and no turn is using them. An
+    /// interval that is not finite, not positive, or too large for nanoseconds means never.
     private func armIdleTimer() {
         use &+= 1
         let current = use
         let idle = configuration.idleUnload
         idleTask?.cancel()
-        guard idle > 0, case .ready = lifecycle else { return }
+        guard idle.isFinite, idle > 0, idle * 1_000_000_000 <= Double(Int64.max), case .ready = lifecycle else { return }
         idleTask = Task { [weak self] in
             do {
                 try await Task.sleep(nanoseconds: UInt64(idle * 1_000_000_000))
@@ -816,6 +877,13 @@ extension ChatDeviceProfile {
             freeDiskBytes: free,
             buildFingerprint: "\(applicationVersion)|\(process.operatingSystemVersionString)"
         )
+    }
+
+    /// Memory in whole gigabytes, rounded to the nearest: what a device is sold as. Devices report
+    /// less than their marketed memory (a 4 GB iPhone about 3.95e9 bytes), so the gate compares
+    /// marketed sizes, as the rerank calibration gate does.
+    static func wholeGigabytes(_ bytes: Int64) -> Int {
+        Int((Double(max(0, bytes)) / 1_073_741_824).rounded())
     }
 
     static func version(_ version: OperatingSystemVersion, isAtLeast minimum: OperatingSystemVersion) -> Bool {

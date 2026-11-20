@@ -185,16 +185,17 @@ final class ChatTests: XCTestCase {
     }
 
     func testFreeDiskMustBeTwiceTheAssetBeforeADownloadStarts() async {
+        // Free disk is a gate criterion (section 14.4), so it is judged under `.auto`; `.on` skips it.
         var device = Self.capable
         device.freeDiskBytes = 1_999   // the asset is 1,000 bytes
-        let tight = await harness(available: false, device: device)
+        let tight = await harness(available: false, availability: .auto, device: device)
         let states = await Self.readiness(tight.chat)
         XCTAssertEqual(states, [.checking, .unavailable(.insufficientDisk)])
         let fetches = await tight.assets.fetchCalls
         XCTAssertEqual(fetches, 0)
 
         device.freeDiskBytes = 2_000
-        let enough = await harness(available: false, device: device)
+        let enough = await harness(available: false, availability: .auto, device: device)
         let ready = await Self.readiness(enough.chat)
         XCTAssertEqual(ready.last, .ready)
     }
