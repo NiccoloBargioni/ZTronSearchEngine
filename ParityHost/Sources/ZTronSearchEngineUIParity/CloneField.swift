@@ -57,6 +57,7 @@ struct CloneScreen: View {
         .searchCancelButton(setup.cancelButton ? .automatic : .never)
         .clearButtonMode(model.clearButtonMode)
         .tokenDeletion(setup.allowsDeletingTokens ? .enabled : .disabled)
+        .onTokenDelete { (token: ParityToken) -> Bool in !setup.vetoedTokens.contains(token.text) }
         .textToToken { (typed: String) -> ParityToken? in
             setup.tokenLabel(for: typed).map { ParityToken(kind: .phrase($0), text: $0) }
         }
@@ -114,6 +115,11 @@ public final class CloneField {
     public var labels: [String] { model.tokens.map(\.text) }
     public var selectedLabels: [String] { model.tokens.filter { model.selection.contains($0.id) }.map(\.text) }
     public var isFocused: Bool { model.isFocused }
+    /// What the public modifiers reported, for holding them to the reference's callbacks
+    /// (section 16: every modifier in the 12.3 map fires exactly once per UIKit callback).
+    public var editingChanges: [Bool] { model.editingChanges }
+    public var submitCount: Int { model.submitCount }
+    public var cancelCount: Int { model.cancelCount }
 
     public func clearLog() {
         model.events.removeAll()
@@ -122,6 +128,38 @@ public final class CloneField {
     /// Host-driven focus: the round trip through `.focused`.
     public func setFocus(_ focused: Bool) {
         model.wantsFocus = focused
+    }
+
+    // MARK: What a host does in code
+
+    // The field reports no event for a mutation the host makes through its bindings (section
+    // 12.3: tokens mutations have no delegate in UIKit either), so the host notes it in the
+    // parity log itself, as the reference's harness notes UIKit's token mutations.
+
+    /// The host inserts a token through the `tokens` binding.
+    public func insertToken(_ spec: ParityTokenSpec, at index: Int) {
+        model.tokens.insert(spec.cloneToken(index: model.tokens.count), at: min(index, model.tokens.count))
+        model.events.append(.tokensChanged(labels))
+    }
+
+    /// The host removes a token through the `tokens` binding.
+    public func removeToken(at index: Int) {
+        guard model.tokens.indices.contains(index) else { return }
+        model.tokens.remove(at: index)
+        model.events.append(.tokensChanged(labels))
+    }
+
+    /// The host converts the typed text into a token: it appends to `tokens` and clears
+    /// `text` inside `withAnimation` (section 12.2, rule 4).
+    public func convertText() {
+        let label = model.text
+        guard !label.isEmpty else { return }
+        let token = ParityToken(id: ParityTokenSpec.id(index: model.tokens.count), kind: .phrase(label), text: label)
+        model.events.append(.tokensChanged(labels + [label]))
+        withAnimation {
+            model.tokens.append(token)
+            model.text = ""
+        }
     }
 
     /// The text input SwiftUI built for the clone's `TextField`.

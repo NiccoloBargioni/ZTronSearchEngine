@@ -21,7 +21,9 @@ SPEC = {
     "direction": ["ltr", "rtl"],
     "input": ["software", "hardware"],
     "script": ["type", "backspace-select", "backspace-delete", "tap-select", "clear", "submit", "cancel", "text-to-token",
-               "token-overflow", "focus-round-trip"],
+               "token-overflow", "focus-round-trip",
+               # The token scripts of section 16 that the ten above left out (C2-m04-ui-05).
+               "binding-insert", "binding-remove", "deletion-veto", "programmatic-conversion"],
 }
 COMPARATORS = ["pixels", "metrics", "eventLog", "accessibility", "animation", "state"]
 

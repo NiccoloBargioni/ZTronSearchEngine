@@ -224,7 +224,7 @@ final class ParityRemote {
                 try pressHardwareKey("return", [XCUIKeyboardKey.return.rawValue, "\r", "\n", XCUIKeyboardKey.enter.rawValue], on: side, logged: state)
             case .software: try tapReturnKey()
             }
-        case .setFocus, .settle, .watchAnimation:
+        case .setFocus, .settle, .watchAnimation, .insertToken, .removeToken, .convertText:
             try send(.perform(side: side, step: step))
         }
     }
