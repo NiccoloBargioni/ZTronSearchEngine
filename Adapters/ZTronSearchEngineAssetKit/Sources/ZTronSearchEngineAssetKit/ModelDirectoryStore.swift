@@ -221,12 +221,22 @@ struct ModelDirectoryStore: Sendable {
             if (try? fileManager.attributesOfItem(atPath: directory.path)) != nil {
                 // Swap the staged directory and the old one atomically, so a reader always sees a
                 // complete directory, never a missing or half-built one. `renamex_np` with
-                // `RENAME_SWAP` leaves the old contents under `staging`, which is then deleted.
-                let swapped = staging.withUnsafeFileSystemRepresentation { from in
-                    directory.withUnsafeFileSystemRepresentation { to in
-                        from.flatMap { from in to.map { to in renamex_np(from, to, UInt32(bitPattern: RENAME_SWAP)) } }
-                    }
-                } ?? -1
+                // `RENAME_SWAP` leaves the old contents under `staging`, which is then deleted. A
+                // transient failure (a signal, a busy volume) is retried a few times before the
+                // non-atomic fallback, which a reader could catch mid-rebuild.
+                func swap() -> Int32 {
+                    staging.withUnsafeFileSystemRepresentation { from in
+                        directory.withUnsafeFileSystemRepresentation { to in
+                            from.flatMap { from in to.map { to in renamex_np(from, to, UInt32(bitPattern: RENAME_SWAP)) } }
+                        }
+                    } ?? -1
+                }
+                var swapped = swap()
+                var retries = 0
+                while swapped != 0, [EINTR, EBUSY, EAGAIN].contains(errno), retries < 8 {
+                    retries += 1
+                    swapped = swap()
+                }
                 if swapped == 0 {
                     try? fileManager.removeItem(at: staging)
                     return
