@@ -14,6 +14,10 @@ let package = Package(
         .library(name: "ZTronSearchEngine", targets: ["ZTronSearchEngine"]),
         .library(name: "ZTronSearchEngineSemantic", targets: ["ZTronSearchEngineSemantic"]),
         .library(name: "ZTronSearchEngineUI", targets: ["ZTronSearchEngineUI"]),
+        // The golden sets, synthetic corpus and fakes, as a product so that the adapters' test
+        // targets can run the relevance and grounded-answer harnesses against real runtimes
+        // (two-lens verification D47). Test support only: never link it into an app.
+        .library(name: "ZTronSearchFixtures", targets: ["ZTronSearchFixtures"]),
     ],
     targets: [
         // Core: Foundation, NaturalLanguage and Accelerate only.
