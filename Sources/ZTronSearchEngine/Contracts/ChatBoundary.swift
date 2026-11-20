@@ -112,6 +112,8 @@ public struct LanguageModelDescriptor: Sendable, Hashable {
     public let asset: ModelAsset
     /// Tokens the runtime accepts per request.
     public let contextWindow: Int
+    /// The memory floor of the device gate, compared with the device's reported memory in whole
+    /// gigabytes (section 14.4): a device sold as 6 GB reports fewer than 6 x 1024^3 bytes.
     public let minimumPhysicalMemory: Int64
     public let minimumOS: OperatingSystemVersion
     /// What the chat template adds to a rendered prompt; ``ChatTemplateOverhead/conservative``
@@ -310,7 +312,7 @@ public enum ChatEvent<Kind: SearchItemKind>: Sendable {
 public enum ChatAvailability: Sendable, Hashable {
     /// OS, memory, disk and calibration must all hold.
     case auto
-    /// Skip the gate, for QA builds.
+    /// Skip the gate, for QA builds: OS, memory, free disk and calibration alike.
     case on
     /// Chat is unavailable.
     case off
@@ -375,6 +377,7 @@ public struct ChatConfiguration: Sendable {
     /// Most tokens of one rendered source.
     public var maximumSourceTokens: Int
     /// Idle time after which the model unloads; a session keeps its history across unloads.
+    /// Zero, a negative value or `.infinity` means never.
     public var idleUnload: TimeInterval
     /// Calibration thresholds: time to first token and decode rate.
     public var maximumTimeToFirstToken: TimeInterval

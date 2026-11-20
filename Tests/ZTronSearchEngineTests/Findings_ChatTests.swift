@@ -489,7 +489,7 @@ final class Findings_ChatTests: XCTestCase {
         let search = await TestSupport.indexedService(TestSupport.catalog)
         let facade = ZTronSearch(
             search: search, assets: FakeModelAssetProvider(available: false), languageModel: FakeLanguageModel(asset: huge),
-            chat: ChatConfiguration(availability: .on, device: device)
+            chat: ChatConfiguration(availability: .auto, device: device)
         )
         let states = await Self.readiness(facade.chat!)
         XCTAssertEqual(states, [.checking, .unavailable(.insufficientDisk)], "twice the asset does not fit: judged, not trapped")

@@ -59,6 +59,14 @@ public final class ZTronChatModel<Schema: SearchSchema>: ObservableObject {
     /// `true` while a preparation started by ``prepare(policy:)`` is being observed.
     var isPreparing: Bool { preparation != nil }
 
+    /// The session this model talks in, once the first message created it.
+    var sessionID: ChatSessionID? { session }
+
+    /// The bytes the model download amounts to, for the consent card the host shows before the
+    /// first fetch (specification section 14.5: "consent with the 968 MB size"). `nil` when there
+    /// is no chat service.
+    public let downloadSize: Int64?
+
     /// - Parameters:
     ///   - chat: the facade's chat service. `nil` when either boundary is absent, for example
     ///     below iOS 17 where no runtime is linked: readiness is then `.unavailable(.device)`
@@ -74,6 +82,7 @@ public final class ZTronChatModel<Schema: SearchSchema>: ObservableObject {
         self.system = system
         self.grounding = grounding
         self.transcriptLimit = max(2, transcriptLimit)
+        self.downloadSize = chat?.asset.totalBytes
         readiness = chat == nil ? .unavailable(.device) : .checking
         if let chat {
             // The device gate is known without touching the asset provider.
@@ -90,6 +99,10 @@ public final class ZTronChatModel<Schema: SearchSchema>: ObservableObject {
         gateCheck?.cancel()
         preparation?.cancel()
         generation?.cancel()
+        // The session and its history live in the service: they go with the model that owned them.
+        if let chat, let session {
+            Task { await chat.endSession(session) }
+        }
     }
 
     /// Makes the model ready under a download policy, publishing every step.
@@ -169,7 +182,11 @@ public final class ZTronChatModel<Schema: SearchSchema>: ObservableObject {
     private func sessionID(in chat: ChatService<Schema>) async -> ChatSessionID {
         if let session { return session }
         let created = await chat.newSession(system: system, grounding: grounding)
-        if let existing = session { return existing }
+        if let existing = session {
+            // Another first send won the race: its session stands, this one goes.
+            await chat.endSession(created)
+            return existing
+        }
         session = created
         return created
     }
