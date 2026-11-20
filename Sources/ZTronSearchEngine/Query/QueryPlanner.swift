@@ -162,19 +162,29 @@ enum QueryPlanner {
                 }
             }
 
-            // A word in a script without word spacing that the indexer segmented differently:
-            // fall back to its character bigrams, which the index always carries.
-            if alternatives.isEmpty && !clause.bigramFallback.isEmpty {
-                var matchedAny = false
+            // A word in a script without word spacing that the indexer segmented differently, in
+            // some or all of its documents: fall back to its character bigrams, which the index
+            // always carries. The bigrams are planned when the word is in no vocabulary, and also
+            // when fewer documents hold the word as a token than hold its rarest bigram, which
+            // says other documents hold it inside a longer token; a word every document holds
+            // whole plans as before.
+            if !clause.bigramFallback.isEmpty {
+                var matched: [TermReference<Source.Handle>] = []
                 for bigram in clause.bigramFallback {
-                    if let exact = source.exact(bigram) {
-                        matchedAny = true
-                        if plannedBigrams.insert(bigram).inserted {
-                            add([PlannedAlternative(reference: exact, weight: 1, isFuzzy: false)], isRequired: false)
-                        }
+                    if let exact = source.exact(bigram) { matched.append(exact) }
+                }
+                let wordFrequency = alternatives.first { !$0.isFuzzy && $0.reference.term == clause.term }?.reference.documentFrequency ?? 0
+                let rarestBigram = matched.map(\.documentFrequency).min() ?? 0
+                if !matched.isEmpty && (alternatives.isEmpty || wordFrequency < rarestBigram) {
+                    for reference in matched where plannedBigrams.insert(reference.term).inserted {
+                        add([PlannedAlternative(reference: reference, weight: 1, isFuzzy: false)], isRequired: false)
+                    }
+                    if alternatives.isEmpty {
+                        // The word itself has nothing to add; its lookups still count as lookup time.
+                        timings.lookup += Double(DispatchTime.now().uptimeNanoseconds - lookupStart) / 1_000_000_000
+                        continue
                     }
                 }
-                if matchedAny { continue }
             }
 
             let fuzzyStart = DispatchTime.now().uptimeNanoseconds

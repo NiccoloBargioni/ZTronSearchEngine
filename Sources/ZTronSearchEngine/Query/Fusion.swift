@@ -110,7 +110,10 @@ enum RankFusion {
     /// depends on how a strategy happens to store its documents.
     @inline(__always)
     static func precedes(_ lhsScore: Double, _ lhsID: SearchableID, _ rhsScore: Double, _ rhsID: SearchableID) -> Bool {
-        if lhsScore != rhsScore { return lhsScore > rhsScore }
+        // A NaN score (a malformed vector) sorts last, so the order stays total.
+        let left = lhsScore.isNaN ? -Double.infinity : lhsScore
+        let right = rhsScore.isNaN ? -Double.infinity : rhsScore
+        if left != right { return left > right }
         return lhsID < rhsID
     }
 }
@@ -153,14 +156,14 @@ struct ResultRanker: Sendable {
 
         // A list holds a handful of kinds: each boost is looked up once.
         let boostsKinds = !profile.kindBoosts.isEmpty
-        var lastKind = ""
+        var lastKind: String?
         var lastBoost = 1.0
         for index in documents.indices {
             var score = documents[index].score
             if boostsKinds {
                 if documents[index].rawKind != lastKind {
                     lastKind = documents[index].rawKind
-                    lastBoost = profile.kindBoost(for: lastKind)
+                    lastBoost = profile.kindBoost(for: documents[index].rawKind)
                 }
                 score *= lastBoost
             }

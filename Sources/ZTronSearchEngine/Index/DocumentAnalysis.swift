@@ -107,9 +107,13 @@ struct DocumentTokenizer {
         document.forEachSurface { surface in
             defer { piece &+= 1 }
             tokens.removeAll(keepingCapacity: true)
-            session.tokenize(surface.text, language: surface.language, into: &tokens)
+            // A string bridged from Objective-C pays for every UTF-8 offset from its start; one
+            // native copy makes the tokenizer's byte walks and the span offsets constant-time.
+            var text = surface.text
+            text.makeContiguousUTF8()
+            session.tokenize(text, language: surface.language, into: &tokens)
             let field = surface.field.ordinal
-            let bytes = surface.text.utf8
+            let bytes = text.utf8
             for token in tokens {
                 if token.kind == .word { lengths[field] += 1 }
                 let id: UInt32
@@ -231,7 +235,11 @@ enum DocumentCodec {
         writer.append(optionalString: document.languages.keywords)
         writer.append(optionalString: document.languages.caption)
         writer.append(optionalString: document.languages.ocrText)
-        for language in document.languages.localizedAlt { writer.append(optionalString: language) }
+        // Exactly one entry per `localizedAlt` element, which is what `decode` reads: a document
+        // decoded from JSON may carry fewer or more language tags than surfaces.
+        for index in document.localizedAlt.indices {
+            writer.append(optionalString: index < document.languages.localizedAlt.count ? document.languages.localizedAlt[index] : nil)
+        }
     }
 
     static func decode(_ buffer: UnsafeRawBufferPointer) throws -> SearchDocument {

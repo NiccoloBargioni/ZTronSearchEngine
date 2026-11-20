@@ -31,7 +31,10 @@ struct ScanEngine: Sendable {
     /// The (term, field, frequency) entries of every document: the scan's transposed postings.
     var postingCount: Int { batch.entries.count }
 
-    init(documents: [SearchDocument], embeddings: [SearchableID: [Float]] = [:], session: TokenizerSession = .threadLocal) {
+    /// `vectorDimensions` is the width the semantic model produces; without it the first valid
+    /// vector sets the width. A vector of another width, with a non-finite value or with a zero
+    /// norm is skipped: it cannot be compared with anything.
+    init(documents: [SearchDocument], embeddings: [SearchableID: [Float]] = [:], vectorDimensions expected: Int? = nil, session: TokenizerSession = .threadLocal) {
         // Later duplicates replace earlier ones, as an upsert would.
         var unique: [SearchDocument] = []
         var seen: [SearchableID: Int] = [:]
@@ -80,11 +83,11 @@ struct ScanEngine: Sendable {
         }
         statistics = CorpusStatistics(documentCount: unique.count, totalFieldLengths: totals)
 
-        var dimensions = 0
+        var dimensions = expected ?? 0
         var rows: [Float] = []
         var rowDocuments: [Int] = []
         for (position, document) in unique.enumerated() {
-            guard let vector = embeddings[document.id], !vector.isEmpty else { continue }
+            guard let vector = embeddings[document.id], !vector.isEmpty, Self.isUsable(vector) else { continue }
             if dimensions == 0 { dimensions = vector.count }
             guard vector.count == dimensions else { continue }
             rows.append(contentsOf: Self.normalized(vector))
@@ -373,6 +376,16 @@ struct ScanEngine: Sendable {
             result.append(RankedDocument(id: document.id, rawKind: document.kind, updatedAt: document.updatedAt, score: Double(similarities[row])))
         }
         return result
+    }
+
+    /// Finite values and a norm above zero: what a dot product can rank.
+    static func isUsable(_ vector: [Float]) -> Bool {
+        var sumOfSquares: Float = 0
+        for value in vector {
+            guard value.isFinite else { return false }
+            sumOfSquares += value * value
+        }
+        return sumOfSquares > 0 && sumOfSquares.isFinite
     }
 
     static func normalized(_ vector: [Float]) -> [Float] {
