@@ -40,7 +40,14 @@ struct ModelAssetPlan: Sendable {
         var entries: [Entry] = []
         var identifiers: [AssetID] = []
         var contentByIdentifier: [AssetID: Entry] = [:]
+        // Keyed by the case-folded name, so two names that the model directory's volume cannot
+        // tell apart (APFS folds case: 'ß' equals 'ss', 'Weights' equals 'weights') are refused
+        // instead of failing later when the directory cannot be built or is rebuilt on every call.
         var paths: Set<String> = []
+        // Each folded directory prefix to the one spelling allowed for it: a descriptor may not
+        // spell the same directory two ways ('Weights/a' and 'weights/b').
+        var directorySpellings: [String: String] = [:]
+        var totalBytes: Int64 = 0
 
         for file in asset.files {
             let sha256 = file.sha256.lowercased()
@@ -50,6 +57,11 @@ struct ModelAssetPlan: Sendable {
             guard file.byteCount >= 0 else {
                 throw InvalidDescriptor(reason: "'\(file.name)' has a negative byte count")
             }
+            let (sum, overflow) = totalBytes.addingReportingOverflow(file.byteCount)
+            guard !overflow else {
+                throw InvalidDescriptor(reason: "'\(file.name)' makes the total size overflow Int64")
+            }
+            totalBytes = sum
             let components = file.name.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
             let isSafe = !file.name.isEmpty && components.allSatisfy { component in
                 !component.isEmpty && component != "." && component != ".." && !component.contains("\0")
@@ -57,8 +69,16 @@ struct ModelAssetPlan: Sendable {
             guard isSafe else {
                 throw InvalidDescriptor(reason: "'\(file.name)' is not a relative file name")
             }
-            guard paths.insert(file.name.lowercased()).inserted else {
-                throw InvalidDescriptor(reason: "'\(file.name)' is listed twice")
+            guard paths.insert(Self.fold(file.name)).inserted else {
+                throw InvalidDescriptor(reason: "'\(file.name)' is listed twice (names that differ only in case or Unicode case folding collide on the store's volume)")
+            }
+            for depth in 1..<max(1, components.count) {
+                let prefix = components[..<depth].joined(separator: "/")
+                let folded = Self.fold(prefix)
+                if let existing = directorySpellings[folded], existing != prefix {
+                    throw InvalidDescriptor(reason: "'\(file.name)' spells the directory '\(prefix)' that another file spells '\(existing)'; they are one directory on the store's volume")
+                }
+                directorySpellings[folded] = prefix
             }
 
             let assetID = identifier(asset, file)
@@ -82,8 +102,8 @@ struct ModelAssetPlan: Sendable {
         // A file cannot also be the directory of another one.
         for entry in entries where entry.pathComponents.count > 1 {
             for depth in 1..<entry.pathComponents.count {
-                let parent = entry.pathComponents[..<depth].joined(separator: "/").lowercased()
-                guard !paths.contains(parent) else {
+                let parent = entry.pathComponents[..<depth].joined(separator: "/")
+                guard !paths.contains(Self.fold(parent)) else {
                     throw InvalidDescriptor(reason: "'\(entry.file.name)' lies inside the file '\(parent)'")
                 }
             }
@@ -132,6 +152,12 @@ struct ModelAssetPlan: Sendable {
             result.unicodeScalars.append(isPlain ? scalar : "_")
         }
         return result
+    }
+
+    /// A name folded the way the store's volume compares names: case-insensitively, with full
+    /// Unicode case folding (APFS folds 'ß' to 'ss' and 'ﬁ' to 'fi', but keeps diacritics).
+    private static func fold(_ name: String) -> String {
+        name.folding(options: [.caseInsensitive], locale: nil)
     }
 
     private static func isSHA256(_ text: String) -> Bool {

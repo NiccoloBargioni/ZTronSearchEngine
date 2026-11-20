@@ -273,4 +273,312 @@ final class Findings_AssetKitTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("model.safetensors")), model.data("model.safetensors"))
         }
     }
+
+    // MARK: Two-lens findings (TWO_LENS_VERIFICATION_2026-11-20.md)
+
+    /// D44 (medium, A14-07/AG2-01): a re-fetch in the same process resumes the in-transit file
+    /// instead of restarting it. Covered by C2-m05-adapters-02; here a `.wifiOnly` fetch is
+    /// interrupted by the network turning cellular (the engine parks the job and keeps the
+    /// partial through the bridge's hold), and the retry on Wi-Fi continues from where it stopped.
+    func test_D44_aReFetchResumesWithinTheFile() async throws {
+        let model = ModelFixture.standard()
+        let host = try await RealHost(for: self, network: wifiOnlyPrefetch, publishing: [model])
+        let weights = host.remotePath(of: "model.safetensors", in: model)
+        await host.origin.gate(weights)
+
+        try await withTimeLimit {
+            var first = host.provider.fetch(model.asset, policy: .wifiOnly).makeAsyncIterator()
+            try await host.read(&first, until: Self.small + 1_024)
+            await host.conditions.set(.cellular)
+            let failed = await drain(&first)
+            XCTAssertEqual(failed.modelError, .policy)
+            await host.origin.wait { $0.active == 0 }
+
+            await host.origin.open(weights)
+            await host.conditions.set(.wifi)
+            let second = await collect(host.provider.fetch(model.asset, policy: .wifiOnly))
+            XCTAssertNotNil(second.directory, "the retry ended with \(String(describing: second.error))")
+            let attempts = await host.origin.requests(for: weights)
+            XCTAssertEqual(attempts.count, 2, "one attempt before, one after")
+            XCTAssertEqual(attempts.last?.resume?.offset, 1_024, "the retry continues the partial, not from byte zero")
+        }
+    }
+
+    /// D250 (low, B8-01): a descriptor whose file sizes sum past Int64.max is refused as a bad
+    /// descriptor, so `fetch` answers `.checksum` instead of trapping on an arithmetic overflow.
+    func test_D250_anOverflowingDescriptorIsRefusedNotTrapped() async throws {
+        let harness = try Harness(for: self)
+        let half = Int64.max / 2 + 1
+        let asset = ModelAsset(
+            id: "huge", revision: "r1",
+            files: [
+                ModelFile(name: "a.bin", byteCount: half, sha256: String(repeating: "ab", count: 32)),
+                ModelFile(name: "b.bin", byteCount: half, sha256: String(repeating: "cd", count: 32)),
+            ]
+        )
+        XCTAssertThrowsError(try ModelAssetPlan(asset: asset, identifier: AssetKitModelAssetProvider.defaultIdentifier))
+        XCTAssertEqual(harness.provider.identifiers(of: asset), [], "the descriptor cannot be served")
+        let availability = await harness.provider.availability(of: asset)
+        XCTAssertEqual(availability, .failed(.checksum))
+        let record = try await withTimeLimit {
+            await collect(harness.provider.fetch(asset, policy: .allowCellular))
+        }
+        XCTAssertEqual(record.modelError, .checksum, "fetch answers .checksum, it does not trap")
+    }
+
+    /// D254/D255 (low, B8-06/B8-07): names or directory components that fold together on the
+    /// store's volume (`ß`/`ss`, `Weights`/`weights`) are refused, so they never cause a rebuild
+    /// on every call or a directory that can never be built.
+    func test_D254_D255_caseFoldingCollisionsAreRefused() async throws {
+        let folded = ModelFixture(id: "folded", revision: "r1", files: [("ß.json", bytes(10, seed: 1)), ("ss.json", bytes(20, seed: 2))])
+        XCTAssertThrowsError(try ModelAssetPlan(asset: folded.asset, identifier: AssetKitModelAssetProvider.defaultIdentifier), "ß.json and ss.json fold together")
+
+        let cased = ModelFixture(id: "cased", revision: "r1", files: [("Weights/a.bin", bytes(10, seed: 1)), ("weights/b.bin", bytes(20, seed: 2))])
+        XCTAssertThrowsError(try ModelAssetPlan(asset: cased.asset, identifier: AssetKitModelAssetProvider.defaultIdentifier), "Weights/ and weights/ are one directory")
+
+        // A descriptor whose names do not fold together is still accepted.
+        let fine = ModelFixture(id: "fine", revision: "r1", files: [("weights/a.bin", bytes(10, seed: 1)), ("weights/b.bin", bytes(20, seed: 2))])
+        XCTAssertNoThrow(try ModelAssetPlan(asset: fine.asset, identifier: AssetKitModelAssetProvider.defaultIdentifier))
+
+        let harness = try Harness(for: self)
+        let availability = await harness.provider.availability(of: cased.asset)
+        XCTAssertEqual(availability, .failed(.checksum), "a descriptor the provider cannot lay out is .checksum, not .diskFull")
+    }
+
+    /// D256 (low, B8-08): a fetch that cannot download (`.never`, or `.wifiOnly` with no lane
+    /// that stays off expensive networks) does not delete a stored copy it could never fetch
+    /// again. The lane is resolved before any purge.
+    func test_D256_aFetchThatCannotDownloadDoesNotPurge() async throws {
+        for policy in [DownloadPolicy.never, .wifiOnly] {
+            let harness = try Harness(for: self, network: NetworkPolicy())
+            let model = ModelFixture.standard()
+            try await harness.preload(model, only: ["config.json", "tokenizer.json", "tokenizer_config.json"])
+            let weights = model.identifier("model.safetensors")
+            let blob = try await harness.client.preload(bytes(4_096, seed: 99), for: weights, isStale: true)
+
+            let record = try await withTimeLimit {
+                await collect(harness.provider.fetch(model.asset, policy: policy))
+            }
+            XCTAssertEqual(record.modelError, .policy, "\(policy)")
+            let calls = await harness.client.calls
+            XCTAssertFalse(calls.contains(.purge(.scope(.identifiers([weights])))), "\(policy) purged a stored file it cannot replace")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: blob.path), "\(policy): the stale blob is kept")
+        }
+    }
+
+    /// D253 (low, B8-05): `availability(of:)` answers `.downloading` while a fetch of the
+    /// provider is running but has published no progress yet (here it is inside the purge of a
+    /// stale file), not `.missing`.
+    func test_D253_availabilityIsDownloadingWhileAFetchReplacesAFile() async throws {
+        let scratch = try makeScratchDirectory(for: self)
+        let inner = ScriptedAssetClient(root: scratch.appendingPathComponent("store", isDirectory: true))
+        let client = GatedPurgeClient(inner: inner)
+        let provider = AssetKitModelAssetProvider(client: client, directory: scratch.appendingPathComponent("Models", isDirectory: true))
+        let model = ModelFixture.standard()
+        for name in ["config.json", "tokenizer.json", "tokenizer_config.json"] {
+            try await inner.preload(model.data(name), for: model.identifier(name))
+        }
+        let weights = model.identifier("model.safetensors")
+        try await inner.preload(bytes(4_096, seed: 99), for: weights, isStale: true)
+        await inner.script(.deliver(model.data("model.safetensors")), for: weights)
+
+        let during = try await withTimeLimit {
+            let reading = Task { await collect(provider.fetch(model.asset, policy: .allowCellular)) }
+            await client.waitForHeldPurge()
+            let during = await provider.availability(of: model.asset)
+            await client.releasePurges()
+            _ = await outcome(of: reading)
+            return during
+        }
+        guard case .downloading = during else {
+            return XCTFail("availability answered \(during) while a fetch was running")
+        }
+    }
+
+    /// D257 (low, B8-09): a reader of the model directory never sees it missing or half-built
+    /// while `availability(of:)` rebuilds it; the swap is atomic.
+    func test_D257_aReaderNeverSeesThePartialDirectory() async throws {
+        let harness = try Harness(for: self)
+        let model = ModelFixture.standard()
+        try await harness.preload(model)
+        guard case .available(let directory) = await harness.provider.availability(of: model.asset) else {
+            return XCTFail("expected .available")
+        }
+        let names = model.asset.files.map(\.name)
+        let observer = DirectoryObserver(directory: directory, names: names)
+        observer.start()
+        for round in 0..<150 {
+            // A stray file makes the directory "not already right", so it is rebuilt.
+            try? Data("stray".utf8).write(to: directory.appendingPathComponent("stray-\(round).txt"))
+            let again = await harness.provider.availability(of: model.asset)
+            XCTAssertEqual(again, .available(directory))
+        }
+        let (complete, partial, empty) = observer.stop()
+        XCTAssertEqual(partial + empty, 0, "a reader saw the directory without all of its links (complete \(complete), partial \(partial), none \(empty))")
+    }
+
+    /// D251 (low, B8-02): a fetch requested just before `evict`, whose attachment has not
+    /// registered yet, is stopped by the eviction all the same.
+    func test_D251_aFetchRequestedJustBeforeEvictIsStopped() async throws {
+        for _ in 0..<40 {
+            let harness = try Harness(for: self)
+            let model = ModelFixture.standard()
+            await harness.scriptDeliveries(of: model)
+
+            let stream = harness.provider.fetch(model.asset, policy: .allowCellular)
+            try await harness.provider.evict(model.asset)
+            let record = try await withTimeLimit(30) { await collect(stream) }
+            XCTAssertTrue(record.error is CancellationError, "the fetch outlived evict: \(String(describing: record.values.last))")
+            let stored = await harness.client.storedIdentifiers
+            XCTAssertTrue(stored.isEmpty, "the fetch downloaded after evict")
+            let availability = await harness.provider.availability(of: model.asset)
+            XCTAssertEqual(availability, .missing)
+        }
+    }
+
+    /// D168 (medium, B8-03): `evict` during a transfer waits for the cancelled fetch to wind down
+    /// and re-purges, so no file published during the wind-down stays stored and the model does
+    /// not come back as available.
+    func test_D168_evictDuringATransferLeavesNothingStored() async throws {
+        let model = ModelFixture.standard()
+        let host = try await RealHost(for: self, publishing: [model])
+        let weights = host.remotePath(of: "model.safetensors", in: model)
+        await host.origin.gate(weights)
+
+        try await withTimeLimit(60) {
+            let reading = Task { await collect(host.provider.fetch(model.asset, policy: .allowCellular)) }
+            await host.origin.wait { $0.waiting.contains(weights) && $0.active == 1 }
+            // The three small files are served; the weights wait at the gate. Let the gate open so
+            // ZTronAssetKit may publish a file as the eviction runs.
+            await host.origin.open(weights)
+            try await host.provider.evict(model.asset)
+            _ = await outcome(of: reading)
+
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            let stored = await host.client.locations(of: model.identifiers)
+            XCTAssertTrue(stored.isEmpty, "\(stored.count) of 4 files stayed stored after evict")
+            let availability = await host.provider.availability(of: model.asset)
+            XCTAssertEqual(availability, .missing)
+        }
+    }
+
+    /// D252 (low, B8-04): `evict` from a task that is already cancelled still deletes the files,
+    /// as its documentation promises.
+    func test_D252_cancelledEvictStillPurges() async throws {
+        let model = ModelFixture.standard()
+        let host = try await RealHost(for: self, publishing: [model])
+        try await withTimeLimit(60) {
+            let first = await collect(host.provider.fetch(model.asset, policy: .allowCellular))
+            XCTAssertNotNil(first.directory, "the stream ended with \(String(describing: first.error))")
+
+            let outcome = await Task { () -> String in
+                withUnsafeCurrentTask { $0?.cancel() }
+                do { try await host.provider.evict(model.asset); return "returned" }
+                catch { return "threw \(error)" }
+            }.value
+
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            let report = try await host.client.availability(scope: .identifiers(Set(model.identifiers)))
+            print("D252: cancelled evict \(outcome); present after = \(report.present) of 4")
+            XCTAssertEqual(report.present, 0, "the purge is committed all the same")
+            let storage = try await host.client.storageReport()
+            XCTAssertEqual(storage.pinnedBytes, 0, "the pins are removed too")
+        }
+    }
+}
+
+/// A `ModelAssetClient` whose `purge` blocks until the test releases it, so the provider can be
+/// observed while a fetch is inside a purge (D253). Mirrors the finder's probe.
+actor GatedPurgeClient: ModelAssetClient {
+    nonisolated let inner: ScriptedAssetClient
+    nonisolated var networkPolicy: NetworkPolicy { inner.networkPolicy }
+    nonisolated var powerPolicy: PowerPolicy { inner.powerPolicy }
+
+    private var held: [CheckedContinuation<Void, Never>] = []
+    private var arrivalWaiters: [CheckedContinuation<Void, Never>] = []
+    private var gating = true
+
+    init(inner: ScriptedAssetClient) { self.inner = inner }
+
+    func waitForHeldPurge() async {
+        if !held.isEmpty { return }
+        await withCheckedContinuation { arrivalWaiters.append($0) }
+    }
+
+    func releasePurges() {
+        gating = false
+        let waiting = held
+        held = []
+        waiting.forEach { $0.resume() }
+    }
+
+    func start() async throws(AssetError) { try await inner.start() }
+    func locations(of identifiers: [AssetID]) async -> [AssetID: AssetLocation] { await inner.locations(of: identifiers) }
+    func resolve(_ identifier: AssetID, priority: AssetPriority) async throws(AssetError) -> URL { try await inner.resolve(identifier, priority: priority) }
+    func subscribe() async throws(AssetError) -> AsyncStream<AssetEvent> { try await inner.subscribe() }
+    func hold(_ identifiers: Set<AssetID>, on priority: AssetPriority) async throws(AssetError) -> any ModelAssetHold { try await inner.hold(identifiers, on: priority) }
+    func pin(_ identifiers: Set<AssetID>) async throws(AssetError) { try await inner.pin(identifiers) }
+    func unpin(_ identifiers: Set<AssetID>) async throws(AssetError) { try await inner.unpin(identifiers) }
+
+    func purge(_ request: PurgeRequest) async throws(AssetError) -> PurgeResult {
+        if gating {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                held.append(continuation)
+                let waiters = arrivalWaiters
+                arrivalWaiters = []
+                waiters.forEach { $0.resume() }
+            }
+        }
+        return try await inner.purge(request)
+    }
+}
+
+/// A background thread that counts how a reader sees the model directory during rebuilds (D257).
+final class DirectoryObserver: @unchecked Sendable {
+    private let directory: URL
+    private let names: [String]
+    private let lock = NSLock()
+    private var stopped = false
+    private var complete = 0
+    private var partial = 0
+    private var empty = 0
+    private var thread: Thread?
+
+    init(directory: URL, names: [String]) {
+        self.directory = directory
+        self.names = names
+    }
+
+    func start() {
+        let thread = Thread { [self] in
+            while !isStopped {
+                let present = names.filter { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }.count
+                record(present)
+            }
+        }
+        self.thread = thread
+        thread.start()
+    }
+
+    func stop() -> (Int, Int, Int) {
+        lock.lock()
+        stopped = true
+        lock.unlock()
+        while thread?.isFinished == false { usleep(1_000) }
+        lock.lock()
+        defer { lock.unlock() }
+        return (complete, partial, empty)
+    }
+
+    private var isStopped: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopped
+    }
+
+    private func record(_ present: Int) {
+        lock.lock()
+        if present == names.count { complete += 1 } else if present == 0 { empty += 1 } else { partial += 1 }
+        lock.unlock()
+    }
 }

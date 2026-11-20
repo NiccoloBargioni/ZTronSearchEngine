@@ -219,6 +219,19 @@ struct ModelDirectoryStore: Sendable {
                 try fileManager.createSymbolicLink(atPath: item.path, withDestinationPath: link.destination)
             }
             if (try? fileManager.attributesOfItem(atPath: directory.path)) != nil {
+                // Swap the staged directory and the old one atomically, so a reader always sees a
+                // complete directory, never a missing or half-built one. `renamex_np` with
+                // `RENAME_SWAP` leaves the old contents under `staging`, which is then deleted.
+                let swapped = staging.withUnsafeFileSystemRepresentation { from in
+                    directory.withUnsafeFileSystemRepresentation { to in
+                        from.flatMap { from in to.map { to in renamex_np(from, to, UInt32(bitPattern: RENAME_SWAP)) } }
+                    }
+                } ?? -1
+                if swapped == 0 {
+                    try? fileManager.removeItem(at: staging)
+                    return
+                }
+                // The volume does not support an atomic swap: fall back to remove-then-move.
                 try fileManager.removeItem(at: directory)
             }
             try fileManager.moveItem(at: staging, to: directory)

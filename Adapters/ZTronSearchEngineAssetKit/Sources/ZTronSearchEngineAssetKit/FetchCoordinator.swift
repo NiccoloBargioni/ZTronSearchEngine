@@ -134,11 +134,15 @@ actor FetchCoordinator {
 
     /// The progress of the fetches of `asset` that are running now, whatever their policy, or
     /// of the downloads a hold keeps going without a fetch: the largest byte count any of them
-    /// reported.
+    /// reported. A session that runs but has not reported yet (it is starting, inspecting the
+    /// store or purging a stale file) still counts as downloading, so `availability(of:)` does
+    /// not answer `.missing` while a fetch of this provider is running.
     func progress(of asset: ModelAsset) -> ModelAssetAvailability? {
         var best: (bytes: Int64, value: ModelAssetAvailability)?
+        var runningWithoutProgress = false
         for (key, session) in sessions where key.asset == asset {
             guard let progress = session.progress, case .downloading(let bytes, _) = progress else {
+                runningWithoutProgress = true
                 continue
             }
             if best.map({ bytes > $0.bytes }) ?? true {
@@ -151,18 +155,28 @@ actor FetchCoordinator {
                 best = (bytes, .downloading(bytes: bytes, of: asset.totalBytes))
             }
         }
+        if best == nil, runningWithoutProgress {
+            return .downloading(bytes: 0, of: asset.totalBytes)
+        }
         return best?.value
     }
 
     /// Stops every fetch of `asset` and releases its holds. The streams end by throwing
-    /// `CancellationError`.
-    func cancelFetches(of asset: ModelAsset) {
+    /// `CancellationError`. Returns the cancelled sessions' tasks, so the caller can await their
+    /// wind-down before it deletes the files (an in-flight ZTronAssetKit publication must settle
+    /// first). The tasks must be awaited from outside the actor: a task ends by hopping back onto
+    /// it.
+    func cancelFetches(of asset: ModelAsset) -> [Task<Void, Never>] {
+        var tasks: [Task<Void, Never>] = []
         for key in sessions.keys.filter({ $0.asset == asset }) {
             guard let session = sessions.removeValue(forKey: key) else {
                 continue
             }
             evicted.insert(session.id)
-            session.task?.cancel()
+            if let task = session.task {
+                task.cancel()
+                tasks.append(task)
+            }
             for continuation in session.consumers.values {
                 continuation.finish(throwing: CancellationError())
             }
@@ -174,6 +188,7 @@ actor FetchCoordinator {
             }
         }
         releaseHolds(of: asset)
+        return tasks
     }
 
     // MARK: - Holds

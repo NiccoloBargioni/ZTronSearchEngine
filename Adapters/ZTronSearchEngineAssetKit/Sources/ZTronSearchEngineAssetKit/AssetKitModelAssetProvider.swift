@@ -71,6 +71,13 @@ public final class AssetKitModelAssetProvider: ModelAssetProviding {
     private let identifier: IdentifierMapping
     private let unobservedTransfers: UnobservedTransfers
     private let coordinator = FetchCoordinator()
+    /// Per-asset eviction counter, bumped synchronously at the start of `evict(_:)`. A `fetch`
+    /// captures it, and the fetch's own task checks it before it does any work, so an `evict`
+    /// called right after `fetch`, before the fetch's attachment has registered its session,
+    /// still stops it (the attachment finds the counter changed and cancels).
+    private let evictionLock = NSLock()
+    /// Guarded by `evictionLock` on every access, which is why it is `nonisolated(unsafe)`.
+    nonisolated(unsafe) private var evictionGenerations: [ModelAsset: UInt64] = [:]
 
     /// Creates a provider over a started or not yet started client.
     ///
@@ -235,9 +242,16 @@ public final class AssetKitModelAssetProvider: ModelAssetProviding {
         let operation = FetchOperation(
             plan: plan, policy: policy, store: store, directories: directories, coordinator: coordinator, unobservedTransfers: unobservedTransfers
         )
+        // The eviction counter as it stands now: the fetch's task refuses to do anything once it
+        // changes, so an `evict` that lands before the attachment below registers still stops it.
+        let generation = evictionGeneration(of: asset)
+        let isCurrent: @Sendable () -> Bool = { [weak self] in self?.evictionGeneration(of: asset) == generation }
         let attachment = Task {
             await coordinator.attach(continuation, to: key) { report, session in
-                await operation.run(report: report, session: session)
+                guard isCurrent() else {
+                    return .cancelled
+                }
+                return await operation.run(report: report, session: session)
             }
         }
         // Ordered after the attachment, so a stream dropped at once still releases what it began.
@@ -263,7 +277,13 @@ public final class AssetKitModelAssetProvider: ModelAssetProviding {
     /// - Throws: The `ModelAssetError` of a purge that failed, or `CancellationError` when the
     ///   caller was cancelled while the purge waited; the purge is committed all the same.
     public func evict(_ asset: ModelAsset) async throws {
-        await coordinator.cancelFetches(of: asset)
+        bumpEviction(of: asset)
+        // Cancel the running fetches and let them wind down before the store is touched: a file
+        // whose bytes the origin served but ZTronAssetKit has not published yet would otherwise
+        // be stored after the purge and come back as available.
+        for task in await coordinator.cancelFetches(of: asset) {
+            await task.value
+        }
         await coordinator.forgetRejection(of: asset)
         guard let plan = plan(for: asset) else {
             return
@@ -273,21 +293,52 @@ public final class AssetKitModelAssetProvider: ModelAssetProviding {
         guard !identifiers.isEmpty else {
             return
         }
-        do {
-            try await store.client.unpin(identifiers)
-        } catch {
-            store.diagnostics.report(.clientFailed(.unpin, error, reportedAs: nil))
-        }
-        if let error = await store.purge(identifiers) {
-            guard let reported = ModelAssetError(error) else {
-                throw CancellationError()
+        // The purge runs in a task of its own so it commits even when the caller's task is
+        // cancelled: the documented guarantee is that the files are deleted all the same.
+        let store = self.store
+        let failure = await Task { () -> ModelAssetError? in
+            do {
+                try await store.client.unpin(identifiers)
+            } catch let error as AssetError {
+                store.diagnostics.report(.clientFailed(.unpin, error, reportedAs: nil))
+            } catch {
+                // `unpin` only throws `AssetError`; this case is unreachable.
             }
-            store.diagnostics.report(.clientFailed(.purge, error, reportedAs: reported))
-            throw reported
+            // Purge, then purge again while any file a late publication re-stored is still there,
+            // a bounded number of times.
+            for _ in 0..<4 {
+                if let error = await store.purge(identifiers) {
+                    guard let reported = ModelAssetError(error) else {
+                        return nil
+                    }
+                    store.diagnostics.report(.clientFailed(.purge, error, reportedAs: reported))
+                    return reported
+                }
+                if await store.client.locations(of: Array(identifiers)).isEmpty {
+                    break
+                }
+            }
+            return nil
+        }.value
+        if let failure {
+            throw failure
         }
+        try Task.checkCancellation()
     }
 
     // MARK: - Private
+
+    private func evictionGeneration(of asset: ModelAsset) -> UInt64 {
+        evictionLock.lock()
+        defer { evictionLock.unlock() }
+        return evictionGenerations[asset] ?? 0
+    }
+
+    private func bumpEviction(of asset: ModelAsset) {
+        evictionLock.lock()
+        defer { evictionLock.unlock() }
+        evictionGenerations[asset, default: 0] += 1
+    }
 
     /// The checked descriptor, or `nil` after reporting why it cannot be served.
     private func plan(for asset: ModelAsset) -> ModelAssetPlan? {
