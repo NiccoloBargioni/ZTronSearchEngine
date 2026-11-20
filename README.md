@@ -229,6 +229,15 @@ average of about 6 (`Verification/REPORT.md`, C2-m06-tests-gates-02 and -09):
   replaced ones (3.9x) against 0.017 ms allowed (0.1 ms on the device).
 - Steady state with models unloaded, in-memory index of 100k items: 125 MB of heap retained
   against 110 MB, before any vector or graph; the memory-mapped configuration is within budget.
+- First lexical snapshot for the Japanese golden queries: 3.0 ms p95 against 2.0 ms allowed
+  (12 ms on the device), 1.5x, where English reads 1.0 ms in the same run (2026-11-20, load 15):
+  a Japanese query carries word and bigram clauses with longer postings.
+- First lexical snapshot for two-character katakana fragments through the bigram fallback:
+  10.3 ms p95 against 2.0 ms allowed, 5x: one bigram over the 20,445 Japanese-localized items of
+  the 100k corpus has a long posting list, and every document of it is scored.
+
+The two Japanese figures were measured for the first time by this pass (the latency table was
+timed on English queries only before) and are the engine's to close; the waivers name them.
 
 Load-sensitive checks. On a shared machine these fail without a regression and pass on a quiet
 one; read a failure next to the `uptime` the CI job prints. At a load average of about 6 they
@@ -239,10 +248,13 @@ query sets, RRF fusion (0.20 ms against 0.083 ms; 0.068 ms when quiet), scan con
 6.2 ms when quiet) and of 500 catalog-sized documents (45 ms against 8.33 ms; 8.2 ms when quiet),
 the section 15.9 database upsert p95 (a second-worst-of-40 measurement, 2.7-3.7 ms median against
 8.33 ms allowed, over intermittently), context creation from 10k rows (190-260 ms against 250 ms),
-and the semantic and reranked snapshot totals (504.5 and 768.6 ms against 500 and 750 ms), which
-include the timers' overshoot: 12 ms for the debounce and 12-17 ms for each sleeping fake under
-that load, against engine shares of 0.9 and 1.5 ms (printed on their own). The relevance gates,
-the memory checks and the deadlock guard are not load-sensitive.
+and the semantic and reranked snapshot totals, which include the timers' overshoot: 12 ms for the
+debounce and 12-17 ms for each sleeping fake even at load 15, against engine shares of 0.6 and
+1.3 ms (printed on their own). The totals are therefore asserted with the fakes' own timer
+overshoot removed (the sleeping fakes stand in for models whose time is fixed at their budgets;
+their overshoot is the host's, not the engine's), while the engine's debounce timer and work stay
+charged; the raw totals are printed next to them (504 and 768 ms against 500 and 750 at load 15).
+The relevance gates, the memory checks and the deadlock guard are not load-sensitive.
 
 Baselines on the device. `PerformanceTests` carries `XCTClockMetric` and `XCTMemoryMetric`
 baselines (`testBaselineLexicalQuery`, `testBaselineIndexingTenThousandItems`). The class skips

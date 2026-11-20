@@ -8,9 +8,11 @@
 #
 # Known gaps (strict, scoped `XCTExpectFailure` waivers in PerformanceTests; the README's
 # "Known gaps" list has the numbers): the 2 s locale rebuild at 100k items is missed by about
-# 2.6x, the 0.1 ms amortized upsert by 3-4x, and the 110 MB steady state is exceeded by the
-# in-memory index alone (125 MB). The quality-targets job is green with those three waivers in
-# place; the day a gap closes its strict waiver fails the job, which is the signal to delete it.
+# 2.6x, the 0.1 ms amortized upsert by 3-4x, the 110 MB steady state is exceeded by the
+# in-memory index alone (125 MB), and the 12 ms first lexical snapshot is missed by the Japanese
+# golden queries (1.5x) and by two-kana fragments through the bigram fallback (5x). The
+# quality-targets job is green with those waivers in place; the day a gap closes its strict
+# waiver fails the job, which is the signal to delete it.
 # Several checks are load-sensitive on a shared runner (scan creation of catalog-sized documents,
 # the 15.9 database upsert p95, the semantic and reranked snapshot totals): see the README.
 #
