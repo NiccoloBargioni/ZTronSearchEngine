@@ -1489,6 +1489,72 @@ final class Findings_SemanticTests: XCTestCase {
         XCTAssertTrue(vector.allSatisfy(\.isFinite))
     }
 
+    /// D43 (the chat and MLX owners' entry, shared with this gate): memory is counted in the
+    /// gigabytes a device is sold with. A 6 GB iPhone reports 5.29 GiB, which the audited
+    /// rounding read as 5, failing a 6 GB floor; a 4 GB device still fails it.
+    func test_D43_memoryIsCountedAsTheDeviceIsSold() async throws {
+        let sixGigabytes: UInt64 = 5_680_000_000      // 5.29 GiB
+        let fourGigabytes: UInt64 = 3_952_000_000     // 3.68 GiB
+        XCTAssertEqual(RerankCalibrationGate.wholeGigabytes(sixGigabytes), 6)
+        XCTAssertEqual(RerankCalibrationGate.wholeGigabytes(fourGigabytes), 4)
+        XCTAssertEqual(RerankCalibrationGate.wholeGigabytes(8 * 1_073_741_824 - 800_000_000), 8, "an 8 GB device reporting 7.25 GiB")
+        XCTAssertEqual(RerankCalibrationGate.wholeGigabytes(2_104_541_184), 2)
+        XCTAssertEqual(RerankCalibrationGate.wholeGigabytes(2_960_523_264), 3)
+        XCTAssertEqual(RerankCalibrationGate.wholeGigabytes(5 * 1_073_741_824), 5, "a whole number stays")
+        XCTAssertEqual(RerankCalibrationGate.wholeGigabytes(5 * 1_073_741_824 + 1_000), 5, "just over 5 GiB is not 6")
+        XCTAssertEqual(RerankCalibrationGate.wholeGigabytes(0), 0)
+
+        // A 6 GB floor: the 6 GB device measures, the 4 GB device is refused before the model loads.
+        for (memory, passes) in [(sixGigabytes, true), (fourGigabytes, false)] {
+            let gate = RerankCalibrationGate(
+                modelID: "r", store: D109Store(), environment: D109Device(memory: memory, fingerprint: "f"),
+                thresholds: .init(minimumMemoryGigabytes: 6)
+            )
+            let reranker = D109Reranker()
+            let enabled = await gate.isEnabled(calibrating: reranker)
+            let calls = await reranker.calls
+            XCTAssertEqual(enabled, passes, "\(memory) bytes against a 6 GB floor")
+            XCTAssertEqual(calls, passes ? 17 : 0)
+        }
+    }
+
+    /// D8 (core's entry: the model load runs inside the 300 ms semantic hard cap): this side
+    /// gives core a way to load the model outside a query, `SemanticIndex.prepareModel()`, with
+    /// the same budget checks as a query's load and nothing encoded.
+    func test_D8_theModelCanBeLoadedOutsideAQuery() async throws {
+        let tokenizer = try WordPieceTokenizer(vocabulary: WordPieceTokenizerTests.vocabulary)
+        let recorder = InputRecorder()
+        let provider = CoreMLEmbeddingProvider(
+            configuration: .init(modelURL: URL(fileURLWithPath: "/models/Model.mlmodelc"), modelID: "m", dimensions: 8),
+            loader: SequenceModelLoader(footprint: { _ in 1 }, tokenizer: { _, _ in tokenizer }, model: { _, _, _, _, _ in RecordingModel(recorder) })
+        )
+        let index = try SemanticIndex(provider: provider)
+        try await index.prepareModel()
+        var loads = await provider.loadCount
+        var isLoaded = await provider.isLoaded
+        XCTAssertEqual(loads, 1)
+        XCTAssertTrue(isLoaded)
+        XCTAssertTrue(recorder.rows.isEmpty, "nothing is encoded")
+        _ = try await index.encodeQuery("the cat", locale: nil)
+        loads = await provider.loadCount
+        XCTAssertEqual(loads, 1, "the query finds the model loaded")
+        try await index.prepareModel()
+        loads = await provider.loadCount
+        XCTAssertEqual(loads, 1, "a model already loaded costs nothing")
+        await index.unload()
+        isLoaded = await provider.isLoaded
+        XCTAssertFalse(isLoaded)
+        // The budget checks apply to a prepared load as well.
+        let megabyte: Int64 = 1_048_576
+        let heavy = CoreMLEmbeddingProvider(
+            configuration: .init(modelURL: URL(fileURLWithPath: "/models/Model.mlmodelc"), modelID: "m", dimensions: 8, sizeBudget: 10 * megabyte),
+            loader: SequenceModelLoader(footprint: { _ in 30 * megabyte }, tokenizer: { _, _ in tokenizer }, model: { _, _, _, _, _ in RecordingModel(recorder) })
+        )
+        await assertThrowsAsync(.modelOverBudget(bytes: 30 * megabyte, budget: 10 * megabyte)) { try await heavy.prepare() }
+        // The provider protocol's default does nothing, so the test fake is unaffected.
+        try await FakeEmbeddingProvider(dimensions: 8).prepare()
+    }
+
     /// D271 (covered by C2-m03-semantic-14): the cross-encoder's documentation describes the
     /// longest-first truncation the code applies.
     func test_D271_theTruncationDocumentationMatchesTheRule() throws {

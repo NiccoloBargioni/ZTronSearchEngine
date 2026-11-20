@@ -40,6 +40,14 @@ public protocol EmbeddingProvider: Sendable {
     /// it carry none and open under any provider of the same id. Never 0 otherwise.
     func modelFingerprint() async throws -> UInt64?
 
+    /// Loads the model now, so that the first query does not pay for it. Nothing is encoded.
+    ///
+    /// Core races every semantic query against its hard cap; a model loaded inside that race
+    /// breaches it on a cold start (two-lens report D8). A host or core calls this when the
+    /// search service is prepared or comes to the foreground, outside any query. Providers
+    /// that have nothing to load do nothing, which is the default.
+    func prepare() async throws
+
     /// Releases the model. It loads again on the next call to ``encode(_:locale:)``.
     func unload() async
 }
@@ -54,4 +62,7 @@ extension EmbeddingProvider {
     public func modelFingerprint() async throws -> UInt64? {
         nil
     }
+
+    /// Nothing to load by default.
+    public func prepare() async throws {}
 }

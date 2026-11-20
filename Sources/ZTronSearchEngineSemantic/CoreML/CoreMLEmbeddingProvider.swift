@@ -173,6 +173,14 @@ public actor CoreMLEmbeddingProvider: EmbeddingProvider {
         )
     }
 
+    /// Loads the model and its tokenizer now, with the same budget checks as a query's load,
+    /// so that the first query does not pay for it inside core's hard cap. Nothing is encoded;
+    /// a model already loaded costs nothing.
+    public func prepare() async throws {
+        try Task.checkCancellation()
+        _ = try load()
+    }
+
     /// Releases the model. It loads again on the next ``encode(_:locale:)``.
     public func unload() async {
         model = nil

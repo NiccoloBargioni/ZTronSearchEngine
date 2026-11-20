@@ -145,6 +145,13 @@ public actor CoreMLCrossEncoder: Reranking {
         return try outputs.map(RelevanceScoring.score(from:))
     }
 
+    /// Loads the model and its tokenizer now, with the same budget checks as a rerank's load,
+    /// so that the first rerank does not pay for it inside core's hard cap. Nothing is scored.
+    public func prepare() async throws {
+        try Task.checkCancellation()
+        _ = try load()
+    }
+
     /// Releases the model and its tokenizer. They load again on the next rerank.
     public func unload() async {
         model = nil

@@ -74,8 +74,9 @@ public struct RerankCalibrationVerdict: Sendable, Hashable, Codable {
 ///   until its next update. The next call decides again.
 /// - A model that fails to load or run keeps the stage off for the launch and is not persisted.
 ///
-/// The memory threshold is compared with the device's memory rounded to whole gigabytes: a
-/// 3 GB iPhone reports about 2.8 GB to `ProcessInfo`, and it is a 3 GB device.
+/// The memory threshold is compared with the device's memory in the whole gigabytes it is sold
+/// with (``wholeGigabytes(_:)``): a 3 GB iPhone reports about 2.8 GB to `ProcessInfo`, a 6 GB one
+/// about 5.3 GiB, and they are 3 GB and 6 GB devices.
 public actor RerankCalibrationGate {
     /// The thresholds of the gate; the defaults are the specification's.
     public struct Thresholds: Sendable, Hashable {
@@ -288,9 +289,16 @@ public actor RerankCalibrationGate {
 
     // MARK: Arithmetic
 
-    /// Memory in whole gigabytes, rounded to the nearest: what the device is sold as.
+    /// Memory in whole gigabytes, as the device is sold. The system keeps part of the physical
+    /// memory back, so `ProcessInfo` reports less than the sold size: a 2 GB iPhone 1.96 GiB, a
+    /// 3 GB one 2.76 GiB, a 4 GB one 3.68 GiB, a 6 GB one 5.29 GiB. The reported bytes are
+    /// rounded up to the next whole gigabyte when the shortfall is within that reservation (12%
+    /// of the whole gigabyte, the figure core's device gate uses), and down otherwise, so a
+    /// 6 GB device passes a 6 GB floor and a 4 GB device never does.
     public static func wholeGigabytes(_ bytes: UInt64) -> Int {
-        Int((Double(bytes) / 1_073_741_824).rounded())
+        let gigabytes = Double(bytes) / 1_073_741_824
+        let ceiling = gigabytes.rounded(.up)
+        return Int(ceiling - gigabytes <= ceiling * 0.12 ? ceiling : gigabytes.rounded(.down))
     }
 
     /// The `fraction` quantile of `samples` by the nearest-rank method: the smallest sample

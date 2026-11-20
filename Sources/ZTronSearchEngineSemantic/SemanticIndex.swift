@@ -360,6 +360,13 @@ public actor SemanticIndex: SemanticSearching {
         await provider.unload()
     }
 
+    /// Loads the embedding model now, outside any query, so that the first
+    /// ``encodeQuery(_:locale:)`` after a launch or an idle unload does not load it inside core's
+    /// hard cap (``EmbeddingProvider/prepare()``). Nothing is encoded.
+    public func prepareModel() async throws {
+        try await provider.prepare()
+    }
+
     // MARK: Sync-time embedding
 
     /// Embeds the items that have no vector yet and stores the result.
