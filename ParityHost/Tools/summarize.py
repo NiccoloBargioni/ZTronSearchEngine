@@ -27,16 +27,30 @@ COMPARATORS = ["pixels", "metrics", "eventLog", "accessibility", "animation", "s
 
 
 def load(results):
+    """The cell results under a directory, and the files that should be results but are not.
+
+    A JSON file that is not a cell result at all (no `cell` and no `status`: for example the
+    host-capabilities records) is passed over; a file that cannot be read or parsed, or that
+    has one of the two keys but not the other, or a status that is not a string, is a problem
+    and is reported, because it hides a cell.
+    """
     cells = []
+    problems = []
     for path in sorted(results.rglob("*.json")):
+        relative = str(path.relative_to(results))
         try:
             data = json.loads(path.read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError) as error:
+            problems.append((relative, f"unreadable: {error}"))
             continue
-        if isinstance(data, dict) and "cell" in data and "status" in data:
-            data["_path"] = str(path.relative_to(results))
-            cells.append(data)
-    return cells
+        if not isinstance(data, dict) or ("cell" not in data and "status" not in data):
+            continue
+        if not isinstance(data.get("cell"), dict) or not isinstance(data.get("status"), str):
+            problems.append((relative, "a result without a cell identity or a string status"))
+            continue
+        data["_path"] = relative
+        cells.append(data)
+    return cells, problems
 
 
 def number(value):
@@ -69,7 +83,9 @@ def fraction(passed, failed):
 
 def main():
     results = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parent.parent / "Results").resolve()
-    cells = load(results)
+    cells, problems = load(results)
+    for relative, problem in problems:
+        print(f"warning: {relative}: {problem}", file=sys.stderr)
     if not cells:
         print(f"no cell results under {results}")
         return 1
@@ -103,9 +119,15 @@ def main():
         per_group *= len(SPEC[axis])
 
     lines = ["# Parity matrix results", ""]
-    lines.append(f"{len(cells)} cell results under `{results.name}/`. Thresholds (specification 15.7): at most 0.5% of pixels "
+    lines.append(f"{len(cells)} cell results under `{results.name}/`"
+                 + (f", and {len(problems)} result files that could not be read (listed below)" if problems else "")
+                 + ". Thresholds (specification 15.7): at most 0.5% of pixels "
                  "differ and no differing pixel exceeds ΔE 2 (CIEDE2000); layout metrics within 0.5 pt; event logs and "
                  "accessibility trees identical; text-to-token animation within one frame (16.7 ms) with the same final frame.")
+    if problems:
+        lines += ["", "## Result files that could not be read", "",
+                  "These cells are not in any count below; `gate.py` counts each as a cell without a result.", ""]
+        lines += [f"- `{relative}`: {problem}" for relative, problem in problems]
     lines += ["", "## Coverage", "",
               f"The matrix of specification 12.5 has {per_group} cells per iOS version and device.", "",
               "| iOS | Device | Results | Ran | Passed | Failed | Not runnable | Not applicable |",
@@ -174,8 +196,9 @@ def main():
 
     status = collections.Counter(row["status"] for row in rows)
     print(f"{len(rows)} cells: {status['pass']} passed, {status['fail']} failed, {status['not-runnable']} not runnable, "
-          f"{status['not-applicable']} not applicable; wrote {results / 'summary.md'}")
-    return 0
+          f"{status['not-applicable']} not applicable"
+          + (f"; {len(problems)} result files could not be read" if problems else "") + f"; wrote {results / 'summary.md'}")
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":
