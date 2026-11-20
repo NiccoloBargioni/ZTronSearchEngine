@@ -19,14 +19,27 @@ public struct AccessibilityComparison: Codable, Sendable {
 /// are read in process and matched to the nodes by frame.
 ///
 /// Nodes are compared in the order the runtime lists them. A container with no label, value,
-/// placeholder or identifier says nothing to a user and is skipped on both sides; nesting
-/// depth and frames are recorded in the result but not compared. Buttons, images, links and
-/// static texts are leaves (the driver does not descend into them): an assistive technology
-/// lands on the button, not on whatever a toolkit builds it from.
+/// placeholder or identifier, not selected, not disabled and without custom actions, says
+/// nothing to a user and is skipped on both sides; every leaf (a button, an image, a text, a
+/// field, a control) is compared whether labelled or not, since an assistive technology lands
+/// on it (D146). Nesting depth and frames are recorded in the result but not compared.
+/// Buttons, images, links and static texts are leaves (the driver does not descend into them):
+/// an assistive technology lands on the button, not on whatever a toolkit builds it from.
 public enum AccessibilityComparator {
+    /// The element types that only hold other elements.
+    static let scaffolding: Set<String> = [
+        "Other", "Group", "ScrollView", "Cell", "Table", "CollectionView", "Window", "Application", "NavigationBar", "Toolbar", "Keyboard",
+    ]
+
+    /// Whether an assistive technology lands on the node.
+    public static func isCompared(_ node: AccessibilityNode) -> Bool {
+        guard scaffolding.contains(node.type) else { return true }
+        return node.hasContent || node.isSelected || !node.isEnabled || !node.actions.isEmpty
+    }
+
     public static func compare(reference: [AccessibilityNode], clone: [AccessibilityNode]) -> AccessibilityComparison {
-        let first = reference.filter(\.hasContent)
-        let second = clone.filter(\.hasContent)
+        let first = reference.filter(isCompared)
+        let second = clone.filter(isCompared)
         var differences: [String] = []
         if first.count != second.count {
             differences.append("node count: reference \(first.count), clone \(second.count)")

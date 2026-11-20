@@ -25,7 +25,8 @@ extension ReferenceField {
         }
     }
 
-    private static func isVisible(_ view: UIView) -> Bool {
+    /// On screen and drawn: in a window, with a size, and neither it nor an ancestor hidden.
+    static func isVisible(_ view: UIView) -> Bool {
         guard view.window != nil, view.bounds.width > 0, view.bounds.height > 0 else { return false }
         var current: UIView? = view
         while let candidate = current {
@@ -108,7 +109,10 @@ extension ReferenceField {
         }
         let field = textField
         metrics.frames["field"] = frame(field)
-        if let glyph = glyphView { metrics.frames["glyph"] = frame(glyph) }
+        // At the accessibility content sizes the field keeps its glyph view but hides it once
+        // there is content; a frame that is not on screen is no layout to hold the clone to
+        // (C1-s04-ui-08).
+        if let glyph = glyphView, Self.isVisible(glyph) { metrics.frames["glyph"] = frame(glyph) }
         for (index, view) in tokenViews { metrics.frames["token.\(index)"] = frame(view) }
         if let clear = clearButton { metrics.frames["clearButton"] = frame(clear) }
         if let cancel = cancelButton { metrics.frames["cancelButton"] = frame(cancel) }

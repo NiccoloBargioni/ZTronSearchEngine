@@ -152,11 +152,15 @@ final class LintTests: XCTestCase {
     }
 
     func testThePackagesOwnScreensAttachTheModelsTheyRead() {
-        // Everything in the repository that builds screens: the parity host and the samples.
-        var files: [URL] = []
-        for directory in ["ParityHost", "Examples"] {
-            files += SourceLint.swiftFiles(in: root.appendingPathComponent(directory))
+        // Everything in the repository that builds screens: the parity host, and the fixture
+        // screens under Tests/LintFixtures, which hold a passing sample next to a failing one
+        // so that this run of the lint is known to be able to fail (C1-s04-ui-06).
+        for directory in ["ParityHost", "Tests/LintFixtures/Passing"] {
+            let files = SourceLint.swiftFiles(in: root.appendingPathComponent(directory))
+            XCTAssertFalse(files.isEmpty, "\(directory) holds no Swift source")
+            assertEmpty(SourceLint.unattachedEnvironmentObjects(in: files), "a screen in \(directory) reads a model that nothing attaches")
         }
-        assertEmpty(SourceLint.unattachedEnvironmentObjects(in: files), "a screen reads a model that nothing attaches")
+        let failing = SourceLint.swiftFiles(in: root.appendingPathComponent("Tests/LintFixtures/Failing"))
+        XCTAssertEqual(SourceLint.unattachedEnvironmentObjects(in: failing).count, 2, "the failing sample must fail the lint")
     }
 }

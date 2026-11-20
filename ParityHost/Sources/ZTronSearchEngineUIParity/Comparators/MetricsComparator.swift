@@ -72,12 +72,18 @@ public enum MetricsComparator {
             deviations.append(MetricDeviation(name: name, reference: first, clone: second, deviation: abs(first - second)))
         }
 
-        let sorted = deviations.sorted { ($0.deviation ?? 0) > ($1.deviation ?? 0) }
+        // A value that is not a number on either side (or two equal infinities) deviates by
+        // NaN, which no tolerance holds: it ranks worst and fails (D213).
+        func rank(_ deviation: MetricDeviation) -> Double {
+            let value = deviation.deviation ?? 0
+            return value.isNaN ? .infinity : value
+        }
+        let sorted = deviations.sorted { rank($0) > rank($1) }
         let worst = sorted.first
         // Frames are sums of binary fractions: exactly 0.5 pt can come out as 0.5000000000001.
-        let failures = sorted.filter { ($0.deviation ?? 0) > tolerance + 1e-9 }
+        let failures = sorted.filter { !(rank($0) <= tolerance + 1e-9) }
         return MetricsComparison(
-            worstDeviation: worst?.deviation ?? 0, worstName: worst?.name, missing: missing, failures: failures,
+            worstDeviation: worst.map(rank) ?? 0, worstName: worst?.name, missing: missing, failures: failures,
             comparedValues: compared, passes: failures.isEmpty && missing.isEmpty
         )
     }

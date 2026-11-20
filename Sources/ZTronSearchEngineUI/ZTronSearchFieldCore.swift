@@ -67,6 +67,9 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
     /// the caret is a selection change although the caret stays where it is in the text.
     private var reportedSelection: Range<Int>
     private var reportedTokens: [String] = []
+    /// The selected tokens last told to the host, by identity: two tokens may share a label,
+    /// and moving the selection from one to the other is a change the host is told of (D143).
+    private var reportedTokenIDs: [UUID] = []
 
     init(text: String = "", tokens: [ZTronSearchToken<Schema>] = [], selection: Set<UUID> = []) {
         self.text = text
@@ -76,9 +79,10 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
         reportedSelection = 0..<0
         reportedSelection = documentSelection
         reportedTokens = selectedLabels
+        reportedTokenIDs = selectedIDs
     }
 
-    /// Removes every sentinel from a string that came out of the inner input.
+    /// Removes every U+200B from a string.
     static func strip(_ raw: String) -> String {
         guard raw.unicodeScalars.contains(sentinelScalar) else { return raw }
         var scalars = String.UnicodeScalarView()
@@ -86,16 +90,57 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
         return String(scalars)
     }
 
+    /// How many U+200B a string holds.
+    static func sentinelCount(in text: String) -> Int {
+        text.unicodeScalars.reduce(0) { $0 + ($1 == sentinelScalar ? 1 : 0) }
+    }
+
+    /// Tells the field's own sentinels apart from the text in a string that came out of the
+    /// inner input, and removes them. A U+200B is the field's where the field put it: the run
+    /// at the start of the input (`given` of them at most), and, when the user typed in front
+    /// of that run, the first U+200B beyond the ones the text itself holds (`hostSentinels`: a
+    /// host may set text with zero-width spaces in it, word-break hints in Thai or Khmer for
+    /// one, and the user may paste one; those are the text's and stay). Returns the text and
+    /// how many of the field's sentinels were found; fewer than `given` means a backspace or a
+    /// replaced selection took one (D204).
+    static func separateSentinels(from raw: String, given: Int, hostSentinels: Int) -> (text: String, found: Int) {
+        var scalars = raw.unicodeScalars[...]
+        var found = 0
+        while found < given, scalars.first == sentinelScalar {
+            scalars = scalars.dropFirst()
+            found += 1
+        }
+        var moved = min(sentinelCount(in: String(scalars)) - hostSentinels, given - found)
+        guard moved > 0 else { return (String(scalars), found) }
+        found += moved
+        var text = String.UnicodeScalarView()
+        for scalar in scalars {
+            if scalar == sentinelScalar, moved > 0 {
+                moved -= 1
+                continue
+            }
+            text.append(scalar)
+        }
+        return (String(text), found)
+    }
+
     /// Smart quotes and smart dashes are off, so identifiers survive typing: whatever the
-    /// keyboard substitutes is put back.
+    /// keyboard substitutes is put back. Applied to what one edit inserted, never to the text
+    /// around it: the reference has substitution off and keeps a typographic character the
+    /// host set or the user pasted or picked from a key's long-press menu (C1-s04-ui-04).
+    ///
+    /// The quotes are the ones the keyboards substitute: the English pair, the low-9 pair of
+    /// the German and Polish keyboards and the guillemets of the French one (C2-m04-ui-09).
     static func plain(_ text: String) -> String {
-        guard text.unicodeScalars.contains(where: { $0.value >= 0x2013 && $0.value <= 0x201D }) else { return text }
+        guard text.unicodeScalars.contains(where: { ($0.value >= 0x2013 && $0.value <= 0x201E) || $0.value == 0xAB || $0.value == 0xBB }) else {
+            return text
+        }
         var result = ""
         result.reserveCapacity(text.count)
         for character in text {
             switch character {
-            case "\u{2018}", "\u{2019}": result.append("'")
-            case "\u{201C}", "\u{201D}": result.append("\"")
+            case "\u{2018}", "\u{2019}", "\u{201A}": result.append("'")
+            case "\u{201C}", "\u{201D}", "\u{201E}", "\u{00AB}", "\u{00BB}": result.append("\"")
             case "\u{2014}": result.append("--")
             case "\u{2013}": result.append("-")
             default: result.append(character)
@@ -114,6 +159,10 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
 
     private var selectedLabels: [String] {
         selectedIndices.map { tokens[$0].text }
+    }
+
+    private var selectedIDs: [UUID] {
+        selectedIndices.map { tokens[$0].id }
     }
 
     /// The part of the selection that is text. With tokens selected that is nothing, unless
@@ -140,9 +189,21 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
         index - tokens.count
     }
 
+    /// A UTF-16 offset of the text, clamped to the text and moved back to the start of the
+    /// grapheme it falls inside: a caret between the two halves of a surrogate pair or inside
+    /// a combining sequence is no place the input can hold (C2-m04-ui-08).
+    private func alignedToGrapheme(_ offset: Int) -> Int {
+        let utf16 = text.utf16
+        let clamped = min(max(offset, 0), utf16.count)
+        let index = utf16.index(utf16.startIndex, offsetBy: clamped)
+        if index.samePosition(in: text) != nil { return clamped }
+        guard let start = text.indices.last(where: { $0 < index }) else { return 0 }
+        return utf16.distance(from: utf16.startIndex, to: start)
+    }
+
     private mutating func placeCaret(at offset: Int) {
-        let clamped = min(max(offset, 0), text.utf16.count)
-        textSelection = clamped..<clamped
+        let aligned = alignedToGrapheme(offset)
+        textSelection = aligned..<aligned
     }
 
     /// Logs the selection if it is not the one last logged. The reference only reports while
@@ -151,9 +212,11 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
         guard isEditing else { return }
         let current = documentSelection
         let currentTokens = selectedLabels
+        let currentIDs = selectedIDs
         defer {
             reportedSelection = current
             reportedTokens = currentTokens
+            reportedTokenIDs = currentIDs
         }
         if policies.reportsTextSelection {
             guard current != reportedSelection else { return }
@@ -161,7 +224,10 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
             outcome.selectionChanged = true
             outcome.events.append(.didChangeSelection(tokens: currentTokens, textLocation: text.lowerBound, textLength: text.count))
         } else {
-            guard currentTokens != reportedTokens else { return }
+            // Which tokens are selected, by identity: a move between two tokens with the same
+            // label is a change (the log carries labels, as the reference's does; below iOS 18
+            // the harness reduces both logs to label changes, so the entry is dropped on both).
+            guard currentIDs != reportedTokenIDs else { return }
             outcome.selectionChanged = true
             outcome.events.append(.didChangeSelection(tokens: currentTokens, textLocation: nil, textLength: nil))
         }
@@ -177,13 +243,26 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
     // MARK: Bindings
 
     /// The host changed the bindings from outside.
-    mutating func adopt(text newText: String, tokens newTokens: [ZTronSearchToken<Schema>], selection newSelection: Set<UUID>? = nil) {
+    ///
+    /// Appending one token while clearing the text is the host's text-to-token conversion
+    /// (section 12.2, rule 4: "the same thing" as `textToToken`, done through the bindings):
+    /// where the reference leaves a token made by `replaceTextualPortion` selected, so does the
+    /// field, and while editing it reports the selection as the reference does. Everything else
+    /// the host sets is adopted in silence.
+    @discardableResult
+    mutating func adopt(
+        text newText: String, tokens newTokens: [ZTronSearchToken<Schema>], selection newSelection: Set<UUID>? = nil, policies: Policies = Policies()
+    ) -> Outcome {
+        var outcome = Outcome()
+        let converted = isEditing && !text.isEmpty && newText.isEmpty && newTokens.count == tokens.count + 1 && Array(newTokens.dropLast()) == tokens
         var changed = false
         if newText != text {
             text = newText
             buffer = Self.sentinel + newText
-            // Text set in code leaves the caret at its start until the field is edited.
-            placeCaret(at: isEditing ? textSelection.lowerBound : 0)
+            // Text set in code while the field edits puts the caret at its end, as UIKit's
+            // `text =` does; set while the field is idle, the caret waits at the start until
+            // editing begins (and goes to the end then).
+            placeCaret(at: isEditing ? newText.utf16.count : 0)
             changed = true
         }
         if newTokens != tokens {
@@ -203,15 +282,22 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
             // where the field starts from.
             reportedSelection = documentSelection
             reportedTokens = selectedLabels
+            reportedTokenIDs = selectedIDs
         }
+        if converted, let token = tokens.last {
+            outcome.insertedToken = true
+            placeCaret(at: 0)
+            if policies.behavior.conversionSelectsToken { selection = [token.id] }
+            reportSelection(policies: policies, into: &outcome)
+        }
+        return outcome
     }
 
     /// The inner input reports the selected range of its text (from iOS 18), in UTF-16 units
     /// of the textual portion.
     mutating func textSelectionChanged(to range: Range<Int>, policies: Policies) -> Outcome {
         var outcome = Outcome()
-        let length = text.utf16.count
-        let clamped = min(max(range.lowerBound, 0), length)..<min(max(range.upperBound, 0), length)
+        let clamped = alignedToGrapheme(range.lowerBound)..<alignedToGrapheme(range.upperBound)
         // A selected token is the selection; the caret behind it is not reported.
         guard isEditing, selection.isEmpty, clamped != textSelection else { return outcome }
         textSelection = clamped
@@ -222,23 +308,37 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
     // MARK: Text input
 
     /// The inner input now holds `raw`.
-    mutating func inputChanged(to raw: String, policies: Policies) -> Outcome {
+    ///
+    /// - Parameter sentinelsGiven: how many sentinels the input was given in front of the text
+    ///   (the view gives two when it has to put the same text back, see `setBuffer`); fewer in
+    ///   `raw` means a backspace took one.
+    mutating func inputChanged(to raw: String, sentinelsGiven: Int = 1, policies: Policies) -> Outcome {
         var outcome = Outcome()
-        let hasSentinel = raw.unicodeScalars.contains(Self.sentinelScalar)
-        var proposed = Self.plain(Self.strip(raw))
+        let (stripped, found) = Self.separateSentinels(from: raw, given: sentinelsGiven, hostSentinels: Self.sentinelCount(in: text))
+        let lostSentinel = found < sentinelsGiven
 
-        // Only the sentinel went away: a backspace at the start of the text.
-        if !hasSentinel && proposed == text {
+        if stripped == text {
             buffer = Self.sentinel + text
+            // The sentinel moved (the user typed in front of it) or nothing changed at all.
+            guard lostSentinel else { return outcome }
+            // Only the sentinel went away. A selection that covered it and was replaced by the
+            // very text it held is a change of the text (select all, enter the same text:
+            // C2-m04-ui-14); anything else is a backspace at the start of the text.
+            if policies.reportsTextSelection, !textSelection.isEmpty {
+                return replaceSelectionWithItself(policies: policies)
+            }
             return deleteBackwardAtStart(policies: policies)
         }
-        guard proposed != text else {
-            // The sentinel moved (the user typed in front of it) or nothing changed at all.
-            buffer = Self.sentinel + text
-            return outcome
-        }
 
-        var change = ZTronTextChange.between(text, proposed)
+        var change = ZTronTextChange.between(text, stripped)
+        // What the keyboard substituted for the one character that was typed is put back; a
+        // longer insertion is a paste, which the reference keeps as it is (D23), and the text
+        // around the change is left as it is.
+        if change.replacement.count == 1 {
+            let typed = Self.plain(change.replacement)
+            if typed != change.replacement { change = ZTronTextChange(text: text, range: change.range, replacement: typed) }
+        }
+        var proposed = change.proposedText
         // The delete key with a token selected deletes the token, not the character before
         // the caret: in the reference the selection is the token, and the caret is nowhere.
         if !selection.isEmpty, change.replacement.isEmpty {
@@ -287,6 +387,27 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
         placeCaret(at: range.location + change.replacement.utf16.count)
         reportSelection(policies: policies, into: &outcome)
         outcome.events.append(.editingChanged(text: proposed))
+        convertTextToToken(policies: policies, outcome: &outcome)
+        return outcome
+    }
+
+    /// Select all, then enter the text that was selected: the input lost its sentinel and holds
+    /// the text it held, which looks like a backspace at the start but is a replacement of the
+    /// selected range with itself. Known only where the text selection is observable (iOS 18).
+    private mutating func replaceSelectionWithItself(policies: Policies) -> Outcome {
+        var outcome = Outcome()
+        let utf16 = text.utf16
+        // The selection is kept on grapheme boundaries, so its bounds are indices of the text.
+        let lower = utf16.index(utf16.startIndex, offsetBy: textSelection.lowerBound)
+        let upper = utf16.index(utf16.startIndex, offsetBy: textSelection.upperBound)
+        let change = ZTronTextChange(text: text, range: lower..<upper, replacement: String(text[lower..<upper]))
+        let allowed = policies.textInputPolicy?(change) ?? true
+        let range = change.utf16Range
+        outcome.events.append(.shouldChange(location: range.location, length: range.length, replacement: change.replacement, allowed: allowed))
+        guard allowed else { return outcome }
+        placeCaret(at: textSelection.upperBound)
+        reportSelection(policies: policies, into: &outcome)
+        outcome.events.append(.editingChanged(text: text))
         convertTextToToken(policies: policies, outcome: &outcome)
         return outcome
     }
@@ -480,10 +601,24 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
     }
 
     /// Focus arrived at, or left, the inner input.
-    mutating func focusChanged(to focused: Bool, policies: Policies) -> (outcome: Outcome, keepsFocus: Bool) {
+    ///
+    /// - Parameter beginRequested: the begin-editing request was already put to the policy and
+    ///   logged (by the tap gate, which asks before it focuses so that a denial shows no focus
+    ///   flicker). Otherwise focus arrived on its own (the host's `.focused` binding) and the
+    ///   request is made here, as `becomeFirstResponder` asks `textFieldShouldBeginEditing`
+    ///   (C1-s04-ui-10): a denial begins nothing and gives the focus back.
+    mutating func focusChanged(to focused: Bool, policies: Policies, beginRequested: Bool = false) -> (outcome: Outcome, keepsFocus: Bool) {
         var outcome = Outcome()
         guard focused != isEditing else { return (outcome, false) }
         if focused {
+            if !beginRequested {
+                let request = mayBeginEditing(policies: policies)
+                outcome.events.append(request.event)
+                guard request.allowed else {
+                    outcome.resignsFocus = true
+                    return (outcome, false)
+                }
+            }
             isEditing = true
             // Editing begins with the caret at the end of the text; the reference reports the
             // selection, if that moved it, before it reports that editing began.
@@ -496,10 +631,9 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
         outcome.events.append(.shouldEndEditing(allowed: allowed))
         guard allowed else { return (outcome, true) }
         isEditing = false
-        if !selection.isEmpty {
-            selection = []
-            outcome.selectionChanged = true
-        }
+        // A selected token stays selected: the reference's selection still covers it after
+        // `didEndEditing`, and it reports no selection change (blur-with-selected-token,
+        // sampled on iOS 17.5 and 18.6: C2-m04-ui-03).
         outcome.events.append(.didEndEditing)
         return (outcome, false)
     }

@@ -154,6 +154,14 @@ public struct ZTronSearchFieldMetrics: Sendable, Hashable {
     /// Duration of the Cancel button's appearance and disappearance, in seconds.
     public var cancelAnimationDuration: Double
 
+    // MARK: Weight
+
+    /// The weight of every font of the field: `.regular`, or `.bold` under Bold Text
+    /// (`legibilityWeight == .bold`), which UIKit applies to its text-style fonts and symbols.
+    /// Not sampled: Bold Text has no variant in the samples, so the lengths are those of the
+    /// regular weight whatever the weight is (C1-s04-ui-07).
+    public var fontWeight: Font.Weight = .regular
+
     public init(
         fieldHeight: CGFloat, cornerRadius: CGFloat,
         glyphLeading: CGFloat, glyphTop: CGFloat, glyphWidth: CGFloat, glyphHeight: CGFloat,
@@ -219,12 +227,27 @@ public struct ZTronSearchFieldMetrics: Sendable, Hashable {
         ProcessInfo.processInfo.operatingSystemVersion.majorVersion
     }
 
-    /// The sampled version nearest to an OS major version; the newer one on a tie.
+    /// The sampled version nearest to an OS major version; the newer one on a tie. The version
+    /// is held to a range no OS has left, so that the distance cannot overflow (D209).
     static func nearestSampledVersion(to version: Int) -> Int? {
-        sampledVersions.min { first, second in
+        let version = min(max(version, 0), 10_000)
+        return sampledVersions.min { first, second in
             let a = abs(first - version), b = abs(second - version)
             return a == b ? first > second : a < b
         }
+    }
+
+    /// The iOS major versions the UIKit reference was sampled on, ascending.
+    public static var sampledMajorVersions: [Int] { sampledVersions }
+
+    /// The sampled version whose record stands in for `version`, and whether that is `version`
+    /// itself. A field on a version that was never sampled follows the nearest sampled one
+    /// (the newer on a tie) for its metrics, its colors and its behavior record, without a
+    /// word: this is where a host or a test can see the stand-in. Section 12.4 wants every
+    /// matrix version sampled; the parity host's `Tools/sample.sh` records a new one (D36).
+    public static func sampledVersion(standingInFor version: Int) -> (version: Int, isSampled: Bool)? {
+        guard let nearest = nearestSampledVersion(to: version) else { return nil }
+        return (nearest, nearest == version)
     }
 
     /// The metrics for the OS the process runs on, at the default content size.
@@ -237,6 +260,38 @@ public struct ZTronSearchFieldMetrics: Sendable, Hashable {
     public static func metrics(forMajorVersion version: Int, contentSize: ContentSize) -> ZTronSearchFieldMetrics {
         guard let nearest = nearestSampledVersion(to: version), let table = sampled(forMajorVersion: nearest) else { return fallback }
         return table[contentSize] ?? table[.large] ?? fallback
+    }
+
+    /// The same, with the weight Bold Text asks for. The lengths are the sampled ones at every
+    /// content size: there is no Bold Text sample to take them from yet.
+    public static func metrics(forMajorVersion version: Int, contentSize: ContentSize, legibilityWeight: LegibilityWeight?) -> ZTronSearchFieldMetrics {
+        var metrics = metrics(forMajorVersion: version, contentSize: contentSize)
+        if legibilityWeight == .bold { metrics.fontWeight = .bold }
+        return metrics
+    }
+
+    // MARK: Tokens that follow their label
+
+    /// The height of a token whose label's line is `labelHeight` tall: the sampled height, grown
+    /// by what the label is taller than the sampled label (the sampled height less the label's
+    /// top inset on both sides). Sampled under English, where the system font's line is the
+    /// sampled label; under an Arabic interface the system font is SF Arabic, whose line is
+    /// 2 pt taller at the default size, and the reference's token grows with it (26.33 pt
+    /// against 24.33: C1-s04-ui-09). A label within half a point of the sample is the sample,
+    /// measured, and a shorter one never shrinks the token.
+    public func tokenHeight(forLabelHeight labelHeight: CGFloat?) -> CGFloat {
+        tokenHeight + tokenGrowth(forLabelHeight: labelHeight)
+    }
+
+    /// The top of a token that grew: it stays centered where the sampled token is.
+    public func tokenTop(forLabelHeight labelHeight: CGFloat?) -> CGFloat {
+        tokenTop - tokenGrowth(forLabelHeight: labelHeight) / 2
+    }
+
+    private func tokenGrowth(forLabelHeight labelHeight: CGFloat?) -> CGFloat {
+        let sampledLabel = tokenHeight - 2 * tokenLabelTop
+        guard let labelHeight, labelHeight > sampledLabel + 0.5 else { return 0 }
+        return labelHeight - sampledLabel
     }
 }
 

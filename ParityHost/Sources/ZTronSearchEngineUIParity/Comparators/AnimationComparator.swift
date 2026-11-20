@@ -71,12 +71,22 @@ public struct AnimationComparison: Codable, Sendable {
 public enum AnimationComparator {
     public static let frame = 1.0 / 60.0
 
+    /// Two recordings sampled every frame, give or take half of one, can tell one frame apart.
+    public static let coarsestResolvableInterval = frame * 1.5
+
+    /// A recording that cannot tell one frame apart (sampled coarser than that, or with a gap
+    /// between two samples longer than that, during which both animations may have ended)
+    /// supports no verdict at one-frame precision: the comparison fails with the note saying
+    /// so, instead of passing on a difference it could not see (D145).
     public static func compare(reference: AnimationRecording, clone: AnimationRecording, sameFinalFrame: Bool) -> AnimationComparison {
         let difference = abs(reference.duration - clone.duration)
         var note: String?
         let coarsest = max(reference.medianFrameInterval, clone.medianFrameInterval)
-        if coarsest > frame * 1.5 {
-            note = String(format: "sampled every %.1f ms, coarser than one frame: the duration is known to that resolution only", coarsest * 1000)
+        let longest = max(reference.longestFrameInterval, clone.longestFrameInterval)
+        if coarsest > coarsestResolvableInterval {
+            note = String(format: "sampled every %.1f ms, coarser than one frame: the recordings cannot tell one frame apart", coarsest * 1000)
+        } else if longest > coarsestResolvableInterval {
+            note = String(format: "a gap of %.1f ms between two samples, longer than one frame: the recordings cannot tell one frame apart", longest * 1000)
         }
         if reference.changedFrames == 0 || clone.changedFrames == 0 {
             note = "no change was recorded on \(reference.changedFrames == 0 ? "the reference" : "the clone")"
@@ -84,7 +94,7 @@ public enum AnimationComparator {
         return AnimationComparison(
             reference: reference, clone: clone, durationDifference: difference, sameFinalFrame: sameFinalFrame,
             precisionNote: note,
-            passes: difference <= frame + 1e-9 && sameFinalFrame && reference.changedFrames > 0 && clone.changedFrames > 0
+            passes: note == nil && difference <= frame + 1e-9 && sameFinalFrame
         )
     }
 }

@@ -312,6 +312,7 @@ final class ComparatorTests: XCTestCase {
         XCTAssertEqual(ParityScript.allCases.map(\.rawValue), [
             "type", "backspace-select", "backspace-delete", "tap-select", "clear", "submit", "cancel", "text-to-token",
             "token-overflow", "focus-round-trip",
+            "binding-insert", "binding-remove", "deletion-veto", "programmatic-conversion",
         ])
         for script in ParityScript.allCases {
             guard case .checkpoint = script.actions.last else {

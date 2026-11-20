@@ -9,6 +9,7 @@ struct ZTronSearchFieldConfiguration {
     var clearButtonMode: ZTronClearButtonMode = .whileEditing
     var keyboard: ZTronKeyboard = .default
     var textContent: ZTronTextContent = .none
+    var returnKey: ZTronReturnKey = .search
     var cancelButtonMode: ZTronCancelButtonMode = .automatic
     var tokenDeletion: ZTronTokenDeletionPolicy = .enabled
     var tokenCopying: ZTronTokenCopyingPolicy = .disabled
@@ -65,6 +66,13 @@ public extension View {
         transformEnvironment(\.zTronSearchField) { $0.textContent = content }
     }
 
+    /// The return key: `returnKeyType`, as a package enum; `.search` (the sampled default)
+    /// unless the host says otherwise. SwiftUI's own `.submitLabel` does not reach the field's
+    /// inner input from outside, so this is the override section 12.1 promises.
+    func searchReturnKey(_ key: ZTronReturnKey) -> some View {
+        transformEnvironment(\.zTronSearchField) { $0.returnKey = key }
+    }
+
     /// `.automatic` (while editing, as the system search bar) or `.never`.
     func searchCancelButton(_ mode: ZTronCancelButtonMode) -> some View {
         transformEnvironment(\.zTronSearchField) { $0.cancelButtonMode = mode }
@@ -76,6 +84,11 @@ public extension View {
     }
 
     /// `.disabled` (default) or `.enabled`: the counterpart of `allowsCopyingTokens`.
+    ///
+    /// Stored, not acted on: SwiftUI offers no UIKit-free pasteboard API on the iOS versions the
+    /// package supports, so tokens are never copied, which section 12.5 tolerates and the parity
+    /// matrix marks not applicable. `.enabled` and the provider are kept for the version that
+    /// brings one (D205).
     func tokenCopying(_ policy: ZTronTokenCopyingPolicy) -> some View {
         transformEnvironment(\.zTronSearchField) { $0.tokenCopying = policy }
     }
@@ -130,7 +143,8 @@ public extension View {
         }
     }
 
-    /// `searchTextField(_:itemProviderForCopying:)`: the text a copied token carries.
+    /// `searchTextField(_:itemProviderForCopying:)`: the text a copied token carries. Stored,
+    /// not acted on, for the reason `tokenCopying(_:)` gives (D205).
     func tokenCopyProvider<Schema: SearchSchema>(_ provider: @escaping (ZTronSearchToken<Schema>) -> String) -> some View {
         transformEnvironment(\.zTronSearchField) { configuration in
             configuration.tokenCopyProvider[ObjectIdentifier(Schema.self)] = { token in
@@ -142,5 +156,39 @@ public extension View {
     /// Every event, in order: the parity log.
     func onSearchFieldEvent(_ action: @escaping (ZTronSearchFieldEvent) -> Void) -> some View {
         transformEnvironment(\.zTronSearchField) { $0.onEvent.append(action) }
+    }
+}
+
+// MARK: - The token-typed modifiers on the field itself
+
+// Applied straight to a `ZTronSearchField`, these know its schema, so the closure's token can be
+// written as `ZTronSearchToken(kind:text:systemImage:)`, as the minimal host of section 12.2
+// does, without naming the schema. On any other view (after SwiftUI's own modifiers, say) the
+// `View` extensions above apply, and the schema cannot be inferred from `.filter($0)` alone:
+// there the token's type argument is spelled out (C1-s04-ui-14).
+public extension ZTronSearchField {
+    /// Converts the typed text into a token: `replaceTextualPortion(of:with:at:)`. Evaluated on
+    /// every text change and on submit.
+    func textToToken(_ rule: @escaping (String) -> ZTronSearchToken<Schema>?) -> some View {
+        transformEnvironment(\.zTronSearchField) { $0.textToToken[ObjectIdentifier(Schema.self)] = { rule($0) } }
+    }
+
+    /// A per-token veto on deletion.
+    func onTokenDelete(_ action: @escaping (ZTronSearchToken<Schema>) -> Bool) -> some View {
+        transformEnvironment(\.zTronSearchField) { configuration in
+            configuration.onTokenDelete[ObjectIdentifier(Schema.self)] = { token in
+                (token as? ZTronSearchToken<Schema>).map(action) ?? true
+            }
+        }
+    }
+
+    /// `searchTextField(_:itemProviderForCopying:)`: the text a copied token carries. Stored,
+    /// not acted on, for the reason `tokenCopying(_:)` gives (D205).
+    func tokenCopyProvider(_ provider: @escaping (ZTronSearchToken<Schema>) -> String) -> some View {
+        transformEnvironment(\.zTronSearchField) { configuration in
+            configuration.tokenCopyProvider[ObjectIdentifier(Schema.self)] = { token in
+                (token as? ZTronSearchToken<Schema>).map(provider) ?? ""
+            }
+        }
     }
 }

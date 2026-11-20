@@ -213,6 +213,12 @@ The relevance tests use the deterministic fake embedding provider and reranker o
 They prove the pipeline reaches the gates with a model that understands the query; they say
 nothing about a particular production model.
 
-The parity gate of section 15.7 is not met yet. `ParityHost/Results/summary.md` holds the last
-run: the field matches the reference on iOS 17.5 and 18.6 on 3x iPhones, left to right, at the
-default content size, and is outside a threshold elsewhere.
+The parity gate of section 15.7 is not met. `ParityHost/Results/summary.md` holds the last run
+(2026-11-15, before the Arabic localization and the fixes listed in `Verification/fixes/ui.md`).
+On iOS 17.5 and 18.6, on the 3x iPhones, left to right, at the default content size: the light,
+dark, increased-contrast and reduce-transparency cells pass 18 of 20 per group (the two
+hardware-backspace cells are not runnable, XCUITest delivering no delete key); the bold-text
+cells fail 18 of 18 per version on iPhone 15 (Bold Text has no sampled geometry); and one 18.6
+iPhone 15 Pro Max cell (hardware `type`) failed on a keystroke the reference dropped. Every
+other cell, right to left, at the other content sizes, on the 2x iPhone SE, the iPad and
+iOS 27, is outside a threshold or not runnable, and iOS 15.5 and 16.4 cannot boot on this Mac.

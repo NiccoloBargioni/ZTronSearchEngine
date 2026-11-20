@@ -48,7 +48,7 @@ public final class ReferenceField: NSObject, UITextFieldDelegate, UISearchBarDel
         searchBar.delegate = self
 
         let field = textField
-        field.allowsDeletingTokens = setup.allowsDeletingTokens
+        field.allowsDeletingTokens = setup.referenceAllowsDeletingTokens
         for (index, spec) in setup.tokens.enumerated() {
             field.insertToken(Self.token(spec), at: index)
         }
@@ -90,6 +90,35 @@ public final class ReferenceField: NSObject, UITextFieldDelegate, UISearchBarDel
         events.removeAll()
         trace.removeAll()
         knownTokens = labels
+    }
+
+    // MARK: What a host does in code
+
+    /// `insertToken(_:at:)`: the host inserts a token. UIKit has no callback for it, so the
+    /// mutation is noted in the log right away, as `noteTokens` does at the next callback.
+    public func insertToken(_ spec: ParityTokenSpec, at index: Int) {
+        textField.insertToken(Self.token(spec), at: min(index, textField.tokens.count))
+        trace.append("insertToken(\(spec.label), at: \(index))")
+        noteTokens()
+    }
+
+    /// `removeToken(at:)`: the host removes a token.
+    public func removeToken(at index: Int) {
+        guard textField.tokens.indices.contains(index) else { return }
+        textField.removeToken(at: index)
+        trace.append("removeToken(at: \(index))")
+        noteTokens()
+    }
+
+    /// The host converts whatever text there is into a token labelled with it:
+    /// `replaceTextualPortion(of:with:at:)`, as a UIKit host does on its own terms.
+    public func convertText() {
+        let label = text
+        guard !label.isEmpty else { return }
+        let field = textField
+        field.replaceTextualPortion(of: field.textualRange, with: Self.token(ParityTokenSpec(label)), at: field.tokens.count)
+        trace.append("replaceTextualPortion (host) -> \(labels)")
+        noteTokens()
     }
 
     /// Logs a token mutation that no callback has seen yet.
