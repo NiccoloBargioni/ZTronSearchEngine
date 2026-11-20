@@ -6,7 +6,9 @@ public enum SecondaryLanguages: Sendable, Hashable {
     case preferredLanguages
     /// Every language an item is localized in.
     case all
-    /// No secondary language. The base surface is still indexed when a localization shadows it.
+    /// No secondary language: `localizedAlt` stays empty. A base surface that a localization
+    /// shadows is only a fallback (section 5); it is indexed when a secondary language is the
+    /// base language, or under `.all`.
     case none
     /// An explicit list of BCP 47 tags, for hosts and tests that need a fixed set.
     case explicit([String])

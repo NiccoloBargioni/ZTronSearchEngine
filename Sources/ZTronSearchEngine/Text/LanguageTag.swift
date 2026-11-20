@@ -24,28 +24,37 @@ enum LanguageTag {
     }
 
     /// The localizations to try for `preference`, best first: the exact tag, then the language
-    /// match Apple's rules pick. The base surface follows the chain and is not part of it.
+    /// matches Apple's rules pick. The base surface follows the chain and is not part of it.
     ///
     /// `Bundle.preferredLocalizations(from:forPreferences:)` does the matching so fallbacks
-    /// follow Apple's rules. It answers with an arbitrary available localization when nothing
-    /// matches, so its answer only counts when the language agrees.
+    /// follow Apple's rules: regions cross (`pt-BR` serves `pt-PT`), scripts do not (`zh-Hans`
+    /// and bare `zh` never serve `zh-Hant-TW`, `sr-Latn` never serves `sr-Cyrl`). When nothing
+    /// matches, the matcher answers with the development language, English, if it is on offer,
+    /// and with an arbitrary entry otherwise; so English is put on offer whenever it is not the
+    /// wanted language, and an answer counts only when it is one of the available tags and of
+    /// the wanted language.
     static func chain(available: [String], preference: String) -> [String] {
         guard !available.isEmpty else { return [] }
         let wanted = canonical(preference)
         let wantedLanguage = language(of: wanted)
+        let developmentLanguage = "en"
         var chain: [String] = []
 
         if let exact = available.first(where: { canonical($0).caseInsensitiveCompare(wanted) == .orderedSame }) {
             chain.append(exact)
         }
-        for match in Bundle.preferredLocalizations(from: available, forPreferences: [wanted])
-        where language(of: canonical(match)) == wantedLanguage && !chain.contains(match) {
+        let offer = wantedLanguage == developmentLanguage ? available : available + [developmentLanguage]
+        for match in Bundle.preferredLocalizations(from: offer, forPreferences: [wanted])
+        where available.contains(match) && language(of: canonical(match)) == wantedLanguage && !chain.contains(match) {
             chain.append(match)
         }
-        // The bare language entry is a legitimate fallback even when Apple's matcher preferred a
-        // regional variant.
+        // The bare language entry is a fallback when Apple's rules accept it for this preference
+        // (they prefer a regional variant to it, and they refuse it across scripts).
         if let bare = available.first(where: { canonical($0).lowercased() == wantedLanguage }), !chain.contains(bare) {
-            chain.append(bare)
+            let probe = wantedLanguage == developmentLanguage ? [bare] : [bare, developmentLanguage]
+            if Bundle.preferredLocalizations(from: probe, forPreferences: [wanted]).first == bare {
+                chain.append(bare)
+            }
         }
         return chain
     }
@@ -67,12 +76,15 @@ public struct ResolvedLanguages: Sendable, Hashable {
 
     public init(active: String, secondary: [String] = [], includesAllLanguages: Bool = false) {
         self.active = LanguageTag.canonical(active)
-        var seen: Set<String> = [LanguageTag.language(of: self.active)]
+        // Every other preferred tag is a secondary language, the script and regional variants of
+        // the active language included (`zh-Hant` next to `zh-Hans`, `pt-BR` next to `pt-PT`):
+        // their surfaces differ, and a query typed in them must still hit (section 5, rule 3).
+        // Only the active tag itself and repeats are dropped.
+        var seen: Set<String> = [self.active.lowercased()]
         var unique: [String] = []
         for tag in secondary {
             let canonical = LanguageTag.canonical(tag)
-            // A regional variant of the active language is the active language for this purpose.
-            if seen.insert(LanguageTag.language(of: canonical)).inserted {
+            if seen.insert(canonical.lowercased()).inserted {
                 unique.append(canonical)
             }
         }

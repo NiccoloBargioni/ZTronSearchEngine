@@ -6,17 +6,23 @@ import Foundation
 ///
 /// Unique across every kind inside one engine (one search context); a collision is a
 /// programmer error and is reported as a debug assertion (specification section 4).
+///
+/// `rawValue` is kept in Unicode Normalization Form C. Swift compares strings by canonical
+/// equivalence, so the NFC and NFD spellings of one id are equal and hash alike; the index
+/// stores and looks ids up by their UTF-8 bytes. Normalizing once, here, gives every spelling
+/// the same bytes, so collections, `<` and the index agree on what one id is. ASCII ids, the
+/// common case, are left untouched without a conversion.
 public struct SearchableID: Hashable, Sendable, Identifiable, Codable {
     public let rawValue: String
 
     public init(_ rawValue: String) {
-        self.rawValue = rawValue
+        self.rawValue = rawValue.utf8.contains(where: { $0 >= 0x80 }) ? rawValue.precomposedStringWithCanonicalMapping : rawValue
     }
 
     public var id: String { rawValue }
 
     public init(from decoder: any Decoder) throws {
-        rawValue = try decoder.singleValueContainer().decode(String.self)
+        self.init(try decoder.singleValueContainer().decode(String.self))
     }
 
     public func encode(to encoder: any Encoder) throws {

@@ -13,7 +13,9 @@ import Foundation
 /// rule already treats every other diacritic, and makes the result independent of that quirk.
 public enum SearchNormalizer {
     /// Recorded in persisted index files; a mismatch discards the file and rebuilds.
-    public static let version = 1
+    /// 2: the folded text is recomposed (NFC), so halfwidth katakana with a sound mark folds to
+    ///    the fullwidth letter and the output is idempotent.
+    public static let version = 2
 
     static let foldingOptions: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
 
@@ -25,13 +27,18 @@ public enum SearchNormalizer {
         }
         let composed = string.precomposedStringWithCompatibilityMapping
         let folded = composed.folding(options: foldingOptions, locale: locale)
-        guard folded.unicodeScalars.contains(where: { $0.value == 0x0131 }) else { return folded }
+        // Folding can leave a base letter and a combining mark apart (a halfwidth katakana with
+        // its sound mark folds to the fullwidth letter plus U+3099); recomposing makes the output
+        // one spelling, the fullwidth one, and idempotent.
+        guard folded.unicodeScalars.contains(where: { $0.value == 0x0131 }) else {
+            return folded.precomposedStringWithCanonicalMapping
+        }
         var scalars = String.UnicodeScalarView()
         scalars.reserveCapacity(folded.unicodeScalars.count)
         for scalar in folded.unicodeScalars {
             scalars.append(scalar.value == 0x0131 ? "i" : scalar)
         }
-        return String(scalars)
+        return String(scalars).precomposedStringWithCanonicalMapping
     }
 
     /// Normalizes text in the language named by a BCP 47 tag.
@@ -116,9 +123,10 @@ enum ScriptClass {
                 continue
             }
         }
-        // Non-ASCII decimal digits (Arabic-Indic, Devanagari, ...) survive NFKC.
+        // Non-ASCII decimal digits (Arabic-Indic, Devanagari, ...) survive NFKC, and the Unicode
+        // hyphens the tokenizer accepts as connectors (U+2010, U+2011) are connectors here too.
         if term.utf8.contains(where: { $0 >= 0x80 }) {
-            return term.unicodeScalars.contains { $0.properties.numericType == .decimal }
+            return term.unicodeScalars.contains { $0.properties.numericType == .decimal || $0.value == 0x2010 || $0.value == 0x2011 }
         }
         return false
     }

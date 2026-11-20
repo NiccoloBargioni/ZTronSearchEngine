@@ -25,7 +25,7 @@ struct IndexMetadata: Sendable, Hashable {
         var reader = ByteReader(buffer)
         var metadata = IndexMetadata()
         metadata.localeTag = try reader.string()
-        for _ in 0..<Int(try reader.varint()) { metadata.secondaryLanguages.append(try reader.string()) }
+        for _ in 0..<(try reader.count()) { metadata.secondaryLanguages.append(try reader.string()) }
         metadata.includesAllLanguages = try reader.byte() != 0
         metadata.embeddingModelID = try reader.string()
         metadata.contentFingerprint = try reader.string()
@@ -40,7 +40,9 @@ struct IndexMetadata: Sendable, Hashable {
 enum SegmentFormat {
     static let magic: [UInt8] = Array("ZTSI".utf8)
     /// 2: per-document term lists (`forwardOffsets`, `forwardBytes`) and term signatures.
-    static let version: UInt32 = 2
+    /// 3: ids are stored in Unicode Normalization Form C (`SearchableID` normalizes at
+    ///    construction), so a byte-exact lookup finds an id whatever spelling the host used.
+    static let version: UInt32 = 3
     static let headerSize = 96
     static let sectionEntrySize = 16
 
@@ -134,9 +136,11 @@ struct IndexSegment: Sendable {
                 throw SearchError.corruptIndex("unexpected section count \(sectionCount)")
             }
             for _ in 0..<sectionCount {
-                let offset = Int(try reader.fixed(UInt64.self))
-                let length = Int(try reader.fixed(UInt64.self))
-                guard offset >= 0, length >= 0, offset + length <= raw.count else {
+                // Untrusted 64-bit values: converted with a check, bounded by subtraction, so no
+                // value can trap before the file is discarded.
+                guard let offset = Int(exactly: try reader.fixed(UInt64.self)),
+                      let length = Int(exactly: try reader.fixed(UInt64.self)),
+                      offset >= 0, length >= 0, offset <= raw.count, length <= raw.count - offset else {
                     throw SearchError.corruptIndex("a section overruns the file")
                 }
                 parsed.offsets.append(offset)
@@ -179,6 +183,7 @@ struct IndexSegment: Sendable {
             if parsed.lengths[SegmentFormat.Section.metadata.rawValue] > 0 {
                 parsed.metadata = try IndexMetadata.decode(section(.metadata))
             }
+            try Self.validateTables(parsed, section: section)
             return parsed
         }
         documentCount = parsed.documentCount
@@ -208,6 +213,99 @@ struct IndexSegment: Sendable {
         var metadata: IndexMetadata?
         var offsets: [Int] = []
         var lengths: [Int] = []
+    }
+
+    /// Checks every table against the section it indexes, once, when the segment opens: offset
+    /// tables start at 0, never decrease and end at their byte section's length; kind, filter
+    /// and id-hash entries are in range; the id table has a free slot, so a probe always ends;
+    /// terms and trigram keys are in the order the binary searches rely on; and the header totals
+    /// are the sums of the stored field lengths. A file that fails is discarded by the loader
+    /// (specification section 6). The varint payloads (postings, trigram and term runs) are not
+    /// walked here, because that would read the whole of a memory-mapped file at open; the loops
+    /// that decode them check every ordinal before indexing with it instead.
+    private static func validateTables(_ parsed: Parsed, section: (SegmentFormat.Section) -> UnsafeRawBufferPointer) throws {
+        func corrupt(_ what: String) -> SearchError { SearchError.corruptIndex(what) }
+        @inline(__always) func u32(_ buffer: UnsafeRawBufferPointer, _ index: Int) -> Int {
+            Int(UInt32(littleEndian: buffer.loadUnaligned(fromByteOffset: index &* 4, as: UInt32.self)))
+        }
+        /// `count + 1` offsets into a section of `limit` units.
+        func checkOffsets(_ table: SegmentFormat.Section, count: Int, limit: Int) throws {
+            let offsets = section(table)
+            var previous = 0
+            for index in 0...count {
+                let value = u32(offsets, index)
+                guard value >= previous, value <= limit else { throw corrupt("the \(table) table is out of order or overruns its section") }
+                previous = value
+            }
+            guard previous == limit else { throw corrupt("the \(table) table does not cover its section") }
+        }
+        let documentFilters = section(.documentFilters)
+        guard documentFilters.count % 4 == 0 else { throw corrupt("the filter list is not whole words") }
+        try checkOffsets(.termOffsets, count: parsed.termCount, limit: section(.termBytes).count)
+        try checkOffsets(.postingOffsets, count: parsed.termCount, limit: section(.postings).count)
+        try checkOffsets(.idOffsets, count: parsed.documentCount, limit: section(.idBytes).count)
+        try checkOffsets(.storeOffsets, count: parsed.documentCount, limit: section(.storeBytes).count)
+        try checkOffsets(.documentFilterOffsets, count: parsed.documentCount, limit: documentFilters.count / 4)
+        try checkOffsets(.trigramOffsets, count: parsed.trigramCount, limit: section(.trigramPostings).count)
+        try checkOffsets(.forwardOffsets, count: parsed.documentCount, limit: section(.forwardBytes).count)
+
+        // Every term has a posting header, and the vocabulary is in ascending byte order.
+        let termOffsets = section(.termOffsets)
+        let termBytes = section(.termBytes)
+        let postingOffsets = section(.postingOffsets)
+        let frequencies = section(.termDocumentFrequency)
+        for term in 0..<parsed.termCount {
+            guard u32(postingOffsets, term) < u32(postingOffsets, term + 1) else { throw corrupt("a term has no posting header") }
+            guard u32(frequencies, term) <= parsed.documentCount else { throw corrupt("a document frequency exceeds the documents") }
+            if term > 0 {
+                let previousStart = u32(termOffsets, term - 1)
+                let start = u32(termOffsets, term)
+                let end = u32(termOffsets, term + 1)
+                let common = min(start - previousStart, end - start)
+                let order = common == 0 ? 0 : Int(memcmp(termBytes.baseAddress! + previousStart, termBytes.baseAddress! + start, common))
+                guard order < 0 || (order == 0 && start - previousStart < end - start) else { throw corrupt("the vocabulary is not in ascending order") }
+            }
+        }
+
+        // Kind and filter ordinals name entries of the tables decoded above.
+        let kinds = section(.documentKinds)
+        for document in 0..<parsed.documentCount
+        where Int(UInt16(littleEndian: kinds.loadUnaligned(fromByteOffset: document &* 2, as: UInt16.self))) >= parsed.kinds.count {
+            throw corrupt("a document names a kind the segment does not hold")
+        }
+        for position in 0..<(documentFilters.count / 4) where u32(documentFilters, position) >= parsed.filters.count {
+            throw corrupt("a document names a filter the segment does not hold")
+        }
+
+        // The id table: entries point at documents, and a probe always reaches an empty slot.
+        let idHash = section(.idHash)
+        var hasEmptySlot = false
+        for slot in 0..<parsed.idHashSlots {
+            let entry = u32(idHash, slot)
+            if entry == 0 { hasEmptySlot = true } else if entry > parsed.documentCount { throw corrupt("an id table entry points past the documents") }
+        }
+        guard parsed.documentCount == 0 || (parsed.idHashSlots > parsed.documentCount && hasEmptySlot) else {
+            throw corrupt("the id table has no empty slot")
+        }
+
+        // Trigram keys are searched by bisection.
+        let trigramKeys = section(.trigramKeys)
+        var previousKey: UInt64 = 0
+        for index in 0..<parsed.trigramCount {
+            let key = UInt64(littleEndian: trigramKeys.loadUnaligned(fromByteOffset: index &* 8, as: UInt64.self))
+            guard index == 0 || key > previousKey else { throw corrupt("the trigram keys are not in ascending order") }
+            previousKey = key
+        }
+
+        // The statistics subtract deleted documents' lengths from these totals.
+        let fieldLengths = section(.fieldLengths)
+        for field in 0..<SearchField.count {
+            var total: UInt64 = 0
+            for document in 0..<parsed.documentCount {
+                total &+= UInt64(u32(fieldLengths, field &* parsed.documentCount &+ document))
+            }
+            guard total == parsed.totalFieldLengths[field] else { throw corrupt("a field total does not match the stored lengths") }
+        }
     }
 
     /// Where a section sits, relative to the start of the segment.
@@ -369,18 +467,27 @@ struct SegmentView {
     // MARK: Postings
 
     /// Where the postings of `term` in `field` start inside ``postings``, and how many bytes they span.
+    ///
+    /// The header is checked against the term's range as it is read; an inconsistent header
+    /// (payload corruption the open-time checks do not see) yields `nil`, never a read outside
+    /// the term's postings.
     @inline(__always) func postingRange(term: Int, field: Int) -> (start: Int, length: Int)? {
         var offset = u32(postingOffsets, term)
+        let end = u32(postingOffsets, term + 1)
+        guard offset < end else { return nil }
         let mask = postings[offset]
         offset += 1
         guard mask & (1 << UInt8(field)) != 0 else { return nil }
         var skipped = 0
         var length = 0
+        var total = 0
         for present in 0..<SearchField.count where mask & (1 << UInt8(present)) != 0 {
-            let byteLength = Int(readVarint(postings, &offset))
+            guard let byteLength = readVarint(postings, &offset, before: end).map(Int.init) else { return nil }
             if present < field { skipped += byteLength }
             if present == field { length = byteLength }
+            total += byteLength
         }
+        guard total <= end - offset else { return nil }
         return (offset + skipped, length)
     }
 
@@ -432,7 +539,9 @@ struct SegmentView {
             let key = UnsafeRawBufferPointer(utf8)
             let mask = segment.idHashSlots - 1
             var slot = Int(truncatingIfNeeded: fnv1a(key)) & mask
-            while true {
+            // The table was checked to hold an empty slot when the segment opened; the bound on
+            // the probes is a second guard, so no table can turn a lookup into a hang.
+            for _ in 0..<segment.idHashSlots {
                 let stored = u32(idHash, slot)
                 if stored == 0 { return nil }
                 let candidate = idBuffer(stored - 1)
@@ -441,6 +550,7 @@ struct SegmentView {
                 }
                 slot = (slot + 1) & mask
             }
+            return nil
         }
     }
 
@@ -448,9 +558,12 @@ struct SegmentView {
     @inline(__always) func forEachTerm(of document: Int, _ body: (Int) -> Void) {
         var offset = u32(forwardOffsets, document)
         let end = u32(forwardOffsets, document + 1)
+        let termCount = segment.termCount
         var term = 0
         while offset < end {
             term += Int(readVarint(forward, &offset))
+            // A corrupt list stops at its first ordinal past the vocabulary.
+            guard term < termCount else { return }
             body(term)
         }
     }

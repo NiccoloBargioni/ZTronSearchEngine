@@ -11,8 +11,11 @@ struct QueryClause: Sendable, Hashable {
     var allowsFuzzy: Bool
     /// Member of a required exact phrase.
     var isRequired: Bool
-    /// For a word in a script without word spacing: its character bigrams, used when the word
-    /// itself is not in the vocabulary because the indexer segmented the text differently.
+    /// For a word in a script without word spacing: the character bigrams to fall back to when
+    /// the word itself is not in the vocabulary because the indexer segmented the text
+    /// differently. A word of three or more characters falls back to its own bigrams; a word
+    /// of one character (a two-character word the query's segmenter cut in two) falls back to
+    /// the bigrams that straddle it and its unspaced neighbours, which the index always carries.
     var bigramFallback: [String]
 }
 
@@ -68,7 +71,11 @@ enum QueryParser {
         if !trimmed.isEmpty {
             let endsWithSpace = freeText.last.map(\.isWhitespace) ?? false
             let tokens = session.tokenize(freeText, language: language)
+            // Section 7.2: no expansion for URLs. Every token inside a URL span matches exactly.
+            let urls = urlSpans(in: freeText)
             let words = tokens.filter { $0.kind == .word }
+            // The pairs of adjacent unspaced characters no single word covers.
+            let straddling = tokens.filter { $0.kind == .bigram }
             let lastWord = words.last
             var allIdentifiers = !words.isEmpty
             for token in tokens {
@@ -83,16 +90,24 @@ enum QueryParser {
                     if token.isCompoundPart { continue }
                     let length = token.term.unicodeScalars.count
                     let isLast = lastWord.map { $0.range == token.range } ?? false
-                    let isExact = token.isExactOnly
+                    let isExact = token.isExactOnly || urls.contains { $0.overlaps(token.range) }
                     if !isExact { allIdentifiers = false }
                     let allowsFuzzy = !isExact && length >= minimumFuzzyLength
                     if allowsFuzzy { parsed.longestTokenLength = max(parsed.longestTokenLength, length) }
+                    let surface = freeText[token.range]
+                    let fallback: [String]
+                    if surface.count == 1, surface.allSatisfy(ScriptClass.isUnspaced) {
+                        var seen = Set<String>()
+                        fallback = straddling.compactMap { $0.range.overlaps(token.range) && seen.insert($0.term).inserted ? $0.term : nil }
+                    } else {
+                        fallback = bigrams(of: surface, language: language, session: session)
+                    }
                     append(QueryClause(
                         term: token.term,
                         allowsPrefix: isLast && !endsWithSpace && !isExact,
                         allowsFuzzy: allowsFuzzy,
                         isRequired: false,
-                        bigramFallback: bigrams(of: freeText[token.range], language: language, session: session)
+                        bigramFallback: fallback
                     ))
                 }
             }
@@ -137,6 +152,32 @@ enum QueryParser {
             index = text.index(after: index)
         }
         return (free, phrases)
+    }
+
+    /// The spans of `text` that are URLs: a run without whitespace that holds `://`, or a dotted
+    /// host followed by a `/` path. Their tokens are never fuzzed or completed (section 7.2).
+    static func urlSpans(in text: String) -> [Range<String.Index>] {
+        var spans: [Range<String.Index>] = []
+        var start: String.Index?
+        var index = text.startIndex
+        func close(_ end: String.Index) {
+            guard let begin = start else { return }
+            let run = text[begin..<end]
+            if run.contains("://") || (run.contains("/") && run.contains(".") && run.first?.isLetter == true) {
+                spans.append(begin..<end)
+            }
+            start = nil
+        }
+        while index < text.endIndex {
+            if text[index].isWhitespace {
+                close(index)
+            } else if start == nil {
+                start = index
+            }
+            index = text.index(after: index)
+        }
+        close(text.endIndex)
+        return spans
     }
 
     /// The character bigrams of a word in a script without word spacing; empty for other words

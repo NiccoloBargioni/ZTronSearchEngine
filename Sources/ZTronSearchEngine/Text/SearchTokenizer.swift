@@ -254,10 +254,12 @@ final class TokenizerSession {
         let canonical = LanguageTag.canonical(tag)
         let language = LanguageTag.language(of: canonical)
         guard language == "zh" else { return language }
-        let lowered = canonical.lowercased()
-        if lowered.contains("hant") || lowered.hasSuffix("-tw") || lowered.hasSuffix("-hk") || lowered.hasSuffix("-mo") {
-            return "zh-Hant"
-        }
+        // An explicit script subtag decides; without one, the region does (Taiwan, Hong Kong and
+        // Macao write Traditional); otherwise Simplified.
+        let subtags = canonical.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).dropFirst()
+        if subtags.contains("hans") { return "zh-Hans" }
+        if subtags.contains("hant") { return "zh-Hant" }
+        if subtags.contains(where: { $0 == "tw" || $0 == "hk" || $0 == "mo" }) { return "zh-Hant" }
         return "zh-Hans"
     }
 }

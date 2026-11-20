@@ -1,4 +1,5 @@
 import XCTest
+import ZTronSearchFixtures
 @testable import ZTronSearchEngine
 
 /// Section 16, core correctness: Unicode and diacritic normalization, including NFKC folding and
@@ -158,14 +159,16 @@ final class TextPipelineTests: XCTestCase {
     /// term within the edit budget shares enough padded trigrams with the query, the one
     /// exception being looked up directly.
     func testTrigramFilterIsLossless() {
-        var generator = SystemRandomNumberGenerator()
+        // Seeded (C2-m01-text-index-11): the same 4,000 pairs on every run, so a failure is
+        // reproduced by running the test again, not only replayed from its message.
+        var generator = SeededGenerator(seed: 0x7E57_7219)
         let alphabet: [UInt32] = [97, 98, 99]  // a small alphabet forces repeats and collisions
-        func random(_ length: Int) -> [UInt32] { (0..<length).map { _ in alphabet.randomElement(using: &generator)! } }
+        func random(_ length: Int) -> [UInt32] { (0..<length).map { _ in alphabet[generator.index(below: alphabet.count)] } }
         var scratch = EditDistance.Scratch()
         for _ in 0..<4_000 {
-            let length = Int.random(in: 3...9, using: &generator)
+            let length = generator.int(in: 3...9)
             let query = random(length)
-            let other = random(Int.random(in: max(2, length - 2)...(length + 2), using: &generator))
+            let other = random(generator.int(in: max(2, length - 2)...(length + 2)))
             let budget = EditDistance.allowedEdits(forLength: length)
             guard let edits = EditDistance.bounded(query, other, maximum: budget, scratch: &scratch), edits > 0 else { continue }
 

@@ -22,8 +22,13 @@ import Foundation
 public actor LexicalIndex {
     /// Batches up to this size are tokenized and built on the actor: less than a millisecond.
     static let inlineLimit = 64
-    /// Larger batches are cut into chunks this big, tokenized and built in parallel.
-    static let chunkSize = 4_096
+    /// Larger batches are cut into chunks, tokenized and built in parallel: about two chunks per
+    /// core, so every core has work until the end, and never fewer than this many documents per
+    /// chunk, so a small batch is not split into tasks that cost more than they save.
+    static let minimumChunkSize = 32
+    /// Batches up to this size are de-duplicated and compared with the stored versions on the
+    /// actor; larger ones aside, in parallel chunks.
+    static let inlineCompareLimit = 1_024
     /// Merges of at most this many live documents run on the actor.
     static let inlineMergeLimit = 256
     /// Segments are merged when this many share a size tier; tier `t` holds 4^t to 4^(t+1) - 1
@@ -47,6 +52,32 @@ public actor LexicalIndex {
     private var lastEntryID: UInt64 = 0
     /// Brings the segments back into their tiers after a mutation.
     private var mergeTask: Task<Void, Never>?
+    /// How many merges ran on the actor and off it, and how the ones that ran aside ended:
+    /// installed as merged, installed with the deletions made meanwhile carried over, or dropped
+    /// (and retried) because an input segment was gone. Read by tests.
+    private(set) var mergeStatistics = MergeStatistics()
+    /// Tests pause a compaction here, between its snapshot and its merge, to show that mutations
+    /// are not held up by it. Always `nil` in production.
+    private var pauseBeforeCompaction: (@Sendable () async -> Void)?
+
+    /// Tests only: see ``pauseBeforeCompaction``.
+    func setPauseBeforeCompaction(_ pause: (@Sendable () async -> Void)?) {
+        pauseBeforeCompaction = pause
+    }
+
+    struct MergeStatistics: Sendable, Hashable {
+        /// Merges run on the actor (at most `inlineMergeLimit` live documents).
+        var inline = 0
+        /// Merges run off the actor, the mutation lock released meanwhile.
+        var offActor = 0
+        /// Results installed as merged.
+        var installed = 0
+        /// Results installed with deletions made meanwhile carried over.
+        var carried = 0
+        /// Results dropped because an input entry was gone; the merge is retried.
+        var dropped = 0
+        var retried: Int { dropped }
+    }
 
     public init() {}
 
@@ -98,15 +129,30 @@ public actor LexicalIndex {
     /// Nothing is written when the file already holds the current state.
     public func save(to url: URL) async throws {
         await lock()
-        defer { mutationLock.release() }
-        if persistedURL == url, persistedRevision == revision, await FileIO.exists(url) { return }
-        let data = await compactedData()
-        try await FileIO.write(data, to: url)
+        if persistedURL == url, persistedRevision == revision, await FileIO.exists(url) {
+            mutationLock.release()
+            return
+        }
+        // The merge and the write run on a snapshot, without the lock: mutations are never held
+        // up by persistence (nor by compaction, below).
+        let snapshot = entries
+        let metadata = storedMetadata
+        let snapshotRevision = revision
+        mutationLock.release()
+        if let pause = pauseBeforeCompaction { await pause() }
+        let compacted = await Self.compacted(snapshot, metadata: metadata)
+        try await FileIO.write(compacted.data, to: url)
         let mapped = try FileIO.map(url)
         let segment = try IndexSegment(data: mapped)
-        entries = segment.documentCount > 0 ? [entry(segment)] : []
+        await lock()
+        defer { mutationLock.release() }
         persistedURL = url
-        persistedRevision = revision
+        persistedRevision = snapshotRevision
+        // The index continues from the mapped file only when nothing changed meanwhile; otherwise
+        // the file holds the snapshot's state, the segments in memory stay, and the next save
+        // (its revision is behind) writes again.
+        guard revision == snapshotRevision else { return }
+        entries = segment.documentCount > 0 ? [entry(segment)] : []
     }
 
     /// Live documents.
@@ -192,9 +238,7 @@ public actor LexicalIndex {
 
     /// The current index as one compact segment, for persistence outside a file.
     func compactedSegment() async -> IndexSegment? {
-        await lock()
-        defer { mutationLock.release() }
-        return try? IndexSegment(data: await compactedData())
+        try? IndexSegment(data: await serialized())
     }
 
     static func validate(_ segment: IndexSegment, expecting expected: IndexMetadata?) throws {
@@ -231,7 +275,7 @@ public actor LexicalIndex {
             return
         }
         let snapshot = entries
-        let change = await Self.offActor { Self.difference(of: unique, from: snapshot, removingAbsent: true) }
+        let change = await Self.difference(of: unique, from: snapshot, removingAbsent: true)
         await apply(upserting: change.upserts, removing: change.removals, metadata: metadata, skippingUnchanged: false)
     }
 
@@ -247,19 +291,28 @@ public actor LexicalIndex {
     /// several vocabularies; the service calls this once the updates have stopped.
     func compact() async {
         await lock()
-        defer { mutationLock.release() }
-        guard entries.count > 1 || entries.contains(where: { !$0.tombstones.isEmpty }) else { return }
-        let before = revision
-        let data = await compactedData()
-        guard revision == before, let segment = try? IndexSegment(data: data) else { return }
-        entries = segment.documentCount > 0 ? [entry(segment)] : []
-    }
-
-    /// The serialized, compacted index with its metadata.
-    func serialized() async -> Data {
+        guard entries.count > 1 || entries.contains(where: { !$0.tombstones.isEmpty }) else {
+            mutationLock.release()
+            return
+        }
+        let snapshot = entries
+        let metadata = storedMetadata
+        mutationLock.release()
+        if let pause = pauseBeforeCompaction { await pause() }
+        let compacted = await Self.compacted(snapshot, metadata: metadata)
         await lock()
         defer { mutationLock.release() }
-        return await compactedData()
+        install(compacted, mergedFrom: snapshot)
+    }
+
+    /// The serialized, compacted index with its metadata, from a snapshot: the lock is held only
+    /// to take it.
+    func serialized() async -> Data {
+        await lock()
+        let snapshot = entries
+        let metadata = storedMetadata
+        mutationLock.release()
+        return await Self.compacted(snapshot, metadata: metadata).data
     }
 
     /// Runs the lexical and fuzzy channels.
@@ -384,8 +437,17 @@ public actor LexicalIndex {
 
     /// The last document of each id, in first-seen order.
     private func deduplicated(_ documents: [SearchDocument]) async -> [SearchDocument] {
-        if documents.count <= Self.inlineLimit { return Self.deduplicated(documents) }
+        if documents.count <= Self.inlineCompareLimit { return Self.deduplicated(documents) }
         return await Self.offActor { Self.deduplicated(documents) }
+    }
+
+    /// The ranges a batch is cut into for parallel work (``minimumChunkSize``).
+    static func chunkRanges(count: Int) -> [Range<Int>] {
+        guard count > 0 else { return [] }
+        let cores = max(1, ProcessInfo.processInfo.activeProcessorCount)
+        let chunks = max(1, min(2 * cores, count / minimumChunkSize))
+        let size = (count + chunks - 1) / chunks
+        return stride(from: 0, to: count, by: size).map { $0..<min(count, $0 + size) }
     }
 
     private static func deduplicated(_ documents: [SearchDocument]) -> [SearchDocument] {
@@ -412,26 +474,44 @@ public actor LexicalIndex {
         var removals: [SearchableID] = []
     }
 
-    /// Compares documents with what `snapshot` stores, byte for byte.
-    private static func difference(of documents: [SearchDocument], from snapshot: [IndexEntry], removingAbsent: Bool) -> Change {
-        SegmentMerger.withViews(snapshot.map(\.segment)) { views in
-            var change = Change()
-            var present = removingAbsent ? snapshot.map { Bitset(capacity: $0.segment.documentCount) } : []
-            var record = ByteWriter(capacity: 512)
-            for document in documents {
-                if let location = locate(document.id, in: snapshot, views: views) {
-                    if removingAbsent { present[location.entry].insert(location.ordinal) }
-                    record.bytes.removeAll(keepingCapacity: true)
-                    DocumentCodec.encode(document, into: &record)
-                    let stored = views[location.entry].storeBuffer(location.ordinal)
-                    let identical = record.bytes.withUnsafeBytes { fresh in
-                        fresh.count == stored.count && (fresh.count == 0 || memcmp(fresh.baseAddress!, stored.baseAddress!, fresh.count) == 0)
-                    }
-                    if identical { continue }
+    /// Compares documents with what `snapshot` stores, byte for byte: the documents that differ or
+    /// are new, and, when asked, the stored ids that are absent. Large batches are compared in
+    /// parallel chunks; the result is the same as one pass in order.
+    private static func difference(of documents: [SearchDocument], from snapshot: [IndexEntry], removingAbsent: Bool) async -> Change {
+        let ranges = chunkRanges(count: documents.count)
+        if ranges.count <= 1 {
+            return compare(documents[...], with: snapshot, removingAbsent: removingAbsent).finished(with: snapshot)
+        }
+        let parts = await withTaskGroup(of: (Int, Comparison).self, returning: [Comparison].self) { group in
+            for (index, range) in ranges.enumerated() {
+                let slice = documents[range]
+                group.addTask(priority: .utility) {
+                    (index, compare(slice, with: snapshot, removingAbsent: removingAbsent))
                 }
-                change.upserts.append(document)
             }
-            if removingAbsent {
+            var results = [Comparison?](repeating: nil, count: ranges.count)
+            for await (index, part) in group { results[index] = part }
+            return results.compactMap { $0 }
+        }
+        var merged = parts[0]
+        for part in parts.dropFirst() {
+            merged.upserts.append(contentsOf: part.upserts)
+            for index in merged.present.indices { merged.present[index].formUnion(part.present[index]) }
+        }
+        return merged.finished(with: snapshot)
+    }
+
+    /// One chunk of ``difference``: the documents that differ from their stored version, and the
+    /// stored ordinals the chunk accounted for.
+    private struct Comparison: Sendable {
+        var upserts: [SearchDocument] = []
+        var present: [Bitset] = []
+
+        /// Turns the accounted ordinals into the removals of the ids nothing accounted for.
+        func finished(with snapshot: [IndexEntry]) -> Change {
+            var change = Change(upserts: upserts)
+            guard !present.isEmpty else { return change }
+            SegmentMerger.withViews(snapshot.map(\.segment)) { views in
                 for (index, entry) in snapshot.enumerated() {
                     for ordinal in 0..<entry.segment.documentCount
                     where !entry.tombstones.contains(ordinal) && !present[index].contains(ordinal) {
@@ -440,6 +520,28 @@ public actor LexicalIndex {
                 }
             }
             return change
+        }
+    }
+
+    private static func compare(_ documents: ArraySlice<SearchDocument>, with snapshot: [IndexEntry], removingAbsent: Bool) -> Comparison {
+        SegmentMerger.withViews(snapshot.map(\.segment)) { views in
+            var comparison = Comparison()
+            comparison.present = removingAbsent ? snapshot.map { Bitset(capacity: $0.segment.documentCount) } : []
+            var record = ByteWriter(capacity: 512)
+            for document in documents {
+                if let location = locate(document.id, in: snapshot, views: views) {
+                    if removingAbsent { comparison.present[location.entry].insert(location.ordinal) }
+                    record.bytes.removeAll(keepingCapacity: true)
+                    DocumentCodec.encode(document, into: &record)
+                    let stored = views[location.entry].storeBuffer(location.ordinal)
+                    let identical = record.bytes.withUnsafeBytes { fresh in
+                        fresh.count == stored.count && (fresh.count == 0 || memcmp(fresh.baseAddress!, stored.baseAddress!, fresh.count) == 0)
+                    }
+                    if identical { continue }
+                }
+                comparison.upserts.append(document)
+            }
+            return comparison
         }
     }
 
@@ -479,22 +581,26 @@ public actor LexicalIndex {
         var documents = documents
         if skippingUnchanged && !entries.isEmpty && !documents.isEmpty {
             let snapshot = entries
-            if documents.count <= Self.inlineLimit {
-                documents = Self.difference(of: documents, from: snapshot, removingAbsent: false).upserts
+            if documents.count <= Self.inlineCompareLimit {
+                documents = Self.compare(documents[...], with: snapshot, removingAbsent: false).upserts
             } else {
-                let candidates = documents
-                documents = await Self.offActor { Self.difference(of: candidates, from: snapshot, removingAbsent: false).upserts }
+                documents = await Self.difference(of: documents, from: snapshot, removingAbsent: false).upserts
             }
         }
-        let segment = await build(documents)
 
         // Marking thousands of documents as deleted reads each one's term list: more than a
-        // query should wait for, so a large batch is worked out aside, on a copy.
+        // query should wait for, so a large batch is worked out aside, on a copy, while the new
+        // segment is built: both read the snapshot only, and the mutation lock keeps it still.
         let doomed = documents.map(\.id) + ids
         var marked: (entries: [IndexEntry], deleted: Bool)?
+        let segment: IndexSegment?
         if doomed.count > Self.inlineMergeLimit, !entries.isEmpty {
             let snapshot = entries
+            async let built = build(documents)
             marked = await Self.offActor { Self.deleting(doomed, from: snapshot) }
+            segment = await built
+        } else {
+            segment = await build(documents)
         }
 
         // The swap. Nothing suspends between the deletions and the new segment, so no query
@@ -529,15 +635,13 @@ public actor LexicalIndex {
         return entry
     }
 
-    /// Tokenizes documents and builds their segment: on the actor for a handful, on the
-    /// cooperative pool otherwise, in parallel chunks when there are many.
+    /// Tokenizes documents and builds their segment: on the actor for a handful, in parallel
+    /// chunks on the cooperative pool otherwise.
     private func build(_ documents: [SearchDocument]) async -> IndexSegment? {
         guard !documents.isEmpty else { return nil }
         let data: Data
         if documents.count <= Self.inlineLimit {
             data = SegmentBuilder.build([DocumentTokenizer.tokenize(documents, session: tokenizer)])
-        } else if documents.count <= Self.chunkSize {
-            data = await Self.offActor { SegmentBuilder.build([DocumentTokenizer.tokenize(documents)]) }
         } else {
             data = await Self.buildInChunks(documents)
         }
@@ -549,31 +653,56 @@ public actor LexicalIndex {
         }
     }
 
-    /// Each chunk becomes a small segment on its own task; the segments are then merged at the
-    /// posting level. Memory in flight stays near the size of the finished segment instead of
-    /// several times the size of the tokenized corpus.
+    /// The chunks (``chunkRanges(count:)``) are tokenized on their own tasks; the batches are then
+    /// built into a few segments, four batches each, on their own tasks, and those are merged at
+    /// the posting level. Tokenizing wants every core; a merge costs more with every input, so
+    /// the fan-in stays small. The result is, byte for byte, the segment one build of all the
+    /// documents would give, and memory in flight stays near the size of the finished segment.
     private static func buildInChunks(_ documents: [SearchDocument]) async -> Data {
-        let chunkCount = (documents.count + chunkSize - 1) / chunkSize
-        let chunks = await withTaskGroup(of: (Int, Data).self, returning: [Data].self) { group in
-            for chunk in 0..<chunkCount {
-                let slice = Array(documents[(chunk * chunkSize)..<min(documents.count, (chunk + 1) * chunkSize)])
+        let ranges = chunkRanges(count: documents.count)
+        if ranges.count == 1 {
+            return await offActor { SegmentBuilder.build([DocumentTokenizer.tokenize(documents)]) }
+        }
+        let batches = await withTaskGroup(of: (Int, TokenizedBatch).self, returning: [TokenizedBatch].self) { group in
+            for (index, range) in ranges.enumerated() {
+                let slice = Array(documents[range])
                 group.addTask(priority: .utility) {
-                    (chunk, SegmentBuilder.build([DocumentTokenizer.tokenize(slice)]))
+                    (index, DocumentTokenizer.tokenize(slice))
                 }
             }
-            var built = [Data?](repeating: nil, count: chunkCount)
-            for await (chunk, data) in group {
-                built[chunk] = data
+            var tokenized = [TokenizedBatch?](repeating: nil, count: ranges.count)
+            for await (index, batch) in group {
+                tokenized[index] = batch
+            }
+            return tokenized.compactMap { $0 }
+        }
+        let groups = stride(from: 0, to: batches.count, by: batchesPerSegment).map { $0..<min(batches.count, $0 + batchesPerSegment) }
+        if groups.count == 1 {
+            return await offActor { SegmentBuilder.build(batches) }
+        }
+        let segments = await withTaskGroup(of: (Int, Data).self, returning: [Data].self) { group in
+            for (index, range) in groups.enumerated() {
+                let part = Array(batches[range])
+                group.addTask(priority: .utility) {
+                    (index, SegmentBuilder.build(part))
+                }
+            }
+            var built = [Data?](repeating: nil, count: groups.count)
+            for await (index, data) in group {
+                built[index] = data
             }
             return built.compactMap { $0 }
         }
         return await offActor {
-            let inputs = chunks.compactMap { try? IndexSegment(data: $0) }.map {
+            let inputs = segments.compactMap { try? IndexSegment(data: $0) }.map {
                 SegmentMerger.Input(segment: $0, tombstones: Bitset())
             }
             return SegmentMerger.merge(inputs)
         }
     }
+
+    /// Tokenized chunks built into one segment together (``buildInChunks(_:)``).
+    static let batchesPerSegment = 4
 
     /// Runs CPU-bound work on the cooperative pool, off this actor, as a structured child task.
     private static func offActor<Result: Sendable>(_ work: @escaping @Sendable () -> Result) async -> Result {
@@ -655,32 +784,51 @@ public actor LexicalIndex {
             let inputs = group.map { SegmentMerger.Input(segment: entries[$0].segment, tombstones: entries[$0].tombstones) }
             let live = group.reduce(0) { $0 + entries[$1].liveCount }
             if live <= Self.inlineMergeLimit {
-                install(SegmentMerger.merge(inputs), replacing: group)
+                mergeStatistics.inline += 1
+                install(SegmentMerger.mergeWithMapping(inputs), mergedFrom: group.map { entries[$0] })
                 mutationLock.release()
                 continue
             }
-            let ids = group.map { entries[$0].id }
-            let deletions = group.map { entries[$0].tombstones.count }
+            let snapshot = group.map { entries[$0] }
+            mergeStatistics.offActor += 1
             mutationLock.release()
-            let data = await Self.offActor { SegmentMerger.merge(inputs) }
+            let merged = await Self.offActor { SegmentMerger.mergeWithMapping(inputs) }
             await lock()
-            let positions = ids.compactMap { id in entries.firstIndex { $0.id == id } }
-            if positions.count == ids.count, zip(positions, deletions).allSatisfy({ entries[$0].tombstones.count == $1 }) {
-                install(data, replacing: positions)
-            }
+            install(merged, mergedFrom: snapshot)
             mutationLock.release()
         }
         mergeTask = nil
     }
 
-    /// Puts a merged segment in the place of the entries it was made from.
-    private func install(_ data: Data, replacing group: [Int]) {
-        guard let merged = try? IndexSegment(data: data) else {
+    /// Puts a merged segment in the place of the entries it was made from. Documents deleted from
+    /// those entries while the merge ran aside are carried over: each is mapped to its merged
+    /// ordinal and deleted there, so the merge is never redone. The result is dropped only when
+    /// an input entry is gone altogether (every document of it deleted meanwhile).
+    private func install(_ merged: SegmentMerger.Result, mergedFrom snapshot: [IndexEntry]) {
+        guard let segment = try? IndexSegment(data: merged.data) else {
             assertionFailure("a merged segment failed validation")
             return
         }
-        for index in group.sorted(by: >) { entries.remove(at: index) }
-        if merged.documentCount > 0 { entries.append(entry(merged)) }
+        let positions = snapshot.map { old in entries.firstIndex { $0.id == old.id } }
+        guard !positions.contains(nil) else {
+            mergeStatistics.dropped += 1
+            return
+        }
+        var result = entry(segment)
+        var carried = false
+        for (input, old) in snapshot.enumerated() {
+            let current = entries[positions[input]!]
+            guard current.tombstones.count != old.tombstones.count else { continue }
+            let dead = UInt32.max
+            for ordinal in 0..<old.segment.documentCount
+            where current.tombstones.contains(ordinal) && !old.tombstones.contains(ordinal) && merged.remap[input][ordinal] != dead {
+                result.delete(Int(merged.remap[input][ordinal]))
+                carried = true
+            }
+        }
+        if carried { mergeStatistics.carried += 1 } else { mergeStatistics.installed += 1 }
+        for index in positions.compactMap({ $0 }).sorted(by: >) { entries.remove(at: index) }
+        if result.liveCount > 0 { entries.append(result) }
         // Largest first: recent documents sit at the end, where a lookup starts.
         entries.sort { $0.liveCount > $1.liveCount }
     }
@@ -693,19 +841,20 @@ public actor LexicalIndex {
         }
     }
 
-    /// One segment holding the live documents, with the current metadata.
-    private func compactedData() async -> Data {
-        let metadata = storedMetadata
-        if entries.isEmpty {
-            return SegmentBuilder.build([], metadata: metadata)
+    /// One segment holding the live documents of a snapshot, with the given metadata, and the
+    /// mapping of every input ordinal; a snapshot of one clean segment with that metadata is
+    /// returned as it is.
+    private static func compacted(_ snapshot: [IndexEntry], metadata: IndexMetadata) async -> SegmentMerger.Result {
+        if snapshot.isEmpty {
+            return SegmentMerger.Result(data: SegmentBuilder.build([], metadata: metadata), remap: [])
         }
-        if entries.count == 1, entries[0].tombstones.isEmpty, entries[0].segment.metadata == metadata {
-            return entries[0].segment.data
+        if snapshot.count == 1, snapshot[0].tombstones.isEmpty, snapshot[0].segment.metadata == metadata {
+            return SegmentMerger.Result(data: snapshot[0].segment.data, remap: [Array(0..<UInt32(snapshot[0].segment.documentCount))])
         }
-        let inputs = entries.map { SegmentMerger.Input(segment: $0.segment, tombstones: $0.tombstones) }
-        if count <= Self.inlineMergeLimit {
-            return SegmentMerger.merge(inputs, metadata: metadata)
+        let inputs = snapshot.map { SegmentMerger.Input(segment: $0.segment, tombstones: $0.tombstones) }
+        if snapshot.reduce(0, { $0 + $1.liveCount }) <= inlineMergeLimit {
+            return SegmentMerger.mergeWithMapping(inputs, metadata: metadata)
         }
-        return await Self.offActor { SegmentMerger.merge(inputs, metadata: metadata) }
+        return await offActor { SegmentMerger.mergeWithMapping(inputs, metadata: metadata) }
     }
 }

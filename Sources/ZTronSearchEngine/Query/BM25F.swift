@@ -90,12 +90,22 @@ struct HardConstraints: Sendable, Hashable {
         self.filters = filters
     }
 
+    /// A filter whose record the schema cannot rebuild with `Filter.init?(key:value:)` (an escape
+    /// hatch spelling a value this build does not know) names records the engine ignores
+    /// (section 4.1), so its key gets an empty set of values: nothing satisfies it. Both
+    /// strategies compare stored records against the same sets, so they agree.
     init<Schema: SearchSchema>(_ query: SearchQuery<Schema>) {
         kinds = query.resolvedKinds.map { Set($0.map(\.rawValue)) }
         var groups: [String: Set<String>] = [:]
+        var unknownKeys: Set<String> = []
         for filter in query.resolvedFilters {
-            groups[filter.key, default: []].insert(filter.value)
+            if Schema.Filter(key: filter.key, value: filter.value) == nil {
+                unknownKeys.insert(filter.key)
+            } else {
+                groups[filter.key, default: []].insert(filter.value)
+            }
         }
+        for key in unknownKeys { groups[key] = [] }
         filters = groups
     }
 
