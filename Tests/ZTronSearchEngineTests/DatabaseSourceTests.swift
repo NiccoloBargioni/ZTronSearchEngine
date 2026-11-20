@@ -284,9 +284,10 @@ final class DatabaseSourceTests: XCTestCase {
         XCTAssertEqual(first?.languages.text, "en")
         // Per row: this row's caption is a key, resolved; it has no Italian string, so the base stands.
         XCTAssertEqual(first?.caption, "Keep moving")
-        // The other preferred languages and the shadowed base feed localizedAlt.
-        XCTAssertEqual(first?.localizedAlt, ["Frozen Harbor", "凍った港"])
-        XCTAssertEqual(first?.languages.localizedAlt, ["en", "ja"])
+        // The other preferred language feeds localizedAlt; the shadowed English base is only a
+        // fallback here, since English is not a secondary language (section 5).
+        XCTAssertEqual(first?.localizedAlt, ["凍った港"])
+        XCTAssertEqual(first?.languages.localizedAlt, ["ja"])
 
         let second = await service.document(for: "notes#2")
         XCTAssertEqual(second?.title, "Tempio Sommerso")

@@ -33,9 +33,12 @@ final class InternationalizationTests: XCTestCase {
         XCTAssertEqual(document.text, "Mappa del porto.")
         XCTAssertEqual(document.language, "it")
         XCTAssertEqual(document.languages.title, "it")
-        // The shadowed base surface stays reachable at low weight.
-        XCTAssertEqual(document.localizedAlt, ["Frozen Harbor", "Layout of the harbor."])
-        XCTAssertEqual(document.languages.localizedAlt, ["en", "en"])
+        // With no secondary language the shadowed base surface is only a fallback (section 5):
+        // it is not indexed. With English as a second installed language it feeds localizedAlt.
+        XCTAssertEqual(document.localizedAlt, [])
+        let bilingual = project(harbor, "it", secondary: ["en"])
+        XCTAssertEqual(bilingual.localizedAlt, ["Frozen Harbor", "Layout of the harbor."])
+        XCTAssertEqual(bilingual.languages.localizedAlt, ["en", "en"])
     }
 
     func testBaseWinsWhenTheLocalizationIsEmpty() {
@@ -137,7 +140,9 @@ final class InternationalizationTests: XCTestCase {
             MapItem(id: "localized", title: "Frozen Harbor", text: "x", localizations: ["it": SearchLocalization(title: "Porto Ghiacciato")]),
             MapItem(id: "base", title: "Porto Ghiacciato", text: "y", localizations: ["it": SearchLocalization(title: "Baia Calma")]),
         ].erased()
-        let italian = await TestSupport.indexedService(items, configuration: TestSupport.configuration(locale: "it"))
+        // An Italian engine with English as a second installed language, so the shadowed English
+        // base surface is indexed into localizedAlt (section 5, rule 3) and the two can compete.
+        let italian = await TestSupport.indexedService(items, configuration: TestSupport.configuration(locale: "it", secondary: .explicit(["en"])))
         let snapshot = await TestSupport.final(italian, "porto ghiacciato")
         // The localized value must beat the base value.
         XCTAssertEqual(TestSupport.ids(snapshot), ["localized", "base"])

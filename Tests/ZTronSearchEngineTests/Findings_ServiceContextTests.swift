@@ -101,10 +101,11 @@ final class Findings_ServiceContextTests: XCTestCase {
         await assertHits(second, "special", ["t0"], "a same-length text edit must not be served from the stale file")
         await assertHits(second, "martello", ["t0"], "a localization added by an update must be indexed")
         await assertHits(second, "alpha", [], "the removed keyword must not match")
-        var mac = CatalogQuery(text: "tool", filters: [.platform(.mac)])
+        // Under the Italian engine t0's title is "Martello"; its text still says "special".
+        var mac = CatalogQuery(text: "special", filters: [.platform(.mac)])
         mac.limit = 50
         await assertHits(second, mac, ["t0"], "a filter edit must not be served from the stale file")
-        var ios = CatalogQuery(text: "tool", filters: [.platform(.ios)])
+        var ios = CatalogQuery(text: "special", filters: [.platform(.ios)])
         ios.limit = 50
         await assertHits(second, ios, [], "the stale filter record must be gone")
 
@@ -465,7 +466,7 @@ final class Findings_ServiceContextTests: XCTestCase {
         let italian = await databaseService(connection, source, resolver: resolver, configuration: TestSupport.configuration(locale: "it"))
         let impostazioni = await italian.document(for: "screens#1")
         XCTAssertEqual(impostazioni?.title, "Impostazioni")
-        XCTAssertEqual(impostazioni?.localizedAlt, ["Settings"], "the shadowed base surface stays reachable")
+        XCTAssertEqual(impostazioni?.localizedAlt, [], "with no secondary language the shadowed base surface is only a fallback (section 5)")
         await assertHits(italian, "impostazioni", ["screens#1"])
     }
 

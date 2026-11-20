@@ -11,8 +11,11 @@ struct QueryClause: Sendable, Hashable {
     var allowsFuzzy: Bool
     /// Member of a required exact phrase.
     var isRequired: Bool
-    /// For a word in a script without word spacing: its character bigrams, used when the word
-    /// itself is not in the vocabulary because the indexer segmented the text differently.
+    /// For a word in a script without word spacing: the character bigrams to fall back to when
+    /// the word itself is not in the vocabulary because the indexer segmented the text
+    /// differently. A word of three or more characters falls back to its own bigrams; a word
+    /// of one character (a two-character word the query's segmenter cut in two) falls back to
+    /// the bigrams that straddle it and its unspaced neighbours, which the index always carries.
     var bigramFallback: [String]
 }
 
@@ -69,6 +72,8 @@ enum QueryParser {
             let endsWithSpace = freeText.last.map(\.isWhitespace) ?? false
             let tokens = session.tokenize(freeText, language: language)
             let words = tokens.filter { $0.kind == .word }
+            // The pairs of adjacent unspaced characters no single word covers.
+            let straddling = tokens.filter { $0.kind == .bigram }
             let lastWord = words.last
             var allIdentifiers = !words.isEmpty
             for token in tokens {
@@ -87,12 +92,20 @@ enum QueryParser {
                     if !isExact { allIdentifiers = false }
                     let allowsFuzzy = !isExact && length >= minimumFuzzyLength
                     if allowsFuzzy { parsed.longestTokenLength = max(parsed.longestTokenLength, length) }
+                    let surface = freeText[token.range]
+                    let fallback: [String]
+                    if surface.count == 1, surface.allSatisfy(ScriptClass.isUnspaced) {
+                        var seen = Set<String>()
+                        fallback = straddling.compactMap { $0.range.overlaps(token.range) && seen.insert($0.term).inserted ? $0.term : nil }
+                    } else {
+                        fallback = bigrams(of: surface, language: language, session: session)
+                    }
                     append(QueryClause(
                         term: token.term,
                         allowsPrefix: isLast && !endsWithSpace && !isExact,
                         allowsFuzzy: allowsFuzzy,
                         isRequired: false,
-                        bigramFallback: bigrams(of: freeText[token.range], language: language, session: session)
+                        bigramFallback: fallback
                     ))
                 }
             }
