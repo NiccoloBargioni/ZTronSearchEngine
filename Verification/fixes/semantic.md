@@ -570,8 +570,28 @@ real gates, on the realistic sets, on a machine whose load average passed 200 du
 (`c2-release-semantic-large.log` saw the same gates pass with cold p95 0.82 ms at load 6–10; the
 skeptic's re-measurement saw 0.45 ms). Recall is unaffected (every recall gate passes with
 margin, 0.994/0.9996 against brute force). The budgets were not widened; the latency gates are
-expected to pass on a quiet machine and only a run on the reference device settles them. A second
-release run on a quieter machine is below if one could be made before hand-off.
+expected to pass on a quiet machine and only a run on the reference device settles them.
+
+### Second release run, quieter machine (indicative)
+
+On an export of commit `c242a7c` (every fix of this report), 2026-11-20 10:26–10:30, `uptime`
+at the start `load averages: 4.44 6.58 15.86`, at the end `7.61 6.92 13.39`. Zero compiler
+warnings. `Executed 218 tests, with 0 failures (0 unexpected) in 103.392 s`, EXIT 0 (the three
+large tests ran, nothing skipped).
+
+| run | recall@10 vs INT8 / vs Float | cache-cold p50 / p95 | asserted? |
+|---|---|---|---|
+| diffuse 100k × 384 (gate) | 0.9940 / 0.9824 | 0.374 / 0.610 ms | yes, passed (budget 0.833 ms) |
+| tight 100k × 384 (gate) | 0.9996 / 0.9826 | 0.390 / 0.657 ms | yes, passed |
+| diffuse 20k × 384 (gate) | 0.9940 / 0.9851 | 0.325 / 0.430 ms | yes, passed |
+| tight 20k × 384 (gate) | 0.9999 / 0.9847 | 0.266 / 0.349 ms | yes, passed |
+| isotropic 20k, efSearch 64 (not a gate) | 0.9200 / 0.9040 | 0.387 / 0.618 ms | reported only |
+| isotropic 20k, efSearch 256 (not a gate) | 0.9978 / 0.9661 | 0.672 / 1.010 ms | reported only: 1.010 ms would have failed the old assertion and the step with it |
+| between two topics, 20k | 0.9338 (efEntry 64) vs 0.6756 (classic) | – | recall gate, passed |
+
+Vector file 38.0 MB and graph file 13.1 MB at 100k (section 15.2 budgets 40 and 20 MB). The
+recall figures are identical to the first run and to the verification's: the D169 change to the
+HNSW pruning (ties and in-degree protection) did not move recall on the realistic sets.
 
 ## D1 — the embedding model's identity is a host-supplied string
 
@@ -938,5 +958,27 @@ against `residentFootprint` once a model is available on a device.
 
 ## Final proof
 
-See the end of this file: the TSan run of the findings tests, the whole `swift test`, and the
-second release run, each with `uptime`.
+All at commit `c242a7c` (every fix) on 2026-11-20, machine load 4–9 (quiet compared with the
+day before).
+
+- `swift build` and `swift build --build-tests`: zero warnings after every step; the release
+  build of the exported tree: zero warnings.
+- The semantic target, debug: `Executed 218 tests, with 3 tests skipped and 0 failures
+  (0 unexpected)` (the 3 skipped are the large runs, on request only).
+- Thread Sanitizer on the findings tests (`swift test --sanitize=thread --filter
+  Findings_SemanticTests`, own build directory): `Executed 46 tests, with 0 failures
+  (0 unexpected) in 9.798 s`, EXIT 0, no ThreadSanitizer report; `uptime` 6.50 → 8.67. The
+  actor, the stores, the gate and the adapters are all exercised by those tests.
+- Release, `ZTRON_SEMANTIC_LARGE=1`: `Executed 218 tests, with 0 failures (0 unexpected) in
+  103.392 s`, EXIT 0, numbers in the 06 section.
+- The whole `swift test` (every target, debug, `uptime` 11.02 → 5.22), EXIT 0, zero `error:` or
+  `warning:` lines:
+  - `ZTronSearchFixturesTests`: `Executed 68 tests, with 1 test skipped and 0 failures (0 unexpected) in 34.513 s`
+  - `ZTronSearchEngineUITests`: `Executed 61 tests, with 0 failures (0 unexpected) in 7.734 s`
+  - `ZTronSearchEngineTests`: `Executed 279 tests, with 18 tests skipped and 0 failures (0 unexpected) in 276.098 s`
+  - `ZTronSearchEngineSemanticTests`: `Executed 218 tests, with 3 tests skipped and 0 failures (0 unexpected) in 44.577 s`
+
+  Every skipped test is one of the targets' own on-request runs, unchanged by this work: the
+  three `ZTRON_SEMANTIC_LARGE=1` runs, the fixtures' `ZTRON_FIXTURES_DISTRACTORS` set, core's
+  `ZTRON_TUNE_SIGNALS=1` sweep and its 17 `PerformanceTests`, which assert budgets on release
+  builds only.
