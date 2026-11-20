@@ -129,7 +129,10 @@ It writes `Samples/ios-<major>.json`. Then:
     python3 Scripts/generate_ui_assets.py --check   # exit 1 when the generated files drift from the samples
 
 The generator is the only writer of `ZTronSearchFieldMetrics+Sampled.swift` and
-`Resources/Colors.xcassets`.
+`Resources/Colors.xcassets`. The catalog holds one colorset per color and sampled iOS major
+(`searchFieldFill-18`, `searchFieldFill-26`, ...); the field resolves the colorset of the
+nearest sampled major for the OS it runs on, as it does for the metrics, so a new sample
+never changes what an already sampled version draws.
 
 ## Running the matrix
 
@@ -149,9 +152,15 @@ the build it started with, and writes under `Results/`:
 
 `Tools/summarize.py [RESULTS_DIR]` rewrites the summary: coverage per iOS version and device,
 passes per comparator with the worst numbers, the cells that could not run with the reason,
-and the failing cells. `Tools/gate.py RESULTS_DIR [--os ...] [--device ...]` exits 0 only when
-every cell of the matrix has a result and it is a pass (or not applicable); a failing cell, a
-cell that could not run and a cell that was never attempted all keep the gate closed.
+the failing cells, and the result files it could not read (it exits 1 when there are any).
+`Tools/gate.py RESULTS_DIR [--os ...] [--device ...]` exits 0 only when every cell of the
+matrix has a readable result that describes that cell and whose status is `pass`; a failing
+cell, a cell that could not run, a cell that was never attempted, a result with any other
+status, a result file that cannot be read, a `not-applicable` on a cell the specification does
+not exclude (today: any cell) and an empty selection all keep the gate closed.
+`python3 Tools/test_gate.py` and `python3 Tools/test_matrix.py` prove those rules and that a
+run which stops early never keeps an earlier run's results (every configuration starts without
+result files, and the cells it does not reach are written as not runnable).
 
 The package's own tests (comparators and host capabilities) run without the app:
 

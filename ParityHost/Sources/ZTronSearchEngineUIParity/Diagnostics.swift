@@ -51,6 +51,9 @@ enum ViewDump {
         if view.isHidden { line += " hidden" }
         if view.alpha != 1 { line += " alpha=\(view.alpha)" }
         if view.layer.cornerRadius != 0 { line += " corner=\(view.layer.cornerRadius)/\(view.layer.cornerCurve.rawValue)" }
+        if #available(iOS 26, *), view.layer.cornerRadius == 0, view.effectiveRadius(corner: .allCorners) > 0 {
+            line += " effectiveRadius=\(view.effectiveRadius(corner: .allCorners))"
+        }
         if let color = view.backgroundColor { line += " bg=\(describe(color, in: view))" }
         if view.layer.shadowOpacity > 0 {
             line += " shadow=\(view.layer.shadowOpacity)/r\(view.layer.shadowRadius)/\(view.layer.shadowOffset.width),\(view.layer.shadowOffset.height)"
@@ -99,6 +102,10 @@ enum ViewDump {
         if layer.isHidden { line += " hidden" }
         if layer.opacity != 1 { line += " opacity=\(layer.opacity)" }
         if layer.cornerRadius != 0 { line += " corner=\(layer.cornerRadius)/\(layer.cornerCurve.rawValue)" }
+        if #available(iOS 26, *), layer.cornerRadius == 0, let owner = layer.delegate as? UIView,
+           owner.effectiveRadius(corner: .allCorners) > 0 {
+            line += " effectiveRadius=\(owner.effectiveRadius(corner: .allCorners))"
+        }
         if let color = layer.backgroundColor { line += " bg=\(describe(color))" }
         if layer.borderWidth > 0 { line += " border=\(layer.borderWidth) \(layer.borderColor.map(describe) ?? "nil")" }
         if layer.shadowOpacity > 0 {

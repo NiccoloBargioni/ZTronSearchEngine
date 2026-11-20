@@ -343,7 +343,16 @@ public enum ZTronSearchColor: String, CaseIterable, Sendable {
     case placeholderText
     case clearGlyph
 
+    /// The colorset of this color for an iOS major version: `<name>-<major>`, where the major
+    /// is the nearest sampled one, the rule the metrics and behavior follow. The generator
+    /// writes one colorset per color and sampled major, so every name this returns exists.
+    public func assetName(forMajorVersion version: Int) -> String {
+        let sampled = ZTronSearchFieldMetrics.nearestSampledVersion(to: version) ?? ZTronSearchFieldMetrics.sampledColorVersions.last ?? version
+        return "\(rawValue)-\(sampled)"
+    }
+
+    /// The color sampled for the OS the process runs on.
     public var color: Color {
-        Color(rawValue, bundle: .module)
+        Color(assetName(forMajorVersion: ZTronSearchFieldMetrics.runningMajorVersion), bundle: .module)
     }
 }
