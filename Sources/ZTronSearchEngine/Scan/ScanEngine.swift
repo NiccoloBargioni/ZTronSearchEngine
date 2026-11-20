@@ -28,6 +28,8 @@ struct ScanEngine: Sendable {
     var documents: [SearchDocument] { batch.documents }
     var count: Int { batch.documents.count }
     var hasVectors: Bool { !vectorDocuments.isEmpty }
+    /// The (term, field, frequency) entries of every document: the scan's transposed postings.
+    var postingCount: Int { batch.entries.count }
 
     init(documents: [SearchDocument], embeddings: [SearchableID: [Float]] = [:], session: TokenizerSession = .threadLocal) {
         // Later duplicates replace earlier ones, as an upsert would.
@@ -95,7 +97,13 @@ struct ScanEngine: Sendable {
 
     // MARK: Lexical and fuzzy, one pass
 
-    func search(_ request: LexicalRequest, session: TokenizerSession = .threadLocal) throws -> LexicalResponse {
+    /// `checkpoint` is the cooperative cancellation check of the scoring loop (specification
+    /// section 11, rule 4); tests count its calls.
+    func search(
+        _ request: LexicalRequest,
+        session: TokenizerSession = .threadLocal,
+        checkpoint: () throws -> Void = { try Task.checkCancellation() }
+    ) throws -> LexicalResponse {
         var response = LexicalResponse()
         response.phrases = request.parsed.phrases
         let documentCount = count
@@ -146,7 +154,7 @@ struct ScanEngine: Sendable {
             var entry = 0
             for document in 0..<documentCount {
                 let end = Int(batch.documentEnds[document])
-                if document % 256 == 0 { try Task.checkCancellation() }
+                if document % 256 == 0 { try checkpoint() }
                 if constrained && !allows(document, request.constraints) {
                     entry = end
                     continue
