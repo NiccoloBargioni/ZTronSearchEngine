@@ -641,3 +641,241 @@ at the wrong parent; the manifest's `ZTRON_ASSETKIT_PATH` override names the sib
   (load avg 84-461): `Findings_ChatTests` `Executed 13 tests, with 0 failures (0 unexpected) in 6.490 seconds`,
   `Findings_ChatModelTests` `Executed 3 tests, with 0 failures (0 unexpected) in 0.899 seconds`, and no
   `WARNING: ThreadSanitizer` in the log.
+
+# Two-lens verification of 2026-11-20: the chat entries
+
+Source: `Verification/TWO_LENS_VERIFICATION_2026-11-20.md`; the 20 entries whose primary file is the chat layer are
+listed in `Verification/fixes/new-findings/chat.md`. D43 is not on that list (its primary file is the MLX adapter's
+descriptor) but the comparison it faults is core's gate, so its core side is done here too. Nothing from the report's
+"Refuted findings" table was chased.
+
+**Probes against the branch first.** The finder probes of units A14, A13, B6 and A11 (`..._probes/sandboxes/<unit>/pkg/Tests/...`)
+were copied into the worktree's test targets unchanged, built, and run in one invocation (load avg 24-67; log kept in the
+scratchpad): 40 of 46 passed on the branch, which is what the earlier fixes predicted. The six that still failed named the
+work left: `Probe_find_A11_Chat.testProbe_find_A11_consentStatePublishesNoDownloadSize` (D70),
+`Probe_find_A14_ChatGate.test_Probe_find_A14_B2_*` (D74, asserting the non-retryable `.device`; see D74 below),
+`..._A14_D_*` (D77), `..._A14_F_*` (D43), `..._A14_G_*` (D78),
+`Probe_find_B6_ChatServiceTests.testProbe_find_B6_aGenerationFailureDropsHeldTextAndTheExchange` (D240),
+`Probe_find_B6_ChatModelTests.testProbe_find_B6_aDiscardedChatModelLeavesItsSessionInTheService` (D244),
+`...aMemoryWarningMidAnswerLooksLikeACompleteAnswer` (D241), and `Probe_find_B6_CitationTests.testProbe_find_B6_otherRenderableIDsTheParserCannotReadBack`
+(ids containing `[`, `]`, edge whitespace or 158 characters: not an entry on my list; noted below). The crash-gated
+`testProbe_find_B6_infiniteIdleUnloadTraps`, run alone with `PROBE_B6_CRASH=1`, killed the process (D165). The copies were
+then removed; the D-tests below are adaptations of those probes, one method per entry, in
+`Tests/ZTronSearchEngineTests/Findings_TwoLens_ChatTests.swift` and `Tests/ZTronSearchEngineUITests/Findings_TwoLens_ChatModelTests.swift`.
+
+## Second table
+
+Every D-test was run on the branch before the new fixes (with the inert API they need: `ChatError.interrupted` declared,
+`ChatService.asset`/`sessionCount`, `ZTronChatModel.downloadSize`, the fake hooks) and after them. "no" in "failed
+before?" means the entry was already fixed on this branch; the report's probes show it failing on the audited code.
+
+| D-id | severity | lens | test | failed before? | status |
+|---|---|---|---|---|---|
+| D1 | high | both | `Findings_TwoLens_ChatTests/test_D1_anInterruptedFirstCalibrationLeavesNoVerdict` | no (A14 A1/A2, B6-1/2/3 pass on the branch) | covered by C1-s05-chat-01 |
+| D7 | high | both | `.../test_D7_unspacedSourcesAreCutToTheLimitNotDropped` | no (B6-16, A13 cjk probes pass) | covered by report #17 (C1-s05-chat-06) |
+| D37 | high | A | `.../test_D37_theLastObserverLeavingNeverCancelsTheDownload`; `Findings_TwoLens_ChatModelTests/test_D37_reappearingDuringADownloadKeepsTheDownload` | no (A14-C 0/10 cancelled, A13 service and UI probes pass) | covered by C1-s05-chat-04 (+ C1-s05-chat-02) |
+| D11 | medium | both | `.../test_D11_idsThatContainColonsAreCitedAndTheMarkerNeverLeaks` | no | covered by report #9 (C1-s05-chat-07) |
+| D12 | medium | both | `.../test_D12_anUnloadDuringTheLoadIsHonoured` | no (A13 memory-warning-during-load, B6-6/6b pass) | covered by C2-m02-query-service-06 |
+| D13 | medium | both | `.../test_D13_theRenderedPromptAlwaysLeavesTheFullReplyBudget` | no (A13 budget, A14-E/E2, B6-8 pass) | covered by report #8 (C1-s05-chat-05) |
+| D14 | medium | both | `.../test_D14_aPrepareDuringTheUnwindOfACancelledPreparationIsServed` | yes: load path, weights not loaded after the joined prepare (`loadCalls 1`); fetch path, second stream ended on `.downloading(300)` with no resume (`resumeOffsets [0]`) | fixed |
+| D15 | medium | both | `.../test_D15_theCalibrationRequestUsesFixedOptionsNotTheHosts` | no (A14-B1, B6-4 pass) | covered by C1-s05-chat-01 step 6, now proven |
+| D164 | medium | B | `.../test_D164_aPrepareDuringALazyLoadJoinsItInsteadOfLoadingAgain` | no (B6-5, 5b, 5c pass) | covered by C2-m02-query-service-06 |
+| D165 | medium | B | `.../test_D165_anInfiniteIdleUnloadMeansNever` | crash, run alone (`xctest ... exited with unexpected signal code 5`) | fixed |
+| D43 (core side; not on the list) | medium | A | `.../test_D43_theMemoryFloorIsComparedInWholeGigabytes` | yes (`gate() == .unavailable(.device)` for 5,928,000,000 bytes) | fixed in core; MLX owner: nothing required |
+| D70 | low | A | `Findings_TwoLens_ChatModelTests/test_D70_theDownloadSizeIsPublishedBeforeTheFirstFetch` | probe A11 failed on the branch; the D-test is the API itself | fixed |
+| D74 | low | A | `.../test_D74_aOneTokenOrBunchedReplyIsNoVerdict` | yes, bunched case (`true` persisted from one delta reporting 64 tokens) | fixed; one-token case covered by C1-s05-chat-09 |
+| D77 | low | A | `.../test_D77_theDiskCheckAlsoRunsAfterAFailedAvailability` | yes (fetch started with 1 byte free) | fixed |
+| D78 | low | A | `.../test_D78_onOverridesTheDiskCriterionOfTheGate` | yes (`.insufficientDisk` under `.on`) | fixed |
+| D239 | low | B | `.../test_D239_cancellingATurnDuringItsLazyLoadDoesNotPoisonLaterSends` | no (B6-20 passes) | covered by C2-m02-query-service-06 and report #19 |
+| D240 | low | B | `.../test_D240_aGenerationFailureKeepsHeldTextAndTheExchange` | yes (`"Step "` for `"Step [1 of 3"`; history empty) | fixed |
+| D241 | low | B | `.../test_D241_aTurnCutByTheServiceEndsWithInterrupted`; `Findings_TwoLens_ChatModelTests/test_D241_aMemoryWarningMidAnswerIsReportedAsInterrupted` | yes (`CancellationError`; `lastError` nil) | fixed |
+| D242 | low | B | `.../test_D242_aTurnWaitingForADownloadCanBeCancelled` | no (B6-12 passes) | covered by report #19 (C1-s05-chat-12) |
+| D243 | low | B | `.../test_D243_droppingTheFacadeReleasesServicesProviderAndRuntime` | no (B6-11 passes) | covered by C2-m02-query-service-15 |
+| D244 | low | B | `Findings_TwoLens_ChatModelTests/test_D244_aReleasedModelEndsItsSessionAndRacingFirstSendsLeaveOne` | yes (3 sessions open after release; 5 after two racing first sends) | fixed |
+
+After the fixes (load avg 3.7-42): `swift test --filter 'Findings_TwoLens_ChatTests|Findings_TwoLens_ChatModelTests'` ->
+all 23 methods `passed`; `Findings_TwoLens_ChatTests` `Executed 19 tests, with 0 failures (0 unexpected) in 20.630 seconds`,
+`Findings_TwoLens_ChatModelTests` 4 tests, 0 failures (D37 4.4 s, D70, D241, D244). `test_D165_anInfiniteIdleUnloadMeansNever`
+`passed (0.409 seconds)` where it had killed the process.
+
+Whole targets after the fixes (load avg 3.7-30): `swift test --filter ZTronSearchEngineTests` ->
+`Executed 311 tests, with 18 tests skipped and 0 failures (0 unexpected) in 277.958 (277.989) seconds` (the 18 skips are the
+pre-existing device-only performance cases); `swift test --filter ZTronSearchEngineUITests` -> `Executed 68 tests, with 0
+failures (0 unexpected) in 12.609 (12.616) seconds`; `swift test --filter ZTronSearchFixturesTests` -> `Executed 68 tests,
+with 1 test skipped and 0 failures (0 unexpected) in 31.821 (31.830) seconds`. `swift build --build-tests`: no warning.
+
+Thread Sanitizer (load avg 8-30), `swift test --sanitize=thread --filter 'Findings_TwoLens_ChatTests|Findings_TwoLens_ChatModelTests|Findings_ChatTests|Findings_ChatModelTests'`,
+a full sanitized rebuild: core bundle `Executed 32 tests, with 0 failures (0 unexpected) in 29.918 seconds` (13 + 19), UI
+bundle `Executed 7 tests, with 0 failures (0 unexpected) in 5.922 seconds` (3 + 4), and no `WARNING: ThreadSanitizer` in the log.
+
+Adapters (load avg 3.7-21, after the fixes; both recompiled the changed core module, checked by the module's timestamp):
+`cd Adapters/ZTronSearchEngineAssetKit && ZTRON_ASSETKIT_PATH=/Users/admin/Documents/ZTronAssetKit swift build` ->
+`Build complete! (3,95 s)`, no diagnostics; `cd Adapters/ZTronSearchEngineMLX && swift build` -> `Build complete! (4,04 s)`,
+the only line besides the usual mlx-swift Metal header warnings being SwiftPM's own
+`warning: missing creator for mutated node: (.../mlx-swift_Cmlx.bundle/Contents/MacOS)`, a build-system note about
+mlx-swift's resource bundle, not from our sources.
+
+## New code, entry by entry
+
+### D14: a prepare during the unwind of a cancelled preparation
+
+**Before** (load avg 8-40): `test_D14_...` failed on both paths:
+
+```
+Findings_TwoLens_ChatTests.swift:428: XCTAssertTrue failed - the prepare that joined a dying preparation must still end with the weights loaded: [.loading, .ready]
+Findings_TwoLens_ChatTests.swift:430: XCTAssertEqual failed: ("1") is not equal to ("2") - the overtaken load was released and a fresh one served the new prepare
+Findings_TwoLens_ChatTests.swift:440: XCTAssertEqual failed: ("Optional(.downloading(bytes: 300, of: 1000))") is not equal to ("Optional(.ready)") - cancel then prepare at once: the download resumes and the stream ends on ready
+Findings_TwoLens_ChatTests.swift:442: XCTAssertEqual failed: ("[0]") is not equal to ("[0, 300]")
+```
+
+On this branch nothing cancels a preparation but `cancelPreparation()`, `unload()` during a load and `deinit`, so the
+report's race (removeObserver cancelling and a re-prepare attaching) was already gone (B6-22: 0 of 40 stranded, A14-C:
+0 of 10). What remained is the same shape through the explicit API: a `prepare()` that lands while the cancelled
+preparation unwinds attached to it, got no terminal state on the fetch path, and on the load path was told `.ready` (on
+disk) without the weights being loaded.
+
+**Steps.**
+1. `ChatService.swift`: a `pendingRestart: DownloadPolicy?`. In `prepare()`, when the running preparation `isCancelled`,
+   register the observer and remember the policy (first one wins) instead of yielding the dying preparation's readiness.
+2. `runPreparation`'s `defer`: after clearing `preparation`, if a restart is pending and observers remain, start a new
+   preparation under that policy and keep the observers for it; otherwise finish them as before. Preparation waiters are
+   resumed either way; `awaitPreparation` loops while a preparation exists, so a waiting turn waits for the restart.
+3. Test: deterministic on the load path with the fake's `setLoadIgnoresCancellation(true)` (a load that cannot be
+   aborted unwinds for 0.3 s, as MLX's does); on the fetch path `cancelPreparation()` then `prepare()` at once, which
+   attached to the dying preparation in the run above.
+
+**Files:** `Sources/ZTronSearchEngine/Chat/ChatService.swift`, `Sources/ZTronSearchFixtures/FakeChatBoundaries.swift`.
+
+### D165: `idleUnload = .infinity` means never
+
+**Before:** the test process crashed (`xctest ... exited with unexpected signal code 5`; the probe printed
+`Fatal error: Double value cannot be converted to UInt64 because it is either infinite or NaN`).
+
+**Steps.**
+1. `ChatService.armIdleTimer`: `guard idle.isFinite, idle > 0, idle * 1_000_000_000 <= Double(Int64.max)` before the
+   conversion; anything else means never.
+2. `ChatBoundary.swift`, `ChatConfiguration.idleUnload` doc: zero, negative or `.infinity` means never.
+3. Test: `.infinity` and `1e12` both prepare, answer a message and never unload.
+
+**Files:** `ChatService.swift`, `ChatBoundary.swift`.
+
+### D43 (core side): the memory floor is compared in whole gigabytes
+
+**Before:** `gate()` answered `.unavailable(.device)` for a device reporting 5,928,000,000 bytes (a 6 GB iPhone, scaled
+from the 4 GB fixture of `RerankCalibrationGateTests`, 3,952,000,000 bytes) against the 6 x 1024^3 floor.
+
+**Steps.**
+1. `ChatService.gateFailure`: compare `ChatDeviceProfile.wholeGigabytes(device.physicalMemory)` with
+   `wholeGigabytes(descriptor.minimumPhysicalMemory)`, rounding to the nearest gigabyte as `RerankCalibrationGate.wholeGigabytes`
+   does. A 6 GiB floor now admits anything reported above 5.5 GiB; a 4 GB device (3.68 GiB, rounds to 4) stays refused.
+2. `ChatBoundary.swift`, `LanguageModelDescriptor.minimumPhysicalMemory` doc: compared in whole gigabytes.
+3. The MLX adapter's floor (`MLXLanguageModel.minimumPhysicalMemory = 6 x 1024^3`) needs no change for this; the adapter
+   owner may still prefer a measured byte value. Not executed on a real 6 GB device (none here), as the report says.
+
+**Files:** `ChatService.swift`, `ChatBoundary.swift`.
+
+### D70: the download size before the first fetch
+
+**Before:** the A11 probe listed everything the model publishes in the consent state and found nothing carrying
+`asset.totalBytes`.
+
+**Steps.**
+1. `ChatService.swift`: `public nonisolated var asset: ModelAsset` (the descriptor's asset; `totalBytes` is the size).
+2. `ZTronChatModel.swift`: `public let downloadSize: Int64?`, `chat?.asset.totalBytes` at init, `nil` without a service.
+   A constant, since the asset never changes for a model; the readiness card reads it with `readiness`.
+
+**Files:** `ChatService.swift`, `ZTronChatModel.swift`.
+
+### D74: bunched deltas measure no decode rate
+
+**Before:** `Findings_TwoLens_ChatTests.swift:560: XCTAssertNotEqual failed: ("Optional(.ready)") is equal to ("Optional(.ready)") - 64 tokens in one delta give no decode window`,
+`:562: ["chat-calibration|...": true]`. C1-s05-chat-09 had required two *generated* tokens, but `.usage` may report 64
+for a single delta: the rate was then 63 tokens over microseconds.
+
+**Steps.**
+1. `ChatService.calibrate`: a verdict also needs at least two deltas (`pieces >= 2`); otherwise the run is
+   inconclusive, nothing persisted, retryable `.unavailable(.loadFailed)`.
+2. `FakeLanguageModel.setReportedGeneratedTokens(_:)` to script a runtime that reports more tokens than deltas.
+3. The probe's one-token case asserted the non-retryable `.unavailable(.device)`; this branch answers the retryable
+   `.loadFailed` on purpose (section 10 of the first report: an unmeasured device is not a measured failure), and the
+   D-test asserts "not ready, nothing persisted, retryable".
+
+**Files:** `ChatService.swift`, `FakeChatBoundaries.swift`.
+
+### D77 and D78: the disk criterion runs after a failed availability, and `.on` skips it
+
+**Before:** D77 `("1") is not equal to ("0") - a download started with 1 byte free` for a provider reporting
+`.failed(.offline)`; D78 `.unavailable(.insufficientDisk)` under `.on` with 1 byte free.
+
+**Steps.**
+1. `ChatService.runPreparation`: the check runs for every availability that starts a download (`.missing` and
+   `.failed`), not when a running fetch is only attached to (`.downloading`), and only under `.auto`: the spec lists free
+   disk among the gate's criteria and says `.on` and `.off` override the gate.
+2. `ChatBoundary.swift`, `ChatAvailability.on` doc: OS, memory, free disk and calibration alike.
+3. `FakeModelAssetProvider.setAvailabilityOverride(_:)` to report `.failed(.offline)`.
+4. Existing tests moved to `.auto`, where the disk criterion now lives: `ChatTests.testFreeDiskMustBeTwiceTheAssetBeforeADownloadStarts`
+   and `Findings_ChatTests.test_C1_s05_chat_11_hugeByteCountsNeverTrap` (same assertions, the gate they test is the
+   `.auto` gate).
+
+**Files:** `ChatService.swift`, `ChatBoundary.swift`, `FakeChatBoundaries.swift`, `ChatTests.swift`, `Findings_ChatTests.swift`.
+
+### D240: a generation failure keeps the held text and the exchange
+
+**Before:** `("Step ") is not equal to ("Step [1 of 3") - generated text must not vanish`; `("[]") is not equal to ("[user, assistant]")`.
+
+**Steps.**
+1. `ChatService.runTurn`, the generic catch: `forward(parser.finish())` and `remember()` before throwing
+   `generationFailed`, as the success and cancellation paths do.
+
+**Files:** `ChatService.swift`.
+
+### D241: a turn the service cuts short ends with `ChatError.interrupted`
+
+**Before:** core `("nil") is not equal to ("Optional(ChatError.interrupted)") - cut by unload(): Optional(Swift.CancellationError())`
+and the same for the memory warning; UI `lastError` nil after the warning.
+
+**Steps.**
+1. `ChatService.swift`: `ChatError.interrupted` (documented: the service unloaded the model while the turn ran; what was
+   generated stays; a host cancel stays `CancellationError`).
+2. `Session.interruptedTurn`; `unload()` marks the turn in flight of every session before cancelling its task.
+3. `send()`'s task maps a `CancellationError` of a marked turn to `.interrupted` (`ending(of:in:)`), once.
+4. `ZTronChatModel` already sets `lastError` for any `ChatError`, so the UI needed no change beyond the case.
+5. Compatibility: a new case of a public enum. No adapter and no code in this repository switches exhaustively over
+   `ChatError` (the UI uses `if case`); a host that does will get a compile error naming the new case, which is the
+   one non-defaulted addition of this round and is listed under "Boundary changes".
+
+**Files:** `ChatService.swift`.
+
+### D244: a released model ends its session; racing first sends leave one
+
+**Before:** `a discarded model's session is ended; sessions still open: 3`; `racing first sends left 5 sessions open`.
+
+**Steps.**
+1. `ZTronChatModel.deinit`: `Task { await chat.endSession(session) }` for the session the model created.
+2. `sessionID(in:)`: the loser of two racing first sends ends the session it created and uses the winner's.
+3. `ChatService.sessionCount` (public, additive) and `ZTronChatModel.sessionID` (internal) make the count observable.
+
+**Files:** `ZTronChatModel.swift`, `ChatService.swift`.
+
+### Noted, not chased
+
+- `Probe_find_B6_CitationTests.testProbe_find_B6_otherRenderableIDsTheParserCannotReadBack` (ids containing `]` or `[`,
+  edge whitespace, or longer than 158 characters) fails on the branch and is not one of the 20 entries. Such ids cannot be
+  written as `[kind:id]` and read back by any bracket grammar; the parser now reports `[tip:a]b]` as `.unknown("a")` plus
+  text, trims edge whitespace, and abandons brackets longer than 160 characters. If an entry exists for it, the fix belongs
+  with the id strategies (escape or forbid these characters in `.verbatim`/`.prefixed` ids), not the parser alone.
+
+## Boundary changes of this round
+
+| change | kind | compatibility |
+|---|---|---|
+| `ChatError.interrupted` | new enum case | source-compatible for `if case`/`catch` users; an exhaustive `switch` over `ChatError` in a host gets a compile error naming the case. No adapter uses `ChatError`. |
+| `ChatService.asset: ModelAsset` (nonisolated) | new public property | additive |
+| `ChatService.sessionCount: Int` | new public property | additive |
+| `ZTronChatModel.downloadSize: Int64?` | new public constant | additive |
+| `LanguageModelDescriptor.minimumPhysicalMemory` | same signature; now compared in whole gigabytes by the gate | a 6 GiB floor admits devices reporting more than 5.5 GiB; adapters compile unchanged |
+| `ChatAvailability.on` | same; the disk criterion is now skipped with the rest of the gate | documented |
+| `ChatConfiguration.idleUnload` | same; `.infinity`, zero and negatives mean never | documented |
+| `FakeLanguageModel.setLoadIgnoresCancellation`, `setReportedGeneratedTokens`; `FakeModelAssetProvider.setAvailabilityOverride` | new fixture hooks | additive |
+
+`ModelAssetProviding`, `LocalLanguageModel`, `ChatTemplateOverhead.conservative` and every initializer are unchanged.
