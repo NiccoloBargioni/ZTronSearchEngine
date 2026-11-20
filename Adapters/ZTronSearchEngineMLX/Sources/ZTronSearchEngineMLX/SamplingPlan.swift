@@ -179,4 +179,30 @@ public struct SamplingPlan: Sendable, Hashable {
     public func tokenBudget(promptTokens: Int, contextWindow: Int) -> Int {
         max(0, min(maxNewTokens, contextWindow - promptTokens))
     }
+
+    // MARK: - What MLX takes
+
+    /// ``temperature`` as MLX samples with it: narrowed to `Float`, then made safe. A value too
+    /// large for `Float` becomes the largest finite one, so the scaled logits stay numbers and
+    /// sampling is near uniform, as such a temperature means. A positive value too small for
+    /// `Float` to invert, the subnormal range included, becomes 0: greedy decoding, which is what
+    /// such a temperature means, where MLX would otherwise scale the logits by infinity and pick
+    /// token 0 every time.
+    public var mlxTemperature: Float {
+        let narrowed = Float(temperature)
+        guard narrowed.isFinite else { return .greatestFiniteMagnitude }
+        guard narrowed > 0 else { return 0 }
+        guard narrowed >= .leastNormalMagnitude, (1 / narrowed).isFinite else { return 0 }
+        return narrowed
+    }
+
+    /// ``topP`` as MLX samples with it: narrowed to `Float`, then kept where the sampler reads a
+    /// nucleus. Below `Float.ulpOfOne` the complement `1 - topP` is 1 in `Float` and the nucleus
+    /// would be empty, so such a value becomes `Float.ulpOfOne`, the smallest nucleus: the most
+    /// likely token. 1 or more switches nucleus sampling off, as in ``topP``.
+    public var mlxTopP: Float {
+        let narrowed = Float(topP)
+        guard narrowed < 1 else { return 1 }
+        return max(narrowed, .ulpOfOne)
+    }
 }

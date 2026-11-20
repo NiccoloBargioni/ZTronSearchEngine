@@ -80,17 +80,20 @@ struct ModelDirectory: Sendable, Hashable {
     ///
     /// Newer conversions keep the template in its own file, so the order is the one Hugging Face
     /// tooling applies: `chat_template.jinja`, then `chat_template.json`, then the `chat_template`
-    /// key of `tokenizer_config.json`. The last one may be a string or a list of named templates
-    /// and is returned untouched.
+    /// key of `tokenizer_config.json`. One rule applies to every source: a string template must
+    /// hold a character that is not whitespace, and a list of named templates must hold a
+    /// `default` entry with such a string, the entry swift-transformers renders when no tools are
+    /// passed. A template file that is present is the template: a blank one is a broken asset,
+    /// not a reason to fall back. The list is returned untouched for the tokenizer library.
     ///
-    /// - Returns: `nil` when the asset ships no template.
+    /// - Returns: `nil` when the asset ships no usable template.
     static func chatTemplate(in directory: URL, tokenizerConfig: NSDictionary) throws -> Any? {
         let fileManager = FileManager.default
 
         let jinjaURL = directory.appendingPathComponent(chatTemplateJinjaFile)
         if fileManager.fileExists(atPath: jinjaURL.path) {
             do {
-                return try String(contentsOf: jinjaURL, encoding: .utf8)
+                return usableTemplate(try String(contentsOf: jinjaURL, encoding: .utf8))
             } catch {
                 throw MLXLanguageModelError.invalidTokenizer("\(chatTemplateJinjaFile): \(error.localizedDescription)")
             }
@@ -99,17 +102,35 @@ struct ModelDirectory: Sendable, Hashable {
         if fileManager.fileExists(atPath: directory.appendingPathComponent(chatTemplateJSONFile).path) {
             let object = try jsonObject(named: chatTemplateJSONFile, in: directory)
             if let template = object["chat_template"] as? String {
-                return template
+                return usableTemplate(template)
             }
         }
 
         switch tokenizerConfig["chat_template"] {
-        case let template as String where !template.isEmpty:
-            return template
-        case let templates as [Any] where !templates.isEmpty:
-            return templates
+        case let template as String:
+            return usableTemplate(template)
+        case let templates as [Any]:
+            return hasUsableDefault(templates) ? templates : nil
         default:
             return nil
+        }
+    }
+
+    /// `template` when it holds a character that is not whitespace; `nil` for a blank string,
+    /// which no renderer can use.
+    static func usableTemplate(_ template: String) -> String? {
+        template.contains { !$0.isWhitespace } ? template : nil
+    }
+
+    /// Whether a list of named templates holds a `default` entry whose `template` is a usable
+    /// string: the entry the tokenizer library renders when the request passes no tools.
+    static func hasUsableDefault(_ templates: [Any]) -> Bool {
+        templates.contains { entry in
+            guard let entry = entry as? [String: Any],
+                  entry["name"] as? String == "default",
+                  let template = entry["template"] as? String
+            else { return false }
+            return usableTemplate(template) != nil
         }
     }
 }

@@ -43,7 +43,11 @@ Notes:
 - mlx-swift-lm 3.32.3 requires mlx-swift `0.32.3 ..< 0.33.0`. mlx-swift 0.33.0 exists and does
   not resolve with it.
 - mlx-swift-lm 3.x no longer ships a tokenizer; the client brings one. This package uses the
-  tokenizer of swift-transformers and adapts it in `LocalTokenizer.swift`. That brings these
+  tokenizer of swift-transformers and adapts it in `LocalTokenizer.swift`. That is one more
+  remote package than the specification's section 2 table lists for this package (core,
+  mlx-swift, mlx-swift-lm): a tokenizer and a Jinja renderer have to come from somewhere, and
+  vendoring them would be a new component rather than a dependency; the table should name it.
+  swift-transformers brings these
   transitive packages: swift-jinja 3.1.0, swift-huggingface 1.0.0, swift-collections 1.7.6,
   swift-crypto 4.5.2, swift-asn1 1.7.4, yyjson 0.13.0, EventSource 1.6.0. swift-numerics 1.1.1
   comes with mlx-swift. swift-syntax 603.0.2 is resolved for a macro target of mlx-swift-lm that
@@ -84,13 +88,18 @@ let engine = ZTronSearch(
 ```
 
 `runtime.descriptor` is what the device gate reads: the asset, a 4,096-token working window,
-6 GB of physical memory (`6 * 1024^3` bytes), the OS floor, and the chat template's token
+the physical memory of a device sold with 6 GB, the OS floor, and the chat template's token
 overhead (`MLXLanguageModel.chatMLTemplateOverhead`: 5 tokens per message and 7 per prompt,
 measured with Qwen3's tokenizer and template), which core's prompt budget adds to the message
-contents. The floor is iOS 17.0 in an iOS build and macOS 14.0 in a macOS build, because the
-gate compares it with the version the process runs on and a Mac reports its macOS version. Core then drives the runtime through the boundary
-alone: `load(from:)` with the directory the asset provider reports as available,
-`countTokens(_:)`, `generate(_:)`, `unload()`.
+contents. The memory floor is a byte count the gate compares with `ProcessInfo.physicalMemory`,
+and iOS reports less than the marketed size (the repository's fixtures record 3,952,000,000
+bytes for a device sold as 4 GB; a 6 GB one reports about 5.5-5.9 × 10⁹), so the floor is
+4.5 GiB (`MLXLanguageModel.minimumPhysicalMemory`, 4,831,838,208 bytes): the midpoint between
+what 4 GB and 6 GB devices report, which admits every 6 GB device and no 4 GB one. The OS floor
+is iOS 17.0 in an iOS build and macOS 14.0 in a macOS build, because the gate compares it with
+the version the process runs on and a Mac reports its macOS version. Core then drives the
+runtime through the boundary alone: `load(from:)` with the directory the asset provider reports
+as available, `countTokens(_:)`, `generate(_:)`, `unload()`.
 
 ## How the runtime behaves
 
@@ -108,7 +117,11 @@ the same instance wait behind it. mlx-swift-lm reads the weight files on a globa
 
 **Chat template.** Messages are rendered with the template of the asset (the `chat_template` of
 `tokenizer_config.json`, or `chat_template.jinja` / `chat_template.json` when the asset has one).
-No template is written by hand anywhere. A directory without a template does not load.
+No template is written by hand anywhere. A directory without a usable template does not load,
+and that is decided before the weights are read: a template string must hold a character that is
+not whitespace, a list of named templates must hold a `default` entry with such a string (the
+one the tokenizer library renders when no tools are passed), and a template file that is present
+is the template, so a blank one is a broken asset rather than a reason to fall back.
 
 **Thinking.** The template receives `enable_thinking`, `false` unless `options.thinking` is set.
 With `false`, Qwen3's template closes an empty think block in the prompt and the model answers
@@ -125,7 +138,10 @@ throwing.
 **Sampling.** Defaults are temperature 0.7, top-p 0.8 and at most 512 new tokens. The asset's
 `generation_config.json` wins over those defaults when it is present, and an explicit request
 option wins over both: `temperature` and `topP` are optional in `GenerationOptions`, and `nil`
-means the request leaves the choice to the asset and the defaults. `top_k` and `repetition_penalty` come
+means the request leaves the choice to the asset and the defaults. MLX samples with `Float`
+values, so the plan narrows them and then makes them safe (`SamplingPlan.mlxTemperature`,
+`mlxTopP`): a temperature `Float` cannot invert is greedy, one it cannot hold is the largest
+finite one, and a top-p below `Float.ulpOfOne` is raised to it. `top_k` and `repetition_penalty` come
 from the asset alone. `maxNewTokens` is the caller's budget: the asset can lower the default but
 never raise it. That is a deliberate reading of section 14.2's "the asset's
 `generation_config.json` wins when present": the budget is the room the chat service reserved
@@ -176,7 +192,9 @@ other callers.
 **Token counts.** `countTokens(_:)` uses the model's tokenizer. After `unload()` the tokenizer
 alone is loaded again from the last directory on first use, so counts stay exact between an idle
 unload and the next load. Before the first successful load there is no tokenizer; the result is
-then the number of UTF-8 bytes, an upper bound for a byte-level tokenizer, not a count.
+then the number of UTF-8 bytes of the text's NFC form, an upper bound for a byte-level BPE
+tokenizer that normalizes to NFC first, as Qwen3's does (NFC expands some code points, so the
+text's own byte count would not be one), not a count.
 
 **MLX buffer cache.** `load` sets MLX's process-wide buffer cache limit to 32 MB
 (`Tuning.bufferCacheLimit`; `nil` leaves MLX's setting alone). MLX's default lets the cache grow
@@ -197,8 +215,11 @@ token that shows no text (a think block the model opens anyway, a held-back `<`,
 character) counts where it belongs. `ChatCalibration.measure(_:)` does the same for any
 `LocalLanguageModel` through the boundary alone, where the first `.delta` stands for the first
 token and `.finished` for the last: exact when the first token is visible, which the request
-below makes the normal case. Core cannot import this package, so here is the request for core
-to issue itself:
+below makes the normal case. Core cannot import this package: its device gate issues a request
+of its own (`ChatService.calibrationRequest()`: a repeated sentence of at least 512 tokens by
+`countTokens`, the same instruction and the same options as below) and measures through the
+boundary, so the two measurements agree on the request and differ only in the instant a token
+is observed. The request, for either side to issue:
 
 - One `user` message whose text has at least 512 tokens by `countTokens` (grow a passage word by
   word until the count reaches 512) and ends with an instruction that asks for a long answer.
@@ -279,8 +300,13 @@ blob ids next to the two pinned SHA-256s. To check a local copy of the files the
 try Qwen3Asset.pinnedManifest.verify(contentsOf: directory)   // sizes, SHA-256s and blob ids of the bytes
 ```
 
-The integration test `testDirectoryIsThePinnedRevision` hashes the copy the same way and prints
-the complete manifest.
+Sizes and digests follow symbolic links (`ModelFileDigest` reads the file a link points to and
+takes its size from the opened file), so a Hugging Face cache snapshot and the directory the
+asset provider produces, which hold one link per file, verify like copies; the pin script does
+the same. The integration test `testDirectoryIsThePinnedRevision` hashes the copy the same way
+and prints the complete manifest. A manifest's sizes must also add up to a total the free-disk
+rule can double: `validate()` refuses a sum that overflows or exceeds half of `Int64.max`, and
+`totalBytes` saturates instead of trapping on a manifest that was not validated.
 
 ## Tests
 

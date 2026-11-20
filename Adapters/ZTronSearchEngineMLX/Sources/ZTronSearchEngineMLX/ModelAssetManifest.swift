@@ -53,6 +53,10 @@ public struct ModelAssetManifest: Sendable, Hashable, Codable {
         case duplicateFile(String)
         /// A byte count is negative.
         case invalidByteCount(file: String)
+        /// The byte counts add up past what the free-disk rule can double (specification
+        /// section 14.4 asks for twice the total): their sum overflows `Int64` or exceeds
+        /// `Int64.max / 2`.
+        case invalidByteTotal
         /// A checksum is not lowercase hexadecimal of the right length.
         case malformedChecksum(file: String)
         /// These files have no SHA-256 yet.
@@ -107,9 +111,13 @@ public struct ModelAssetManifest: Sendable, Hashable, Codable {
         return try encoder.encode(self)
     }
 
-    /// Sum of the byte counts.
+    /// Sum of the byte counts. It saturates at `Int64.max` instead of trapping on counts that
+    /// ``validate()`` would refuse, and counts a negative size as zero.
     public var totalBytes: Int64 {
-        files.reduce(0) { $0 + $1.byteCount }
+        files.reduce(Int64(0)) { total, file in
+            let (sum, overflow) = total.addingReportingOverflow(max(0, file.byteCount))
+            return overflow ? Int64.max : sum
+        }
     }
 
     /// Names of the files that have no SHA-256 yet.
@@ -123,7 +131,7 @@ public struct ModelAssetManifest: Sendable, Hashable, Codable {
     }
 
     /// Checks the manifest's own consistency: a pinned revision, at least one file, no duplicate,
-    /// no negative size, well-formed checksums.
+    /// no negative size, a total the free-disk rule can double, well-formed checksums.
     public func validate() throws {
         let moving: Set<String> = ["", "main", "master", "head", "latest"]
         guard !moving.contains(revision.lowercased()) else {
@@ -133,6 +141,7 @@ public struct ModelAssetManifest: Sendable, Hashable, Codable {
             throw ManifestError.noFiles
         }
         var seen = Set<String>()
+        var total: Int64 = 0
         for file in files {
             guard seen.insert(file.name).inserted else {
                 throw ManifestError.duplicateFile(file.name)
@@ -140,6 +149,13 @@ public struct ModelAssetManifest: Sendable, Hashable, Codable {
             guard file.byteCount >= 0 else {
                 throw ManifestError.invalidByteCount(file: file.name)
             }
+            // Core checks for twice the total before a download; the total and its double must
+            // both be representable.
+            let (sum, overflow) = total.addingReportingOverflow(file.byteCount)
+            guard !overflow, sum <= Int64.max / 2 else {
+                throw ManifestError.invalidByteTotal
+            }
+            total = sum
             if let sha256 = file.sha256, !Self.isLowercaseHex(sha256, length: 64) {
                 throw ManifestError.malformedChecksum(file: file.name)
             }
@@ -261,6 +277,8 @@ extension ModelAssetManifest.ManifestError: LocalizedError {
             return "The manifest lists \(name) twice."
         case .invalidByteCount(let file):
             return "The byte count of \(file) is negative."
+        case .invalidByteTotal:
+            return "The byte counts add up past what can be represented twice over."
         case .malformedChecksum(let file):
             return "A checksum of \(file) is not lowercase hexadecimal of the right length."
         case .missingChecksums(let names):

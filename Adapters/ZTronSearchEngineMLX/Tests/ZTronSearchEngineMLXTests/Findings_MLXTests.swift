@@ -821,4 +821,338 @@ final class Findings_MLXTests: XCTestCase {
         print("Calibration of a 2.0 s / 7.5 tokens/s device with three hidden leading tokens: runtime \(calibration.timeToFirstToken) s, \(calibration.tokensPerSecond) tokens/s; through the boundary \(throughTheBoundary.timeToFirstToken) s, \(throughTheBoundary.tokensPerSecond) tokens/s, passes \(throughTheBoundary.passes())")
         XCTAssertGreaterThan(throughTheBoundary.timeToFirstToken, calibration.timeToFirstToken)
     }
+
+    // MARK: - Second verification (TWO_LENS_VERIFICATION_2026-11-20): D43
+
+    /// The gate compares `descriptor.minimumPhysicalMemory` with `ProcessInfo.physicalMemory`,
+    /// and iOS reports less than the marketed size: the repository's fixture for a device sold
+    /// as 4 GB is 3,952,000,000 bytes (RerankCalibrationGateTests), which the verification scaled
+    /// by 1.5 for a device sold as 6 GB. The specification's "6 GB" names the marketed size, so
+    /// such a device must clear the floor and a 4 GB one must not.
+    func test_D43_aDeviceSoldAs6GBClearsTheMemoryFloorAndA4GBDeviceDoesNot() {
+        let fourGigabyteDevice: Int64 = 3_952_000_000
+        let sixGigabyteDevice: Int64 = 3_952_000_000 / 2 * 3
+        let floor = MLXLanguageModel.descriptor(for: Self.asset).minimumPhysicalMemory
+        XCTAssertEqual(floor, MLXLanguageModel.minimumPhysicalMemory)
+        XCTAssertLessThanOrEqual(floor, sixGigabyteDevice, "a device sold as 6 GB (reporting \(sixGigabyteDevice) bytes) is refused by a floor of \(floor)")
+        XCTAssertLessThanOrEqual(floor, 5_500_000_000, "margin for 6 GB models that report less than the scaled fixture")
+        XCTAssertGreaterThan(floor, fourGigabyteDevice, "a device sold as 4 GB must stay below the floor")
+        XCTAssertGreaterThan(floor, 4 * 1024 * 1024 * 1024, "even a 4 GB device that reported every byte must stay below the floor")
+        XCTAssertLessThan(ChatDeviceProfile.iPhone6s.physicalMemory, floor)
+    }
+
+    // MARK: - D166 (covered by C2-m05-adapters-11)
+
+    /// The verification's scenario: `unload()` while the weights are being read, then a reload of
+    /// the same directory. The reload must not read a second copy while the abandoned read runs.
+    func test_D166_aReloadOfTheSameDirectoryAfterAnUnloadDuringTheLoadWaitsForTheAbandonedRead() async throws {
+        // Like the library: no cancellation point in the read.
+        let reader = FakeModelReader(duration: .seconds(1), cancellable: false)
+        let model = modelWithFakeReader(reader)
+        let directory = try ModelDirectoryFixture.make(for: self)
+
+        let first = Task { try await model.load(from: directory) }
+        try await reader.waitUntilReading()
+        await model.unload()
+        XCTAssertEqual(reader.inFlight, 1, "the abandoned read goes on: the library offers no cancellation point")
+        guard case .failure(let error) = await first.result else {
+            return XCTFail("the abandoned load did not throw")
+        }
+        XCTAssertEqual(error as? MLXLanguageModelError, .loadSuperseded)
+
+        let second = Task { try await model.load(from: directory) }
+        _ = await second.result
+        XCTAssertEqual(reader.starts, 2, "the reload reads the weights again")
+        XCTAssertEqual(reader.maxInFlight, 1, "the reload read a second copy of the weights while the abandoned read ran")
+        XCTAssertEqual(reader.ends, 2)
+    }
+
+    // MARK: - D167: symbolic links
+
+    /// A Hugging Face cache snapshot and the directory the asset provider produces hold one
+    /// symbolic link per file. The size a digest records must be the target's, not the link's.
+    func test_D167_digestsAndVerificationFollowSymbolicLinks() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("links-\(UUID().uuidString)", isDirectory: true)
+        let blobs = root.appendingPathComponent("blobs", isDirectory: true)
+        let snapshot = root.appendingPathComponent("snapshot", isDirectory: true)
+        try FileManager.default.createDirectory(at: blobs, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+
+        let content = Data(repeating: 0x41, count: 937)
+        let blob = blobs.appendingPathComponent("0a78ffc3980b062021a450199988d0ed8537239d")
+        try content.write(to: blob)
+        let link = snapshot.appendingPathComponent("config.json")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "../blobs/0a78ffc3980b062021a450199988d0ed8537239d")
+
+        // The trap the verification found: the link's own size is the length of its target path.
+        let linkSize = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: link.path)[.size] as? Int)
+        XCTAssertNotEqual(linkSize, content.count)
+
+        let viaLink = try ModelFileDigest(contentsOf: link)
+        XCTAssertEqual(viaLink, try ModelFileDigest(contentsOf: blob))
+        XCTAssertEqual(viaLink.byteCount, 937)
+
+        let manifest = ModelAssetManifest(
+            id: "x",
+            repository: "org/x",
+            revision: "v1.0",
+            files: [ModelAssetManifest.File(name: "config.json", byteCount: 937, sha256: viaLink.sha256, gitBlobSHA1: viaLink.gitBlobSHA1)]
+        )
+        XCTAssertNoThrow(try manifest.verify(contentsOf: snapshot))
+    }
+
+    /// A snapshot of symbolic links to the model files: the pinning script and the package's
+    /// verification both accept it, byte for byte.
+    private func symbolicLinkSnapshot(of directory: URL) throws -> URL {
+        let snapshot = FileManager.default.temporaryDirectory.appendingPathComponent("snapshot-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: snapshot) }
+        for file in Qwen3Asset.pinnedManifest.files {
+            try FileManager.default.createSymbolicLink(
+                atPath: snapshot.appendingPathComponent(file.name).path,
+                withDestinationPath: directory.appendingPathComponent(file.name).path
+            )
+        }
+        return snapshot
+    }
+
+    func test_D167_thePinnedManifestVerifiesASnapshotOfSymbolicLinksToTheModelFiles() throws {
+        let snapshot = try symbolicLinkSnapshot(of: localCopy())
+        XCTAssertNoThrow(try Qwen3Asset.pinnedManifest.verify(contentsOf: snapshot))
+        XCTAssertEqual(try ModelFileDigest(contentsOf: snapshot.appendingPathComponent("config.json")).byteCount, 937)
+    }
+
+    /// Runs `Scripts/pin-qwen3-asset.swift` on the snapshot: it must write the pinned manifest.
+    func test_D167_thePinScriptAcceptsASnapshotOfSymbolicLinks() throws {
+        let snapshot = try symbolicLinkSnapshot(of: localCopy())
+        let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let script = packageRoot.appendingPathComponent("Scripts/pin-qwen3-asset.swift")
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent("pinned-\(UUID().uuidString).json")
+        addTeardownBlock { try? FileManager.default.removeItem(at: output) }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["swift", script.path, snapshot.path, "--output", output.path]
+        let standardError = Pipe()
+        process.standardError = standardError
+        process.standardOutput = Pipe()
+        try process.run()
+        process.waitUntilExit()
+        let messages = String(decoding: standardError.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        print("pin-qwen3-asset.swift on a snapshot of symbolic links (\(ProcessMetrics.loadAverages())): exit \(process.terminationStatus)\n\(messages)")
+
+        XCTAssertEqual(process.terminationStatus, 0, messages)
+        XCTAssertEqual(try ModelAssetManifest(contentsOf: output), Qwen3Asset.pinnedManifest)
+    }
+
+    // MARK: - D245: byte counts whose sum does not fit
+
+    func test_D245_byteCountsThatOverflowTheTotalAreRefusedAndTheTotalNeverTraps() throws {
+        typealias File = ModelAssetManifest.File
+        typealias ManifestError = ModelAssetManifest.ManifestError
+        let huge = try ModelAssetManifest(json: Data("""
+            {
+              "id": "x", "repository": "org/x", "revision": "v1.0",
+              "files": [
+                {"name": "a.bin", "byteCount": 5000000000000000000, "sha256": "\(String(repeating: "a", count: 64))"},
+                {"name": "b.bin", "byteCount": 5000000000000000000, "sha256": "\(String(repeating: "b", count: 64))"}
+              ]
+            }
+            """.utf8))
+        XCTAssertThrowsError(try huge.validate(), "two sizes whose sum overflows Int64 passed validation") { error in
+            XCTAssertEqual(error as? ManifestError, .invalidByteTotal)
+        }
+        XCTAssertThrowsError(try huge.asset())
+        // Reading the total of an unvalidated manifest saturates instead of trapping.
+        XCTAssertEqual(huge.totalBytes, Int64.max)
+
+        // The free-disk rule doubles the total (specification section 14.4), so a total above
+        // half of Int64.max is refused as well, for a single file too.
+        let half = ModelAssetManifest(
+            id: "x", repository: "org/x", revision: "v1.0",
+            files: [File(name: "a.bin", byteCount: Int64.max / 2 + 1, sha256: String(repeating: "a", count: 64))]
+        )
+        XCTAssertThrowsError(try half.validate(), "a total the free-disk rule cannot double passed validation") { error in
+            XCTAssertEqual(error as? ManifestError, .invalidByteTotal)
+        }
+        let largest = ModelAssetManifest(
+            id: "x", repository: "org/x", revision: "v1.0",
+            files: [File(name: "a.bin", byteCount: Int64.max / 2, sha256: String(repeating: "a", count: 64))]
+        )
+        XCTAssertNoThrow(try largest.validate())
+        XCTAssertEqual(largest.totalBytes, Int64.max / 2)
+        XCTAssertNoThrow(try Qwen3Asset.pinnedManifest.validate())
+    }
+
+    // MARK: - D246: unusable chat templates
+
+    /// One rule for every source of a template: a blank string is no template, and a list of
+    /// named templates needs a `default` entry with a non-blank string, which is the one
+    /// swift-transformers renders when no tools are passed.
+    func test_D246_blankOrUnusableChatTemplatesAreRefusedBeforeTheWeightsLoad() throws {
+        func directory(tokenizerConfig: [String: Any], files: [String: Data] = [:]) throws -> URL {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("template-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+            try Data(#"{"model_type":"qwen3"}"#.utf8).write(to: directory.appendingPathComponent("config.json"))
+            try Data(#"{"version":"1.0"}"#.utf8).write(to: directory.appendingPathComponent("tokenizer.json"))
+            try JSONSerialization.data(withJSONObject: tokenizerConfig).write(to: directory.appendingPathComponent("tokenizer_config.json"))
+            try Data("x".utf8).write(to: directory.appendingPathComponent("model.safetensors"))
+            for (name, data) in files {
+                try data.write(to: directory.appendingPathComponent(name))
+            }
+            return directory
+        }
+        func assertRefused(_ directory: URL, _ what: String, line: UInt = #line) {
+            XCTAssertThrowsError(try ModelDirectory(validating: directory), "\(what) was accepted", line: line) { error in
+                XCTAssertEqual(error as? MLXLanguageModelError, .missingChatTemplate, what, line: line)
+            }
+        }
+
+        assertRefused(try directory(tokenizerConfig: ["chat_template": ""]), "an empty inline template")
+        assertRefused(try directory(tokenizerConfig: ["chat_template": " \n\t"]), "a blank inline template")
+        assertRefused(try directory(tokenizerConfig: [:], files: ["chat_template.jinja": Data()]), "an empty chat_template.jinja")
+        assertRefused(try directory(tokenizerConfig: [:], files: ["chat_template.jinja": Data("\n\n".utf8)]), "a blank chat_template.jinja")
+        assertRefused(
+            try directory(tokenizerConfig: [:], files: ["chat_template.json": try JSONSerialization.data(withJSONObject: ["chat_template": ""])]),
+            "a chat_template.json whose template is empty"
+        )
+        assertRefused(
+            try directory(tokenizerConfig: ["chat_template": [["name": "tool_use", "template": "{{ 'tools' }}"]]]),
+            "a list of named templates without a default"
+        )
+        assertRefused(try directory(tokenizerConfig: ["chat_template": [42, "x"]]), "a list of junk")
+        assertRefused(
+            try directory(tokenizerConfig: ["chat_template": [["name": "default", "template": "  "]]]),
+            "a list whose default template is blank"
+        )
+        // The usable shapes still pass.
+        XCTAssertNoThrow(try ModelDirectory(validating: try directory(tokenizerConfig: ["chat_template": "{{ messages }}"])))
+        XCTAssertNoThrow(try ModelDirectory(validating: try directory(
+            tokenizerConfig: ["chat_template": [["name": "tool_use", "template": "{{ 'tools' }}"], ["name": "default", "template": "{{ messages }}"]]]
+        )))
+        XCTAssertNoThrow(try ModelDirectory(validating: try directory(tokenizerConfig: [:], files: ["chat_template.jinja": Data("{{ messages }}".utf8)])))
+    }
+
+    // MARK: - D247: the token count before the first load
+
+    /// Qwen3's tokenizer normalizes to NFC before its byte-level BPE, and NFC can expand a code
+    /// point, so the UTF-8 byte count of the text is not a bound; the byte count of its NFC
+    /// form is. U+0F73 (3 bytes) becomes U+0F71 U+0F72 (6 bytes); U+0344 (2 bytes) becomes
+    /// U+0308 U+0301 (4 bytes).
+    func test_D247_theTokenCountBeforeTheFirstLoadBoundsATokenizerThatNormalizesFirst() async throws {
+        let model = MLXLanguageModel(asset: Self.asset)
+        let tibetanVowelII = "\u{0F73}"
+        let dialytikaTonos = "\u{0344}"
+        let tibetanCount = await model.countTokens(tibetanVowelII)
+        let tonosCount = await model.countTokens(dialytikaTonos)
+        XCTAssertEqual(tibetanCount, 6, "U+0F73 is 3 UTF-8 bytes but 6 after NFC")
+        XCTAssertEqual(tonosCount, 4, "U+0344 is 2 UTF-8 bytes but 4 after NFC")
+        let ascii = await model.countTokens("hello")
+        XCTAssertEqual(ascii, 5)
+        let composed = await model.countTokens("città")
+        XCTAssertEqual(composed, 6, "a composed character stays composed under NFC")
+        let empty = await model.countTokens("")
+        XCTAssertEqual(empty, 0)
+
+        // With the real tokenizer (tokenizer only, no MLX): its counts exceed the UTF-8 byte
+        // count the old fallback returned and stay within the bound.
+        guard let path = ProcessInfo.processInfo.environment[Self.directoryVariable], !path.isEmpty else { return }
+        let tokenizer = try LocalTokenizerLoader.loadSynchronously(from: URL(fileURLWithPath: path, isDirectory: true))
+        for text in [tibetanVowelII, dialytikaTonos, tibetanVowelII + tibetanVowelII + dialytikaTonos] {
+            let real = tokenizer.encode(text: text, addSpecialTokens: false).count
+            let bound = await model.countTokens(text)
+            print("D247: \(text.unicodeScalars.map { String(format: "U+%04X", $0.value) }.joined(separator: " ")): utf8 \(text.utf8.count), real tokens \(real), bound \(bound)")
+            XCTAssertGreaterThan(real, text.utf8.count, "the UTF-8 byte count is exceeded by the real tokenizer")
+            XCTAssertLessThanOrEqual(real, bound, "the NFC byte count bounds the real tokenizer")
+        }
+    }
+
+    // MARK: - D248: narrowing to Float
+
+    /// The verification's values: finite as `Double`, meaningless once narrowed to `Float`. The
+    /// values MLX receives are sanitized after narrowing.
+    func test_D248_extremeSamplingValuesAreSanitizedAfterNarrowingToFloat() {
+        let tiny = SamplingPlan(options: GenerationOptions(temperature: 1e-40), generationConfig: nil)
+        XCTAssertGreaterThan(Float(tiny.temperature), 0, "narrowed, 1e-40 is a subnormal Float: not greedy for the sampler")
+        XCTAssertFalse((1 / Float(tiny.temperature)).isFinite, "and its reciprocal overflows, which turns the logits into infinities")
+        XCTAssertEqual(tiny.mlxTemperature, 0, "a temperature Float cannot invert means greedy decoding")
+
+        let huge = SamplingPlan(options: GenerationOptions(temperature: 1e39), generationConfig: nil)
+        XCTAssertFalse(Float(huge.temperature).isFinite)
+        XCTAssertEqual(huge.mlxTemperature, .greatestFiniteMagnitude)
+        XCTAssertTrue((1 / huge.mlxTemperature).isFinite)
+
+        let tinyTopP = SamplingPlan(options: GenerationOptions(topP: 1e-50), generationConfig: nil)
+        XCTAssertEqual(Float(tinyTopP.topP), 0, "narrowed, the nucleus is gone")
+        XCTAssertEqual(tinyTopP.mlxTopP, .ulpOfOne)
+        XCTAssertLessThan(1 - tinyTopP.mlxTopP, 1, "the complement the sampler computes is representable")
+
+        // Ordinary and edge values pass through.
+        let ordinary = SamplingPlan(options: .default, generationConfig: nil)
+        XCTAssertEqual(ordinary.mlxTemperature, 0.7)
+        XCTAssertEqual(ordinary.mlxTopP, 0.8)
+        let greedy = SamplingPlan(options: ChatCalibration.options(), generationConfig: nil)
+        XCTAssertEqual(greedy.mlxTemperature, 0)
+        XCTAssertEqual(greedy.mlxTopP, 1)
+        let smallestNormal = SamplingPlan(options: GenerationOptions(temperature: Double(Float.leastNormalMagnitude)), generationConfig: nil)
+        XCTAssertEqual(smallestNormal.mlxTemperature, .leastNormalMagnitude)
+        let almostOne = SamplingPlan(options: GenerationOptions(topP: 0.999_999_999_999), generationConfig: nil)
+        XCTAssertEqual(almostOne.mlxTopP, 1, "a nucleus Float cannot tell from 1 is off")
+    }
+
+    // MARK: - D249 (covered by C2-m05-adapters-08)
+
+    /// The verification's exact probe: 64 `d` characters as the SHA-256 of both small files, next
+    /// to the public blob ids. `Qwen3Asset.asset(pinnedBy:)` must refuse it.
+    func test_D249_anArbitrarySHA256NextToTheCopiedBlobIDIsRefused() {
+        let bogus = String(repeating: "d", count: 64)
+        let files = Qwen3Asset.verifiedManifest.files.map { file in
+            ModelAssetManifest.File(name: file.name, byteCount: file.byteCount, sha256: file.sha256 ?? bogus, gitBlobSHA1: file.gitBlobSHA1)
+        }
+        let manifest = ModelAssetManifest(id: Qwen3Asset.id, repository: Qwen3Asset.repository, revision: Qwen3Asset.revision, files: files)
+        XCTAssertThrowsError(try Qwen3Asset.asset(pinnedBy: manifest), "an arbitrary SHA-256 was accepted for config.json and tokenizer_config.json") { error in
+            XCTAssertEqual(error as? ModelAssetManifest.ManifestError, .fileMismatch(file: "config.json", field: "sha256"))
+        }
+    }
+
+    // MARK: - D76 (covered by C2-m05-adapters-05)
+
+    /// The verification's scenario: a prompt of about 3,000 tokens. With the default tuning the
+    /// work after a cancellation is one chunk of at most 64 tokens, not up to 512.
+    func test_D76_aCancellationDuringA3000TokenPrefillStopsWithinOne64TokenChunk() async {
+        XCTAssertEqual(MLXLanguageModel.Tuning.default.prefillStepSize, 64)
+        var parameters = MLXLanguageModel.prefillParameters(for: .default)
+        XCTAssertNotNil(parameters.progress, "the runtime waits for each chunk before submitting the next")
+        parameters.progress = nil
+        let chunks = await Task.detached { () -> [Range<Int>] in
+            var chunks: [Range<Int>] = []
+            _ = try? parameters.forEachChunk(total: 3_000, reserving: 1) { range in
+                chunks.append(range)
+                if chunks.count == 5 {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            }
+            return chunks
+        }.value
+        XCTAssertEqual(chunks.count, 5, "no chunk starts after the cancellation")
+        XCTAssertLessThanOrEqual(chunks.last?.count ?? .max, 64)
+        XCTAssertLessThan(chunks.reduce(0) { $0 + $1.count }, 3_000)
+    }
+
+    // MARK: - D15 (adapter side)
+
+    /// The adapter's calibration request is fixed: it takes no host options, decodes greedily
+    /// with thinking off and asks for a long answer, so a host that enables thinking for chat
+    /// cannot make the measurement spend its 64 tokens inside a think block.
+    func test_D15_theCalibrationRequestIsFixedAndIgnoresHostOptions() async {
+        let options = ChatCalibration.options()
+        XCTAssertEqual(options, GenerationOptions(temperature: 0, topP: 1, maxNewTokens: 64, seed: 0, thinking: false))
+        XCTAssertFalse(options.thinking)
+        let request = await ChatCalibration.request(for: MLXLanguageModel(asset: Self.asset))
+        XCTAssertEqual(request.options, options)
+        XCTAssertEqual(request.messages.map(\.role), [.user])
+        XCTAssertTrue(request.messages[0].content.hasSuffix("at least two hundred words."), "the instruction asks for a long answer so the turn does not end early")
+    }
 }
