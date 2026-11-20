@@ -121,6 +121,13 @@ A statement whose bindings do not match its placeholders throws
 type SQLite.swift cannot store (a conformance to `Binding` its documentation forbids) is bound
 as `NULL`, and `SearchBindingValue(_:)` answers `nil` for it; SQLite.swift would trap on that too.
 
+One thing SQLite.swift does not pass through untouched: a text value, bound or read, is a C
+string, so it ends at the first NUL (`\0`). A title `"Brass\0 sextant"` is indexed as `"Brass"`,
+and the same string held in a memory item is indexed whole; a bound `.text` that contains a NUL
+reaches SQLite cut at the NUL. Put bytes that may contain a NUL in a `.blob`. The adapter's
+binding-count check counts the way SQLite does, including stopping at a NUL, so a mismatch
+throws instead of trapping.
+
 ## Changes
 
 `SQLiteSearchConnection.changes(in:)` is fed by SQLite's update, commit and rollback hooks:
@@ -157,6 +164,11 @@ Three kinds of change need more than the update hook, and the adapter supplies i
   is compiled; an update it then reports for the table makes the commit's change for that table
   one without rowids, so the table is read again as a whole. A statement prepared in an earlier
   transaction and run again is not recognized.
+- **A dropped or re-created table.** `DROP TABLE` and `ALTER TABLE` remove rows the update hook
+  never reports, so dropping a watched table, or replacing it wholesale (`DROP`, `CREATE`,
+  re-insert in one transaction), would leave the old documents behind. The authorizer sees the
+  drop or alter of a watched table (or of a table a watched view reads) and refreshes that source
+  as a whole at the commit, so the removed rows leave the index.
 - **Another connection.** The hook sees nothing of a commit made through another connection or
   by another process. While a stream is subscribed, the adapter reads SQLite's `data_version`
   at the start of every `read`, `write` and `withConnection` block; it changes when another
@@ -169,8 +181,9 @@ SQLite does not report everything, and the adapter cannot either. The update hoo
 for writes made through another connection or by another process (seen only at the next block,
 as above), for `WITHOUT ROWID` tables, for `DELETE FROM table` without a `WHERE` clause on a
 table without triggers (use `DELETE FROM table WHERE 1`), for rows that `INSERT OR REPLACE`
-removes to make room, and for the old rowid of a renumbering `UPDATE` run through a statement
-prepared in an earlier transaction. After such a change, tell the engine:
+removes to make room, for the old rowid of a renumbering `UPDATE` run through a statement
+prepared in an earlier transaction, and for the rowids a `VACUUM` renumbers on a table without
+an `INTEGER PRIMARY KEY`. After such a change, tell the engine:
 
 ```swift
 connection.reportUnknownChanges(in: ["tools"])   // the table is read again as a whole
