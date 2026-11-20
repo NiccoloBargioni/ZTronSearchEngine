@@ -31,6 +31,15 @@ public protocol EmbeddingProvider: Sendable {
     /// ``encode(_:locale:)``. A symmetric model encodes both the same way, which is the default.
     func encodeDocument(_ text: String, locale: Locale?) async throws -> [Float]
 
+    /// A fingerprint of the model's content, when the provider can compute one.
+    ///
+    /// ``modelID`` is a name the host chooses; new weights shipped under the same name would
+    /// mix two embedding spaces. Vector files record this fingerprint next to the id, and a
+    /// file written for other content is refused (``SemanticError/modelContentMismatch(expected:found:)``).
+    /// `nil` when the provider has no content to fingerprint (a test fake); files written for
+    /// it carry none and open under any provider of the same id. Never 0 otherwise.
+    func modelFingerprint() async throws -> UInt64?
+
     /// Releases the model. It loads again on the next call to ``encode(_:locale:)``.
     func unload() async
 }
@@ -39,5 +48,10 @@ extension EmbeddingProvider {
     /// Symmetric by default: a document is encoded like a query.
     public func encodeDocument(_ text: String, locale: Locale?) async throws -> [Float] {
         try await encode(text, locale: locale)
+    }
+
+    /// No fingerprint by default.
+    public func modelFingerprint() async throws -> UInt64? {
+        nil
     }
 }

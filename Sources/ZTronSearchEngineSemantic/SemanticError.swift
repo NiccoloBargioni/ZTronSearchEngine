@@ -7,6 +7,9 @@ import Foundation
 public enum SemanticError: Error, Sendable, Equatable {
     /// A vector file or graph file was written for another embedding model.
     case modelMismatch(expected: String, found: String)
+    /// A vector file was written for other model content under the same model id: the
+    /// fingerprints of the model's files differ. Acted on like ``modelMismatch(expected:found:)``.
+    case modelContentMismatch(expected: UInt64, found: UInt64)
     /// A vector, or a file, does not have the number of dimensions the caller expects.
     case dimensionMismatch(expected: Int, found: Int)
     /// The embedding space has no dimensions, or more than ``SemanticLimits/maximumDimensions``.
@@ -42,6 +45,8 @@ extension SemanticError: CustomStringConvertible, LocalizedError {
         switch self {
         case .modelMismatch(let expected, let found):
             return "written for embedding model '\(found)', expected '\(expected)'"
+        case .modelContentMismatch(let expected, let found):
+            return "written for another build of the embedding model: content fingerprint \(String(found, radix: 16)), expected \(String(expected, radix: 16))"
         case .dimensionMismatch(let expected, let found):
             return "\(found) dimensions, expected \(expected)"
         case .unsupportedDimensions(let dimensions):

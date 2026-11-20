@@ -100,6 +100,7 @@ public actor CoreMLEmbeddingProvider: EmbeddingProvider {
     private let executor: SerialQueueExecutor
     private var tokenizer: (any TextTokenizing)?
     private var model: (any SequenceModelRunning)?
+    private var fingerprint: UInt64?
 
     /// The provider's private serial queue: Core ML's synchronous calls run there, not on the
     /// cooperative thread pool.
@@ -176,6 +177,23 @@ public actor CoreMLEmbeddingProvider: EmbeddingProvider {
         if configuration.releasesTokenizerOnUnload {
             tokenizer = nil
         }
+    }
+
+    /// A fingerprint of the model's files: every regular file of the compiled model, by
+    /// relative path, size and content. New weights under the same ``modelID`` get another
+    /// fingerprint, and ``SemanticIndex`` refuses vector files recorded for them.
+    ///
+    /// Read once per process and cached; the files are memory-mapped and read on the actor's own
+    /// queue, so the one pass over the model (its size on disk, 80 MB at the budget) blocks
+    /// nothing else. `nil` for a model that is not on disk: nothing to fingerprint, and it will
+    /// not load either.
+    ///
+    /// - Throws: ``SemanticError/io(_:)`` when the model's files cannot be read.
+    public func modelFingerprint() async throws -> UInt64? {
+        if let fingerprint { return fingerprint }
+        let computed = try loader.fingerprint(configuration.modelURL)
+        fingerprint = computed
+        return computed
     }
 
     private func load() throws -> (any TextTokenizing, any SequenceModelRunning) {

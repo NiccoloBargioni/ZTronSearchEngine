@@ -108,6 +108,31 @@ public struct VectorQuantization: Sendable, Hashable {
                 }
             }
         }
+        return try fitted(minima: minima, maxima: maxima, sampleCount: vectors.count, headroom: headroom)
+    }
+
+    /// Fits per-dimension ranges from the extremes of a sample: what
+    /// ``fitted(to:dimensions:headroom:minimumSampleCount:)`` does once it has them, for callers
+    /// that keep running extremes instead of the vectors (``QuantizedVectorStore/compacted(refitting:)``).
+    ///
+    /// - Parameters:
+    ///   - minima: Per dimension, the smallest value of the sample.
+    ///   - maxima: Per dimension, the largest value of the sample; at least the minimum.
+    ///   - sampleCount: How many vectors the extremes come from; it sets the default headroom.
+    ///   - headroom: Fraction of each dimension's range added on both sides; `nil` picks it
+    ///     from `sampleCount`.
+    public static func fitted(minima: [Float], maxima: [Float], sampleCount: Int, headroom: Float? = nil) throws -> VectorQuantization {
+        let dimensions = minima.count
+        guard maxima.count == dimensions else {
+            throw SemanticError.dimensionMismatch(expected: dimensions, found: maxima.count)
+        }
+        guard (1...SemanticLimits.maximumDimensions).contains(dimensions) else {
+            throw SemanticError.unsupportedDimensions(dimensions)
+        }
+        guard minima.allSatisfy(\.isFinite), maxima.allSatisfy(\.isFinite), zip(minima, maxima).allSatisfy({ $0 <= $1 }) else {
+            throw SemanticError.invalidVector("the extremes of a sample must be finite, each minimum at most its maximum")
+        }
+        let length = vDSP_Length(dimensions)
 
         // range = max - min, widened; a dimension that barely moves in the sample still gets a
         // usable step, so a later vector that does move there is not crushed to a constant.
@@ -123,7 +148,7 @@ public struct VectorQuantization: Sendable, Hashable {
                         vDSP_vasm(lowBase, 1, highBase, 1, &half, offsetBase, 1, length)        // (min + max) / 2
 
                         vDSP_vsub(lowBase, 1, highBase, 1, scaleBase, 1, length)                // max - min
-                        var widening = 1 + 2 * max(0, headroom ?? automaticHeadroom(sampleCount: vectors.count))
+                        var widening = 1 + 2 * max(0, headroom ?? automaticHeadroom(sampleCount: sampleCount))
                         vDSP_vsmul(scaleBase, 1, &widening, scaleBase, 1, length)
                         var widest: Float = 0
                         vDSP_maxv(scaleBase, 1, &widest, length)

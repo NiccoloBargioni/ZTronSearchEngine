@@ -1,8 +1,17 @@
-# What the conversion scripts import. coremltools needs macOS to run the converted model
-# (the scripts' verification step) and to compile it; conversion itself also runs on Linux.
-torch>=2.1
-transformers>=4.40
-tokenizers>=0.15
-coremltools>=7.2
-numpy
-sentencepiece
+# What the conversion scripts import, pinned to exact versions so that a conversion run later
+# converts the same way (a conversion is reproducible only with the same libraries and the same
+# model revision: see --revision in the scripts). coremltools needs macOS to run the converted
+# model (the scripts' verification step) and to compile it; conversion itself also runs on Linux.
+#
+# The pins are a consistent set for CPython 3.11: torch 2.4 is what coremltools 8.0 converts,
+# transformers 4.44 wants tokenizers 0.19. To move them: change a pin, re-run a conversion with the
+# same --revision, and compare the verification cosine (embedding) or score difference
+# (cross-encoder) and the model id of the manifest with the previous run's. These pins were written
+# without installing them here (no package index, no models at hand): run `pip install -r` and one
+# conversion before relying on them.
+torch==2.4.1
+transformers==4.44.2
+tokenizers==0.19.1
+coremltools==8.0
+numpy==1.26.4
+sentencepiece==0.2.0

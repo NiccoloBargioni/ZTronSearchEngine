@@ -557,6 +557,223 @@ final class Findings_SemanticTests: XCTestCase {
         let crossEncoder = try String(contentsOf: root.appendingPathComponent(documents[1]), encoding: .utf8)
         XCTAssertFalse(crossEncoder.contains("the passage giving way when the pair is too long"), "PairTruncation cuts the longer text first")
     }
+
+    // MARK: Aging risk D1
+
+    /// Vector files record a content fingerprint of the embedding model's files next to its
+    /// id, so new weights shipped under the same id are refused instead of mixing two spaces.
+    /// The audited check compared the host-supplied id string only.
+    func test_D1_vectorFilesRecordTheModelsContentFingerprint() async throws {
+        let directory = try TemporaryDirectory()
+        let model = directory.file("Model.mlmodelc")
+        try FileManager.default.createDirectory(at: model.appendingPathComponent("weights"), withIntermediateDirectories: true)
+        var generator = SeededGenerator(seed: 0xD1)
+        var weights = Data((0..<262_144).map { _ in UInt8(truncatingIfNeeded: generator.next()) })
+        try weights.write(to: model.appendingPathComponent("weights/weight.bin"))
+        try Data("program".utf8).write(to: model.appendingPathComponent("model.mil"))
+        let tokenizer = try WordPieceTokenizer(vocabulary: WordPieceTokenizerTests.vocabulary)
+        func provider() -> CoreMLEmbeddingProvider {
+            CoreMLEmbeddingProvider(
+                configuration: .init(modelURL: model, modelID: "fp-test", dimensions: 8),
+                loader: SequenceModelLoader(
+                    footprint: { _ in 1 }, tokenizer: { _, _ in tokenizer },
+                    model: { _, _, _, _, _ in RecordingModel(InputRecorder()) }
+                )
+            )
+        }
+        let first = provider()
+        let fingerprint = try await first.modelFingerprint()
+        XCTAssertNotNil(fingerprint)
+        XCTAssertNotEqual(fingerprint, 0)
+        let again = try await provider().modelFingerprint()
+        XCTAssertEqual(again, fingerprint, "the same bytes, the same fingerprint")
+
+        let index = try SemanticIndex(provider: first)
+        try await index.upsert(["a": [1, 0, 0, 0, 0, 0, 0, 0], "b": [0, 1, 0, 0, 0, 0, 0, 0]])
+        let vectorsURL = directory.file("vectors.ztvec")
+        let graphURL = directory.file("vectors.zthnsw")
+        try await index.save(vectorsTo: vectorsURL, graphTo: graphURL)
+        XCTAssertEqual(try QuantizedVectorStore.open(vectorsURL).modelFingerprint, fingerprint ?? 0, "the file records the fingerprint")
+
+        // The same model opens the files; new weights under the same id do not.
+        _ = try await SemanticIndex(provider: provider(), vectors: vectorsURL, graph: graphURL)
+        weights[1_000] ^= 0xFF
+        try weights.write(to: model.appendingPathComponent("weights/weight.bin"))
+        let changed = provider()
+        let changedFingerprint = try await changed.modelFingerprint()
+        XCTAssertNotEqual(changedFingerprint, fingerprint)
+        do {
+            _ = try await SemanticIndex(provider: changed, vectors: vectorsURL, graph: graphURL)
+            XCTFail("new weights under the same id must be refused")
+        } catch let error as SemanticError {
+            guard case .modelContentMismatch(let expected, let found) = error else { return XCTFail("unexpected \(error)") }
+            XCTAssertEqual(expected, changedFingerprint)
+            XCTAssertEqual(found, fingerprint)
+        }
+
+        // A file written for a provider without a fingerprint opens under any model of that id.
+        let plain = try SemanticIndex(provider: FakeEmbeddingProvider(modelID: "fp-test", dimensions: 8))
+        try await plain.upsert(["a": [1, 0, 0, 0, 0, 0, 0, 0]])
+        try await plain.save(vectorsTo: directory.file("plain.ztvec"), graphTo: directory.file("plain.zthnsw"))
+        XCTAssertEqual(try QuantizedVectorStore.open(directory.file("plain.ztvec")).modelFingerprint, 0)
+        _ = try await SemanticIndex(provider: changed, vectors: directory.file("plain.ztvec"), graph: directory.file("plain.zthnsw"))
+    }
+
+    // MARK: Aging risk D2
+
+    /// The conversion scripts are pinned: every requirement to an exact version, and the model
+    /// to a revision of its repository. The audited requirements were lower bounds and
+    /// `--model` took no revision.
+    func test_D2_conversionRequirementsArePinnedExactly() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let requirements = try String(contentsOf: root.appendingPathComponent("Scripts/semantic/requirements.txt"), encoding: .utf8)
+        let pins = requirements.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty && !$0.hasPrefix("#") }
+        XCTAssertGreaterThanOrEqual(pins.count, 6)
+        for pin in pins {
+            XCTAssertTrue(pin.contains("=="), "'\(pin)' is not an exact pin")
+            XCTAssertFalse(pin.contains(">=") || pin.contains("~="), "'\(pin)' is a range")
+        }
+        for script in ["convert_embedding_model.py", "convert_cross_encoder.py"] {
+            let text = try String(contentsOf: root.appendingPathComponent("Scripts/semantic/\(script)"), encoding: .utf8)
+            XCTAssertTrue(text.contains("\"--revision\""), "\(script) takes --revision")
+            XCTAssertEqual(text.components(separatedBy: "revision=arguments.revision").count - 1, 2, "\(script) passes the revision to both from_pretrained calls")
+            XCTAssertTrue(text.contains("\"revision\": arguments.revision"), "\(script) records the revision in the model identity")
+        }
+    }
+
+    // MARK: Aging risk B1
+
+    /// Tombstones past the configured share of the rows are compacted by the change that
+    /// crosses it, so a long-lived set does not keep paying for its replacements and removals
+    /// until the host remembers to call `compact()`.
+    func test_B1_tombstonesPastTheConfiguredShareAreCompactedAutomatically() async throws {
+        let dimensions = 16
+        var generator = SeededGenerator(seed: 0xB1)
+        var vectors: [SearchableID: [Float]] = [:]
+        for index in 0..<300 { vectors[SearchableID("item-\(index)")] = generator.unitVector(dimensions) }
+        let ids = vectors.keys.sorted()
+        let policy = SemanticIndex.AutomaticCompaction(tombstoneShare: 0.25, minimumTombstones: 50)
+        let index = try SemanticIndex(provider: FakeEmbeddingProvider(dimensions: dimensions), configuration: .init(automaticCompaction: policy))
+        try await index.upsert(vectors)
+
+        // 40 of 300 rows (13%): kept as tombstones.
+        await index.remove(Array(ids.prefix(40)))
+        var tombstones = await index.tombstoneCount
+        XCTAssertEqual(tombstones, 40)
+        // 80 of 300 (27%), and at least 50: compacted inside the call.
+        await index.remove(Array(ids[40..<80]))
+        tombstones = await index.tombstoneCount
+        var count = await index.count
+        XCTAssertEqual(tombstones, 0, "compacted on removal")
+        XCTAssertEqual(count, 220)
+        let survivor = ids[150]
+        var best = try await index.nearest(to: vectors[survivor]!, limit: 1)
+        XCTAssertEqual(best.first?.id, survivor)
+
+        // Replacements count too: 60 of 280 rows (21%) stay, 80 of 300 (27%) compact.
+        var replaced: [SearchableID: [Float]] = [:]
+        for id in ids[80..<140] { replaced[id] = generator.unitVector(dimensions) }
+        try await index.upsert(replaced)
+        tombstones = await index.tombstoneCount
+        XCTAssertEqual(tombstones, 60)
+        var more: [SearchableID: [Float]] = [:]
+        for id in ids[140..<160] { more[id] = generator.unitVector(dimensions) }
+        try await index.upsert(more)
+        tombstones = await index.tombstoneCount
+        count = await index.count
+        XCTAssertEqual(tombstones, 0, "compacted on replacement")
+        XCTAssertEqual(count, 220)
+        best = try await index.nearest(to: more[ids[150]]!, limit: 1)
+        XCTAssertEqual(best.first?.id, ids[150])
+        XCTAssertEqual(best.first?.similarity ?? 0, 1, accuracy: 0.02)
+
+        // The default policy leaves a small set alone: 100 tombstones are below its minimum.
+        let lenient = try SemanticIndex(provider: FakeEmbeddingProvider(dimensions: dimensions))
+        try await lenient.upsert(vectors)
+        await lenient.remove(Array(ids.prefix(100)))
+        tombstones = await lenient.tombstoneCount
+        XCTAssertEqual(tombstones, 100)
+        XCTAssertEqual(SemanticIndex.AutomaticCompaction.default, .init(tombstoneShare: 0.25, minimumTombstones: 1_024))
+        XCTAssertEqual(SemanticIndex.Configuration.default.automaticCompaction, .default)
+    }
+
+    // MARK: Aging risk B2
+
+    /// Compaction refits the quantization to the vectors the store has seen, when the data
+    /// allows it: a component that clamped against a range fixed at fit time is stored
+    /// precisely once the vector is given again after the refit. The audited compaction copied
+    /// the codes under the old ranges.
+    func test_B2_compactionRefitsTheQuantizationWhenTheDataAllows() async throws {
+        var generator = SeededGenerator(seed: 0xB2)
+        var entries: [(SearchableID, [Float])] = []
+        for index in 0..<300 {
+            entries.append((SearchableID("item-\(index)"), (0..<8).map { _ in (generator.unit() - 0.5) * 0.4 }))
+        }
+        // Ranges fixed at +-0.25 per component, as a store fitted on a narrow sample would have.
+        var store = try QuantizedVectorStore.build(from: entries, modelID: "m", dimensions: 8, quantization: .uniform(dimensions: 8, bound: 0.25))
+        let wide: [Float] = [0.9, -0.6, 0, 0, 0, 0, 0, 0]
+        try store.upsert("wide", vector: wide)
+        // Clamping before: the stored components sit at the edge of the range.
+        let clamped = try XCTUnwrap(store.vector(for: "wide"))
+        XCTAssertEqual(clamped[0], 0.25, accuracy: 0.002)
+        XCTAssertEqual(clamped[1], -0.25, accuracy: 0.002)
+        XCTAssertGreaterThan(abs(clamped[0] - wide[0]), 0.5)
+
+        // Compaction refits to the values the store was given.
+        let refitted = try store.compacted()
+        XCTAssertEqual(refitted.count, 301)
+        XCTAssertEqual(refitted.liveCount, 301)
+        XCTAssertNotEqual(refitted.quantization, store.quantization, "the ranges were refitted")
+        XCTAssertGreaterThanOrEqual(refitted.quantization.range(dimension: 0).upperBound, 0.9)
+        XCTAssertLessThanOrEqual(refitted.quantization.range(dimension: 1).lowerBound, -0.6)
+        // Precision after: the same vector, given again, is within half a step on every component.
+        var updated = refitted
+        try updated.upsert("wide", vector: wide)
+        let precise = try XCTUnwrap(updated.vector(for: "wide"))
+        for dimension in 0..<8 {
+            let bound = updated.quantization.maximumRoundTripError(dimension: dimension) * 1.001 + 1e-6
+            XCTAssertLessThanOrEqual(abs(precise[dimension] - wide[dimension]), bound, "dimension \(dimension)")
+        }
+        // Rows that were inside the old range keep their values to within half the old step
+        // plus half the new one: the error they had, plus the re-encoding's.
+        func bound(old: QuantizedVectorStore, new: QuantizedVectorStore, _ dimension: Int) -> Float {
+            (old.quantization.maximumRoundTripError(dimension: dimension) + new.quantization.maximumRoundTripError(dimension: dimension)) * 1.001 + 1e-6
+        }
+        for (id, vector) in entries.prefix(60) {
+            let decoded = try XCTUnwrap(updated.vector(for: id))
+            for dimension in 0..<8 {
+                XCTAssertLessThanOrEqual(abs(decoded[dimension] - vector[dimension]), bound(old: store, new: updated, dimension), "'\(id)' dimension \(dimension)")
+            }
+        }
+
+        // A store opened from a file has no raw values. Its decoded codes allow a refit only when
+        // none of them sits at the clamp limit; here one row does, so the ranges are kept.
+        let directory = try TemporaryDirectory()
+        let url = directory.file("clamped.ztvec")
+        try await store.write(to: url)
+        let reopened = try QuantizedVectorStore.open(url)
+        XCTAssertEqual(try reopened.compacted().quantization, store.quantization, "saturated codes cannot say what the values were")
+        // Without a saturated code the decoded values are within half a step of the originals: a
+        // fit from them is sound, and worth it when the range is far too wide for the data (the
+        // provisional range of a runtime set, +-1, around data within +-0.2).
+        let wideRange = try QuantizedVectorStore.build(from: entries, modelID: "m", dimensions: 8, quantization: .uniform(dimensions: 8))
+        let wideURL = directory.file("wide-range.ztvec")
+        try await wideRange.write(to: wideURL)
+        let fromCodes = try QuantizedVectorStore.open(wideURL).compacted()
+        XCTAssertNotEqual(fromCodes.quantization, wideRange.quantization)
+        XCTAssertLessThan(fromCodes.quantization.scales[0], wideRange.quantization.scales[0] / 2, "the step at least halved")
+        for (id, vector) in entries.prefix(60) {
+            let decoded = try XCTUnwrap(fromCodes.vector(for: id))
+            for dimension in 0..<8 {
+                XCTAssertLessThanOrEqual(abs(decoded[dimension] - vector[dimension]), bound(old: wideRange, new: fromCodes, dimension), "'\(id)' dimension \(dimension)")
+            }
+        }
+        // Ranges that fit their data are kept, and the codes copied as they are.
+        let fitted = try QuantizedVectorStore.build(from: entries, modelID: "m", dimensions: 8)
+        let compactFitted = try fitted.compacted()
+        XCTAssertEqual(compactFitted.quantization, fitted.quantization)
+        XCTAssertEqual(compactFitted.codes(at: 7), fitted.codes(at: 7))
+    }
 }
 
 /// A stand-in model that holds `ballast` bytes of touched memory, the way weights expanded at

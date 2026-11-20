@@ -22,6 +22,30 @@ import ZTronSearchEngine
 /// Changes are serialized among themselves; searches never wait for them and run against the
 /// state they find.
 public actor SemanticIndex: SemanticSearching {
+    /// When a set is compacted on its own.
+    ///
+    /// Replacements and removals leave tombstones, which cost memory and search time until the
+    /// set is rebuilt without them (``SemanticIndex/compact()``). A rebuild costs about a
+    /// millisecond per vector on the reference device and, while it runs, holds back changes,
+    /// not searches: searches read the set in use until the compact one replaces it.
+    public struct AutomaticCompaction: Sendable, Hashable {
+        /// Compact once tombstones are this share of all rows, live and tombstoned.
+        public var tombstoneShare: Double
+        /// Never before this many tombstones: a small set gains nothing from a rebuild.
+        public var minimumTombstones: Int
+
+        /// Creates a policy; the share is clamped to 0...1 and the minimum to at least 1.
+        public init(tombstoneShare: Double = 0.25, minimumTombstones: Int = 1_024) {
+            self.tombstoneShare = min(max(0, tombstoneShare.isNaN ? 1 : tombstoneShare), 1)
+            self.minimumTombstones = max(1, minimumTombstones)
+        }
+
+        /// A quarter of the rows, and at least 1,024 tombstones.
+        public static let `default` = AutomaticCompaction()
+        /// Never compact on its own; the host calls ``SemanticIndex/compact()``.
+        public static let never = AutomaticCompaction(tombstoneShare: 1, minimumTombstones: .max)
+    }
+
     /// Settings of a ``SemanticIndex``.
     public struct Configuration: Sendable, Hashable {
         /// Parameters of the HNSW graph when it is built on device. A graph that ships with the
@@ -32,21 +56,28 @@ public actor SemanticIndex: SemanticSearching {
         /// that fits any unit vector. Once it holds this many vectors the ranges are fitted to
         /// them, once, which is several times more precise.
         public var quantizationSampleCount: Int
+        /// When the set is compacted on its own.
+        public var automaticCompaction: AutomaticCompaction
 
         /// Creates settings; the sample count is at least 2.
         public init(
             hnsw: HNSWConfiguration = .default,
-            quantizationSampleCount: Int = VectorQuantization.defaultMinimumSampleCount
+            quantizationSampleCount: Int = VectorQuantization.defaultMinimumSampleCount,
+            automaticCompaction: AutomaticCompaction = .default
         ) {
             self.hnsw = hnsw
             self.quantizationSampleCount = max(2, quantizationSampleCount)
+            self.automaticCompaction = automaticCompaction
         }
 
-        /// The specification's defaults: M = 16, efSearch = 64, ranges fitted from 256 vectors on.
+        /// The specification's defaults: M = 16, efSearch = 64, ranges fitted from 256 vectors
+        /// on, compaction past a quarter of tombstones.
         public static let `default` = Configuration()
     }
 
-    /// Identity of the embedding space: the provider's model id. Recorded in persisted indexes.
+    /// Identity of the embedding space: the provider's model id. Recorded in persisted indexes,
+    /// together with the model's content fingerprint when the provider has one
+    /// (``EmbeddingProvider/modelFingerprint()``).
     public nonisolated let modelID: String
     /// Dimensions of every vector in the space; at most 384.
     public nonisolated let dimensions: Int
@@ -55,6 +86,8 @@ public actor SemanticIndex: SemanticSearching {
 
     private let provider: any EmbeddingProvider
     private let catalog: VectorSetCatalog?
+    /// The provider's content fingerprint, 0 when it has none; `nil` until first asked for.
+    private var knownModelFingerprint: UInt64?
     /// `nil` until the first vector arrives.
     private var index: HNSWIndex?
     /// Key of the per-locale set in use; `nil` for the base set or a set created at runtime.
@@ -94,10 +127,12 @@ public actor SemanticIndex: SemanticSearching {
     /// Both files are memory-mapped; nothing is rebuilt. Pass `graph: nil` to build the graph
     /// on device instead, which costs about a millisecond per vector.
     ///
-    /// - Throws: ``SemanticError/modelMismatch(expected:found:)`` or
+    /// - Throws: ``SemanticError/modelMismatch(expected:found:)``,
+    ///   ``SemanticError/modelContentMismatch(expected:found:)`` or
     ///   ``SemanticError/dimensionMismatch(expected:found:)`` when the files were written for
-    ///   another model than `provider`; ``SemanticError/graphStoreMismatch(_:)`` when the graph
-    ///   file does not belong to the vector file.
+    ///   another model than `provider`, or for other content of the same model;
+    ///   ``SemanticError/graphStoreMismatch(_:)`` when the graph file does not belong to the
+    ///   vector file.
     public init(
         provider: any EmbeddingProvider,
         vectors: URL,
@@ -123,7 +158,8 @@ public actor SemanticIndex: SemanticSearching {
         configuration: Configuration = .default
     ) async throws {
         try Self.checkDimensions(of: provider)
-        let expectation = QuantizedVectorStore.Expectation(modelID: provider.modelID, dimensions: provider.dimensions)
+        let fingerprint = try await provider.modelFingerprint() ?? 0
+        let expectation = QuantizedVectorStore.Expectation(modelID: provider.modelID, dimensions: provider.dimensions, modelFingerprint: fingerprint)
         let loaded: (index: HNSWIndex, languageTag: String?)
         if let localized = try await Self.loadLocalized(catalog, languageTag: languageTag, expecting: expectation, hnsw: configuration.hnsw) {
             loaded = (localized.index, localized.languageTag)
@@ -135,6 +171,7 @@ public actor SemanticIndex: SemanticSearching {
         self.dimensions = provider.dimensions
         self.configuration = configuration
         self.catalog = catalog
+        self.knownModelFingerprint = fingerprint
         self.index = loaded.index
         self.activeSet = loaded.languageTag
         self.vectorSetLoadCount = 1
@@ -224,6 +261,11 @@ public actor SemanticIndex: SemanticSearching {
                 upsertedAtRuntime.subtract(ids)
                 removedAtRuntime.formUnion(ids)
             }
+            do {
+                try await compactIfNeeded()
+            } catch {
+                Logger.semantic.error("automatic compaction failed: \(String(describing: error), privacy: .public)")
+            }
         }
     }
 
@@ -237,8 +279,10 @@ public actor SemanticIndex: SemanticSearching {
         guard let catalog, !catalog.localized.isEmpty else { return }
         await exclusively {
             guard catalog.resolve(languageTag).languageTag != activeSet else { return }
-            let expectation = QuantizedVectorStore.Expectation(modelID: modelID, dimensions: dimensions)
             do {
+                let expectation = QuantizedVectorStore.Expectation(
+                    modelID: modelID, dimensions: dimensions, modelFingerprint: try await modelFingerprint()
+                )
                 if let localized = try await Self.loadLocalized(catalog, languageTag: languageTag, expecting: expectation, hnsw: configuration.hnsw) {
                     try await install(localized.index, as: localized.languageTag)
                 } else if activeSet != nil {
@@ -348,22 +392,46 @@ public actor SemanticIndex: SemanticSearching {
             } else {
                 let empty = try HNSWIndex(
                     modelID: modelID, dimensions: dimensions,
-                    quantization: .uniform(dimensions: dimensions), configuration: configuration.hnsw
+                    quantization: .uniform(dimensions: dimensions), configuration: configuration.hnsw,
+                    modelFingerprint: try await modelFingerprint()
                 )
                 try await empty.write(vectorsTo: vectorsURL, graphTo: graphURL)
             }
         }
     }
 
-    /// Rebuilds the set without the tombstones that replacements and removals left behind.
+    /// Rebuilds the set without the tombstones that replacements and removals left behind,
+    /// refitting its quantization to the vectors when the data allows
+    /// (``QuantizedVectorStore/compacted(refitting:)``).
     ///
     /// Tombstones cost memory and search time; a rebuild costs about a millisecond per vector.
-    /// Worth calling at sync time once ``tombstoneCount`` is a sizeable share of the vectors.
+    /// ``Configuration/automaticCompaction`` does this on its own once tombstones pass a share
+    /// of the rows; a host calls it at sync time to compact earlier.
     public func compact() async throws {
         try await exclusively {
             guard let index, await index.tombstoneCount > 0 else { return }
-            self.index = try await index.compacted()
+            self.index = try await index.compacted(refitting: configuration.quantizationSampleCount)
         }
+    }
+
+    /// Compacts the set when its tombstones have crossed the configured share. Runs inside
+    /// ``exclusively(_:)``, after the change that may have crossed it.
+    private func compactIfNeeded() async throws {
+        guard let index else { return }
+        let policy = configuration.automaticCompaction
+        let tombstones = await index.tombstoneCount
+        guard tombstones >= policy.minimumTombstones else { return }
+        let rows = await index.nodeCount
+        guard Double(tombstones) >= policy.tombstoneShare * Double(rows) else { return }
+        self.index = try await index.compacted(refitting: configuration.quantizationSampleCount)
+    }
+
+    /// The provider's content fingerprint, asked for once; 0 when it has none.
+    private func modelFingerprint() async throws -> UInt64 {
+        if let knownModelFingerprint { return knownModelFingerprint }
+        let fingerprint = try await provider.modelFingerprint() ?? 0
+        knownModelFingerprint = fingerprint
+        return fingerprint
     }
 
     // MARK: State
@@ -481,6 +549,7 @@ public actor SemanticIndex: SemanticSearching {
                 removedAtRuntime.remove(entry.0)
             }
         }
+        try await compactIfNeeded()
     }
 
     /// Builds a set from vectors that arrived at runtime.
@@ -489,7 +558,10 @@ public actor SemanticIndex: SemanticSearching {
             to: entries.map(\.1), dimensions: dimensions,
             minimumSampleCount: configuration.quantizationSampleCount
         )
-        let store = try QuantizedVectorStore.build(from: entries, modelID: modelID, dimensions: dimensions, quantization: quantization)
+        let store = try QuantizedVectorStore.build(
+            from: entries, modelID: modelID, dimensions: dimensions, quantization: quantization,
+            modelFingerprint: try await modelFingerprint()
+        )
         index = try await HNSWIndex.build(over: store, configuration: configuration.hnsw)
         isQuantizationProvisional = store.count < configuration.quantizationSampleCount
         provisionalVectors = isQuantizationProvisional ? Dictionary(entries, uniquingKeysWith: { _, last in last }) : [:]

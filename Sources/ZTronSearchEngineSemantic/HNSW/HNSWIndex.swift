@@ -41,13 +41,17 @@ public actor HNSWIndex {
     // MARK: Creation
 
     /// An empty index for vectors that arrive at runtime.
+    ///
+    /// - Parameter modelFingerprint: The content fingerprint of the model, recorded in the
+    ///   vector file next to its id; 0 when unknown.
     public init(
         modelID: String,
         dimensions: Int,
         quantization: VectorQuantization,
-        configuration: HNSWConfiguration = .default
+        configuration: HNSWConfiguration = .default,
+        modelFingerprint: UInt64 = 0
     ) throws {
-        let store = try QuantizedVectorStore(modelID: modelID, dimensions: dimensions, quantization: quantization)
+        let store = try QuantizedVectorStore(modelID: modelID, dimensions: dimensions, quantization: quantization, modelFingerprint: modelFingerprint)
         self.init(store: store, graph: HNSWGraph(configuration: configuration))
     }
 
@@ -301,10 +305,17 @@ public actor HNSWIndex {
         try await FileAccess.write(links, to: graphURL)
     }
 
-    /// A new index over the same vectors without tombstones: the store is compacted and the
-    /// graph rebuilt. Worth it once ``tombstoneCount`` is a sizeable share of ``nodeCount``.
-    public func compacted(configuration: HNSWConfiguration? = nil) async throws -> HNSWIndex {
-        try await HNSWIndex.build(over: store.compacted(), configuration: configuration ?? graph.configuration)
+    /// A new index over the same vectors without tombstones: the store is compacted, its
+    /// quantization refitted when the data allows (``QuantizedVectorStore/compacted(refitting:)``),
+    /// and the graph rebuilt. Worth it once ``tombstoneCount`` is a sizeable share of
+    /// ``nodeCount``.
+    ///
+    /// - Parameter minimumSampleCount: Live rows needed for the refit.
+    public func compacted(
+        configuration: HNSWConfiguration? = nil,
+        refitting minimumSampleCount: Int = VectorQuantization.defaultMinimumSampleCount
+    ) async throws -> HNSWIndex {
+        try await HNSWIndex.build(over: store.compacted(refitting: minimumSampleCount), configuration: configuration ?? graph.configuration)
     }
 
     // MARK: Internals

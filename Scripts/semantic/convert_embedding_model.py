@@ -21,8 +21,10 @@ holds 250,002 rows, 96 MB at 8 bits, most of them for languages an app does not 
 ``--prune-vocab-corpus`` keeps the rows the given text needs (one sentence per line, in every
 language the app supports) and renumbers the tokenizer to match.
 
-Requirements: see Scripts/semantic/requirements.txt. The first run downloads the model from the
-Hugging Face hub unless ``--model`` is a local directory or ``--local-files-only`` is given.
+Requirements: see Scripts/semantic/requirements.txt (exact pins). The first run downloads the
+model from the Hugging Face hub unless ``--model`` is a local directory or ``--local-files-only``
+is given; pin what is downloaded with ``--revision <commit hash>``, which becomes part of the
+model id the Swift side records in its vector files.
 """
 
 from __future__ import annotations
@@ -134,6 +136,10 @@ def parse_arguments(argv=None):
     parser.add_argument("--verification-threshold", type=float, default=0.99)
     parser.add_argument("--skip-verification", action="store_true")
     parser.add_argument("--local-files-only", action="store_true", help="never contact the Hugging Face hub")
+    parser.add_argument("--revision", default=None,
+                        help="commit hash, tag or branch of the Hugging Face repository to convert; recorded in the "
+                             "manifest and in the model id. Omitted, the main branch is converted, which is not "
+                             "reproducible: pin a commit hash for anything that ships")
     return parser.parse_args(argv)
 
 
@@ -143,10 +149,11 @@ def main(argv=None) -> int:
     transformers = common.require("transformers")
 
     tokenizer = transformers.AutoTokenizer.from_pretrained(
-        arguments.model, use_fast=True, local_files_only=arguments.local_files_only
+        arguments.model, use_fast=True, local_files_only=arguments.local_files_only, revision=arguments.revision
     )
     transformer = transformers.AutoModel.from_pretrained(
-        arguments.model, torchscript=True, local_files_only=arguments.local_files_only
+        arguments.model, torchscript=True, local_files_only=arguments.local_files_only,
+        revision=arguments.revision
     ).eval()
     dimensions = int(transformer.config.hidden_size)
     if dimensions > MAXIMUM_DIMENSIONS:
@@ -184,6 +191,7 @@ def main(argv=None) -> int:
 
     parameters = {
         "source": arguments.model,
+        "revision": arguments.revision,
         "pooling": arguments.pooling,
         "output": arguments.output,
         "format": arguments.model_format,
