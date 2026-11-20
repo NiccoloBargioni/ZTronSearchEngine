@@ -347,6 +347,24 @@ ones that only hash files or render the chat template (`testDirectoryIsThePinned
 `test_C2_m05_adapters_08_thePinnedManifestDescribesTheLocalCopy`,
 `test_report08_chatTemplateTokenOverheadOfQwen3`) run anywhere.
 
+The grounded-answers target of section 15.6 (100-question golden set: at least 90% cite a correct
+source, 100% of unknown citations dropped, at least 80% decline when the sources do not cover the
+question) is measured against the real model by
+`test_D47_groundedAnswersGoldenSetAgainstTheRealModel`, which runs core's `ChatGoldenSet` through
+`ChatGoldenHarness` (both in the `ZTronSearchFixtures` product of the core package, a dependency
+of this test target) over `GoldenCorpus`, with the chat service's own retrieval, prompt and
+citation parsing, greedily and seeded. A hundred turns of the model take 20-40 minutes, so it
+runs only when `ZTRON_RUN_GOLDEN_SET=1` is set next to `ZTRON_QWEN3_DIR`:
+
+```sh
+TEST_RUNNER_ZTRON_QWEN3_DIR=/path/to/Qwen3-1.7B-4bit TEST_RUNNER_ZTRON_RUN_GOLDEN_SET=1 \
+  xcodebuild test -scheme ZTronSearchEngineMLX -destination 'platform=macOS' -derivedDataPath .build/xcode \
+  -only-testing:ZTronSearchEngineMLXTests/Findings_MLXTests/test_D47_groundedAnswersGoldenSetAgainstTheRealModel
+```
+
+It prints the report, every question that missed its target and the answers to the uncovered
+questions; the measured rates are in `Verification/fixes/mlx.md`.
+
 The measurements taken on 2026-11-19 (Apple M3, 24 GB, macOS 27.0, Xcode 27.0, machine heavily
 loaded by other builds) are in `Verification/fixes/mlx.md`.
 
