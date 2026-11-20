@@ -540,12 +540,16 @@ final class NewFindings_UITests: XCTestCase {
         notANumber.update(prefix: "lantern")
         let asked = await eventually { notANumber.requestCount == 1 }
         XCTAssertTrue(asked, "not a number counts as the default timer")
-        XCTAssertFalse(notANumber.suggestions.isEmpty)
+        // `requestCount` counts the request as it is sent; the answer lands a hop later.
+        let answered = await eventually { !notANumber.suggestions.isEmpty }
+        XCTAssertTrue(answered, "the request of the maximum page size is answered")
         XCTAssertFalse(notANumber.hasMore, "every suggestion fits in one page of the maximum size")
         let negative = ZTronSuggestionsModel<CatalogSchema>(service: service, pageSize: .min, debounce: -1)
         negative.update(prefix: "lantern")
         let one = await eventually { negative.requestCount == 1 }
         XCTAssertTrue(one)
+        let onePage = await eventually { !negative.suggestions.isEmpty }
+        XCTAssertTrue(onePage, "the request of a page size below one is answered")
         XCTAssertEqual(negative.suggestions.count, 1, "a page size below one is one")
     }
 
