@@ -11,7 +11,18 @@ enum SegmentMerger {
         let tombstones: Bitset
     }
 
+    /// A merged segment with, per input, the merged ordinal of every input ordinal
+    /// (`UInt32.max` for a deleted one), so deletions made while a merge ran can be carried over.
+    struct Result: Sendable {
+        let data: Data
+        let remap: [[UInt32]]
+    }
+
     static func merge(_ inputs: [Input], metadata: IndexMetadata? = nil) -> Data {
+        mergeWithMapping(inputs, metadata: metadata).data
+    }
+
+    static func mergeWithMapping(_ inputs: [Input], metadata: IndexMetadata? = nil) -> Result {
         withViews(inputs.map(\.segment)) { views in
             merge(inputs, views: views, metadata: metadata)
         }
@@ -30,7 +41,7 @@ enum SegmentMerger {
         }
     }
 
-    private static func merge(_ inputs: [Input], views: [SegmentView], metadata: IndexMetadata?) -> Data {
+    private static func merge(_ inputs: [Input], views: [SegmentView], metadata: IndexMetadata?) -> Result {
         let fields = SearchField.count
         let dead = UInt32.max
 
@@ -46,27 +57,42 @@ enum SegmentMerger {
             remap.append(mapping)
         }
 
-        // Kind and filter tables.
+        // Kind and filter tables: filled as live documents reference them, in document order, so
+        // a value only deleted documents carried does not survive the merge and the tables are
+        // the ones a build of the live documents would give.
         var kinds: [String] = []
         var kindOrdinals: [String: Int] = [:]
         var filters: [FilterRecord] = []
         var filterOrdinals: [FilterRecord: UInt32] = [:]
-        var kindMaps: [[Int]] = []
-        var filterMaps: [[UInt32]] = []
-        for input in inputs {
-            kindMaps.append(input.segment.kinds.map { kind in
-                if let existing = kindOrdinals[kind] { return existing }
-                kindOrdinals[kind] = kinds.count
+        var kindMaps = inputs.map { [Int](repeating: -1, count: $0.segment.kinds.count) }
+        var filterMaps = inputs.map { [UInt32](repeating: dead, count: $0.segment.filters.count) }
+        func mergedKind(_ input: Int, _ ordinal: Int) -> Int {
+            if kindMaps[input][ordinal] >= 0 { return kindMaps[input][ordinal] }
+            let kind = inputs[input].segment.kinds[ordinal]
+            let merged: Int
+            if let existing = kindOrdinals[kind] {
+                merged = existing
+            } else {
+                merged = kinds.count
+                kindOrdinals[kind] = merged
                 kinds.append(kind)
-                return kinds.count - 1
-            })
-            filterMaps.append(input.segment.filters.map { record in
-                if let existing = filterOrdinals[record] { return existing }
-                let ordinal = UInt32(filters.count)
-                filterOrdinals[record] = ordinal
+            }
+            kindMaps[input][ordinal] = merged
+            return merged
+        }
+        func mergedFilter(_ input: Int, _ ordinal: Int) -> UInt32 {
+            if filterMaps[input][ordinal] != dead { return filterMaps[input][ordinal] }
+            let record = inputs[input].segment.filters[ordinal]
+            let merged: UInt32
+            if let existing = filterOrdinals[record] {
+                merged = existing
+            } else {
+                merged = UInt32(filters.count)
+                filterOrdinals[record] = merged
                 filters.append(record)
-                return ordinal
-            })
+            }
+            filterMaps[input][ordinal] = merged
+            return merged
         }
 
         // The merged segment is never larger than its inputs together.
@@ -166,12 +192,12 @@ enum SegmentMerger {
             for ordinal in 0..<input.segment.documentCount where remap[index][ordinal] != dead {
                 var ordinals: [UInt32] = []
                 for position in 0..<view.filterCount(ordinal) {
-                    ordinals.append(filterMaps[index][view.filterOrdinal(ordinal, position)])
+                    ordinals.append(mergedFilter(index, view.filterOrdinal(ordinal, position)))
                 }
                 writer.addDocument(
                     id: view.idBuffer(ordinal),
                     store: view.storeBuffer(ordinal),
-                    kind: kindMaps[index][view.kindOrdinal(ordinal)],
+                    kind: mergedKind(index, view.kindOrdinal(ordinal)),
                     filters: ordinals,
                     updatedAt: view.updatedAtRaw(ordinal)
                 ) { field in
@@ -186,7 +212,7 @@ enum SegmentMerger {
             }
         }
         let trigrams = mergeTrigrams(views: views, termMaps: termMaps)
-        return writer.finish(kinds: kinds, filters: filters, metadata: metadata, trigrams: trigrams)
+        return Result(data: writer.finish(kinds: kinds, filters: filters, metadata: metadata, trigrams: trigrams), remap: remap)
     }
 
     /// Merges the trigram indexes of the inputs: trigrams in ascending order, each with the

@@ -196,6 +196,19 @@ struct Bitset: Sendable, Hashable {
     }
 
     var isEmpty: Bool { count == 0 }
+
+    /// Adds every bit of `other`.
+    mutating func formUnion(_ other: Bitset) {
+        if other.words.count > words.count {
+            words.append(contentsOf: repeatElement(0, count: other.words.count - words.count))
+        }
+        var total = 0
+        for index in words.indices {
+            if index < other.words.count { words[index] |= other.words[index] }
+            total += words[index].nonzeroBitCount
+        }
+        count = total
+    }
 }
 
 /// FNV-1a over the UTF-8 bytes of an id; the hash of the persisted id table.
