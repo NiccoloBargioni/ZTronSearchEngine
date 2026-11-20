@@ -71,8 +71,18 @@ public actor MLXLanguageModel: LocalLanguageModel {
     /// The working window of specification section 14.2, in tokens.
     public static let defaultContextWindow = 4_096
 
-    /// Physical memory the device gate asks for: 6 GB, counted as 6 × 1024³ bytes.
-    public static let minimumPhysicalMemory: Int64 = 6 * 1024 * 1024 * 1024
+    /// Physical memory the device gate asks for: what a device sold with 6 GB reports
+    /// (specification section 14.4).
+    ///
+    /// iOS reports less than the marketed size. The repository's fixtures record 2,104,541,184,
+    /// 2,960,523,264 and 3,952,000,000 bytes for devices sold as 2, 3 and 4 GB (86-98% of the
+    /// binary size), so a device sold as 6 GB reports about 5.5-5.9 × 10⁹ bytes, and a floor of
+    /// 6 × 1024³ bytes would refuse every one of them. 4.5 GiB, 4,831,838,208 bytes, is the
+    /// midpoint between what a 4 GB device reports (at most 4.0 × 10⁹) and what a 6 GB one
+    /// reports: the first stays 18% below it, the second clears it by 14% or more. The gate
+    /// compares bytes, so the floor is a byte count; a figure rounded to whole gigabytes would
+    /// refuse a 6 GB device that reports 5.29 GiB.
+    public static let minimumPhysicalMemory: Int64 = 9 * 512 * 1024 * 1024
 
     /// The OS floor of mlx-swift on the platform this was built for: iOS 17.0, or macOS 14.0.
     ///
@@ -358,12 +368,15 @@ public actor MLXLanguageModel: LocalLanguageModel {
     /// While a model is loaded this is the count of its tokenizer. After `unload()` the tokenizer
     /// alone is loaded again from the last directory, on first use, so counts stay exact between
     /// an idle unload and the next load. Before the first successful load there is no tokenizer:
-    /// the result is then the number of UTF-8 bytes of `text`, which no byte-level tokenizer can
-    /// exceed. It is an upper bound to budget with, not a count.
+    /// the result is then the number of UTF-8 bytes of the NFC form of `text`, which a byte-level
+    /// BPE tokenizer that normalizes to NFC first, as Qwen3's does, cannot exceed: every byte of
+    /// the normalized text starts one symbol, and merges and added tokens only reduce the count.
+    /// The text's own byte count would not do, because NFC expands some code points (U+0F73
+    /// becomes U+0F71 U+0F72). It is an upper bound to budget with, not a count.
     public func countTokens(_ text: String) async -> Int {
         guard !text.isEmpty else { return 0 }
         guard let tokenizer = await countingTokenizer() else {
-            return text.utf8.count
+            return text.precomposedStringWithCanonicalMapping.utf8.count
         }
         return tokenizer.encode(text: text, addSpecialTokens: false).count
     }
@@ -507,8 +520,8 @@ public actor MLXLanguageModel: LocalLanguageModel {
 
         var parameters = GenerateParameters(
             maxTokens: budget,
-            temperature: Float(plan.temperature),
-            topP: Float(plan.topP),
+            temperature: plan.mlxTemperature,
+            topP: plan.mlxTopP,
             topK: plan.topK,
             repetitionPenalty: plan.repetitionPenalty.map { Float($0) },
             seed: plan.seed

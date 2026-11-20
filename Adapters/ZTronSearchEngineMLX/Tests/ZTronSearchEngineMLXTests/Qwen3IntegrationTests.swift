@@ -148,13 +148,14 @@ final class Qwen3IntegrationTests: XCTestCase {
     func testDirectoryIsThePinnedRevision() throws {
         let directory = try localCopy()
         let files = try Qwen3Asset.verifiedManifest.files.map { file -> ModelAssetManifest.File in
-            let url = directory.appendingPathComponent(file.name)
-            let size = try XCTUnwrap(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, file.name)
+            // One read per file, following symbolic links: a Hugging Face snapshot and the
+            // directory the asset provider produces link to the files rather than copy them.
+            let digest = try ModelFileDigest(contentsOf: directory.appendingPathComponent(file.name))
             return ModelAssetManifest.File(
                 name: file.name,
-                byteCount: Int64(size),
-                sha256: try FileDigests.sha256(of: url),
-                gitBlobSHA1: file.gitBlobSHA1 == nil ? nil : try FileDigests.gitBlobSHA1(of: url)
+                byteCount: digest.byteCount,
+                sha256: digest.sha256,
+                gitBlobSHA1: file.gitBlobSHA1 == nil ? nil : digest.gitBlobSHA1
             )
         }
         let manifest = ModelAssetManifest(

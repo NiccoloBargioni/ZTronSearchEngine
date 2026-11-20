@@ -78,7 +78,8 @@ final class MLXLanguageModelTests: XCTestCase {
         let model = MLXLanguageModel(asset: asset)
         XCTAssertEqual(model.descriptor.asset, asset)
         XCTAssertEqual(model.descriptor.contextWindow, 4_096)
-        XCTAssertEqual(model.descriptor.minimumPhysicalMemory, 6 * 1_024 * 1_024 * 1_024)
+        // What a device sold with 6 GB reports clears this; what a 4 GB device reports does not (D43).
+        XCTAssertEqual(model.descriptor.minimumPhysicalMemory, 4_831_838_208)
         // iOS 17.0 is the floor the specification names. A Mac reports its macOS version, and
         // there the floor of mlx-swift is 14.0.
         #if os(macOS)
