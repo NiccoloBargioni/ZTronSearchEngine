@@ -93,6 +93,10 @@ final class ChangeTracker {
     /// Subscribed tables for which a statement that may change rowids was compiled in the
     /// running transaction.
     private var renumbering: Set<String> = []
+    /// Folded names of watched tables (directly, or as a view's base table) that a `DROP TABLE`
+    /// or `ALTER TABLE` touched in the running transaction. The update hook does not report the
+    /// rows a drop removes, so the sources they feed are refreshed as a whole at the commit.
+    private var schemaAltered: Set<String> = []
 
     deinit {
         // A consumer must never wait forever on a stream nobody can feed any more.
@@ -174,9 +178,25 @@ final class ChangeTracker {
         }
     }
 
+    /// The authorizer: a `DROP TABLE` or `ALTER TABLE` statement for `table` is being compiled.
+    /// If `table` feeds a watched source, that source is refreshed as a whole at the commit, so
+    /// the rows the drop removes (which the update hook never reports) leave the index.
+    func tableSchemaChanged(_ table: String) {
+        guard !watched.isEmpty else { return }
+        let folded = Self.fold(table)
+        guard !routes(for: folded).isEmpty else { return }
+        schemaAltered.insert(folded)
+    }
+
     /// The commit hook: the running transaction is about to commit.
     func transactionWillCommit() {
         renumbering.removeAll()
+        for table in schemaAltered {
+            for route in routes(for: table) {
+                pending[route.source, default: Pending()].whole = true
+            }
+        }
+        schemaAltered.removeAll()
         guard !pending.isEmpty else { return }
         committed.append(pending)
         pending.removeAll(keepingCapacity: true)
@@ -185,6 +205,7 @@ final class ChangeTracker {
     /// The rollback hook: the running transaction was rolled back.
     func transactionDidRollBack() {
         renumbering.removeAll()
+        schemaAltered.removeAll()
         pending.removeAll(keepingCapacity: true)
     }
 
@@ -213,6 +234,7 @@ final class ChangeTracker {
         pending.removeAll(keepingCapacity: true)
         committed.removeAll()
         renumbering.removeAll()
+        schemaAltered.removeAll()
     }
 
     /// Tells the subscribers of `tables` that they changed in a way SQLite did not report row

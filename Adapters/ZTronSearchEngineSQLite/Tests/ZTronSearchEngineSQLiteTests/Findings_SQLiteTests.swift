@@ -331,4 +331,133 @@ final class Findings_SQLiteTests: XCTestCase {
         await other.close()
         await engine.close()
     }
+
+    // MARK: Two-lens findings (TWO_LENS_VERIFICATION_2026-11-20.md)
+
+    /// D21 (medium, AG1-07/B5-04): a source over a view hears of a change to a table the view
+    /// reads. Covered by C2-m05-adapters-03; this asserts the finding's own scenario end to end.
+    func test_D21_aViewSourceHearsOfChangesToItsTable() async throws {
+        let connection = try await SQLiteSearchDatabase().connect(.inMemory)
+        try await connection.execute([
+            "CREATE TABLE tools (id INTEGER PRIMARY KEY, title TEXT NOT NULL)",
+            "CREATE VIEW published_tools AS SELECT * FROM tools",
+            "INSERT INTO tools (id, title) VALUES (7, 'sextant')",
+        ])
+        let view = View("published_tools")
+        let id = SQLite.Expression<Int64>("id")
+        let title = SQLite.Expression<String>("title")
+        let source = SearchTableSource<CatalogSchema>(
+            table: view, id: id, kind: .tool, fields: [.init(role: .title, expression: title, encoding: .literal(language: "en"))]
+        )
+        XCTAssertEqual(source.name, "published_tools")
+        XCTAssertNil(source.rowID, "a view has no rowid")
+        let service = SearchService<CatalogSchema>(
+            context: SearchContext(id: "published", sources: [.database(connection, [source])], indexStorage: .inMemory),
+            configuration: makeConfiguration()
+        )
+        await service.waitUntilReady()
+        let before = await hitIDs(of: service, for: "sextant")
+        XCTAssertEqual(before, ["published_tools#7"])
+
+        try await connection.withConnection { db in try db.execute("UPDATE tools SET title = 'compass' WHERE id = 7") }
+
+        let refreshed = await eventually { await hitIDs(of: service, for: "compass") == ["published_tools#7"] }
+        XCTAssertTrue(refreshed, "the view source must hear of the change to the table it reads")
+        let gone = await hitIDs(of: service, for: "sextant")
+        XCTAssertEqual(gone, [], "the old surface is gone")
+        await connection.close()
+    }
+
+    /// D162 (medium, B5-03): dropping and re-creating a table in one transaction leaves ghost
+    /// documents under the dropped rows. The authorizer now refreshes such a table as a whole.
+    func test_D162_dropAndRecreateLeavesNoGhost() async throws {
+        let connection = try await SQLiteSearchDatabase().connect(.inMemory)
+        try await connection.execute([
+            "CREATE TABLE tools (id INTEGER PRIMARY KEY, title TEXT NOT NULL)",
+            "INSERT INTO tools (id, title) VALUES (1, 'compass'), (2, 'sextant'), (3, 'barometer')",
+        ])
+        let tools = Table("tools")
+        let id = SQLite.Expression<Int64>("id")
+        let title = SQLite.Expression<String>("title")
+        let source = SearchTableSource<CatalogSchema>(
+            table: tools, id: id, kind: .tool, fields: [.init(role: .title, expression: title, encoding: .literal(language: "en"))]
+        )
+        let service = SearchService<CatalogSchema>(
+            context: SearchContext(id: "tools", sources: [.database(connection, [source])], indexStorage: .inMemory),
+            configuration: makeConfiguration()
+        )
+        await service.waitUntilReady()
+        let initial = await service.count
+        XCTAssertEqual(initial, 3)
+
+        // The host replaces its table wholesale, a common "replace all data" sync.
+        try await connection.withConnection { db in
+            try db.execute("BEGIN; DROP TABLE tools; CREATE TABLE tools (id INTEGER PRIMARY KEY, title TEXT NOT NULL); INSERT INTO tools (id, title) VALUES (1, 'heliograph'); COMMIT")
+        }
+
+        let arrived = await eventually { await hitIDs(of: service, for: "heliograph") == ["tools#1"] }
+        XCTAssertTrue(arrived)
+        let ghost = await hitIDs(of: service, for: "sextant")
+        XCTAssertEqual(ghost, [], "rows 2 and 3 were dropped with the table")
+        let remaining = await service.count
+        XCTAssertEqual(remaining, 1, "no ghost documents under the dropped rows")
+        await connection.close()
+    }
+
+    /// D162 (also the rowid half, covered by C2-m05-adapters-07): a pure `DROP TABLE` of a watched
+    /// table empties the index.
+    func test_D162_dropLeavesNoRows() async throws {
+        let connection = try await SQLiteSearchDatabase().connect(.inMemory)
+        try await connection.execute([
+            "CREATE TABLE tools (id INTEGER PRIMARY KEY, title TEXT NOT NULL)",
+            "CREATE TABLE tips (id INTEGER PRIMARY KEY, body TEXT NOT NULL)",
+            "INSERT INTO tools (id, title) VALUES (1, 'compass'), (2, 'sextant')",
+        ])
+        let stream = connection.changes(in: ["tools", "tips", changeMarker])
+        try await connection.withConnection { db in try db.execute("DROP TABLE tools") }
+        sendMarker(on: connection)
+        let received = try await changesBeforeMarker(in: stream)
+        XCTAssertEqual(received, [change("tools", nil)], "a drop of a watched table refreshes it as a whole, and leaves other tables alone")
+        await connection.close()
+    }
+
+    /// D236 (low, B5-08): a template whose embedded NUL hides a parameter from SQLite, or whose
+    /// byte-order mark SQLite tokenizes differently, must have its binding count checked the way
+    /// SQLite counts it, so a mismatch throws instead of trapping in SQLite.swift's bind.
+    func test_D236_parameterCountAgreesWithSQLiteOnNULAndBOM() async throws {
+        let connection = try await SQLiteSearchDatabase().connect(.inMemory)
+
+        // SQLite compiles `SELECT ?\0, ?` as `SELECT ?` (one parameter): two bindings must throw.
+        let nulTwo = SearchSQL(template: "SELECT ?\u{0}, ?", bindings: [.int(1), .int(2)])
+        await assertBindingMismatch(connection, nulTwo, "a NUL hides the second parameter from SQLite")
+        // One binding matches SQLite's single parameter and runs.
+        let nulOne = SearchSQL(template: "SELECT ?\u{0}, ?", bindings: [.int(5)])
+        let value = try await connection.value(nulOne)
+        XCTAssertEqual(value, .int(5), "SQLite sees one parameter before the NUL")
+
+        // A byte-order mark before a `$name` parameter: SQLite counts one parameter, so no binding
+        // must throw and one binding runs.
+        let bomNone = SearchSQL(template: "SELECT coalesce(\u{FEFF}$a, 'unbound')")
+        await assertBindingMismatch(connection, bomNone, "SQLite sees a parameter after the BOM")
+        let bomOne = SearchSQL(template: "SELECT coalesce(\u{FEFF}$a, 'unbound')", bindings: [.text("bound")])
+        let bomValue = try await connection.value(bomOne)
+        XCTAssertEqual(bomValue, .text("bound"))
+
+        // A non-ASCII identifier still counts its one trailing parameter.
+        let accented = SearchSQL(template: "SELECT 'città' = ?", bindings: [.text("città")])
+        let accentedValue = try await connection.value(accented)
+        XCTAssertEqual(accentedValue, .int(1))
+        await connection.close()
+    }
+
+    private func assertBindingMismatch(_ connection: SQLiteSearchConnection, _ statement: SearchSQL, _ message: String) async {
+        do {
+            _ = try await connection.read { try $0.scalar(statement) }
+            XCTFail("expected a bindingCountMismatch: \(message)")
+        } catch {
+            guard case SQLiteSearchError.bindingCountMismatch = error else {
+                return XCTFail("expected bindingCountMismatch, got \(error): \(message)")
+            }
+        }
+    }
 }
