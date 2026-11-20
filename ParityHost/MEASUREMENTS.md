@@ -825,3 +825,98 @@ not-runnable with the runtime's message); physical devices (none); iPhone 15 Pro
 the asked-for subset); the remaining configurations of the 16,000-cell matrix (at 5 to 7 s a
 cell and one or two simulators, the 400 configurations would take about two days on this
 shared Mac); `--record-reference`; a re-sample of 26.0.1, 26.1, 26.2 with the fixed sampler.
+
+## 10. Re-run on the merged UI fixes (2026-11-20, `findings-fixes` merged at `a2b0f3e`)
+
+The branch `findings-fixes` (the UI owner's field changes, the four new parity scripts
+`binding-insert`, `binding-remove`, `deletion-veto`, `programmatic-conversion`, the
+`ProfileComparator`, `ParitySession.status` keeping failures over not-runnable, the
+hidden-glyph capture fix, the comparator changes D145/D146/D211/D212/D213, and this
+branch's per-major colors) was merged into this branch and the host app rebuilt from it
+(`matrix.py` without `--skip-build`, 7.5 min including the UI tests, the same 8 warning
+lines). The cells of `Verification/fixes/ui.md`, "Parity re-run needed", were run in the
+order the coordinator gave, two simulators at most, each shut down after its run. "Before"
+is the final after-state of section 6.2 for 18.6 and the 5.1 baseline for 17.5 (the 10
+scripts of then; the matrix now has 14, so a configuration is 56 cells, and a cell the
+driver could not run now counts as a failure when a comparison had already failed, which
+is why "not runnable" reads 0).
+
+### 10.1 Step 1: iPhone 15, light, L, both directions and inputs, all 14 scripts, 17.5 and 18.6
+
+| iOS | State | Cells | Pass | Fail | Not runnable | Pixels | Metrics | Event log | Accessibility | Animation | State | Worst px % | Worst ΔE | Worst metric (pt) | Wall time |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 17.5 | before (5.1, committed clone) | 40 | 17 | 14 | 9 | 17/31 | 21/31 | 30/31 | 30/31 | 2/3 | 30/31 | 20.654 | 100.00 | 50.00 | 267 s |
+| 17.5 | merged | 56 | **0** | 56 | 0 | 28/56 | 34/56 | 56/56 | **0/56** | 0/6 | 56/56 | 20.654 | 100.00 | 50.00 | 389 s |
+| 18.6 | before (6.2 final) | 40 | 18 | 13 | 9 | 18/31 | 21/31 | 29/31 | 31/31 | 2/3 | 31/31 | 20.623 | 100.00 | 50.00 | 268 s |
+| 18.6 | merged | 56 | **0** | 56 | 0 | 28/56 | 34/56 | 46/56 | **0/56** | 0/6 | 56/56 | 20.623 | 100.00 | 50.00 | 391 s |
+
+The same cells by direction and script subset (merged code):
+
+| iOS | Direction | Scripts | Cells | Pass | Pixels | Metrics | Event log | Accessibility | Animation | State | Fail on accessibility alone | Driver limits (now failures) |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 17.5 | LTR | the ten of 5.1 | 20 | 0 | 20/20 | 20/20 | 20/20 | 0/20 | 0/2 | 20/20 | 16 | 2 |
+| 17.5 | LTR | all fourteen | 28 | 0 | 28/28 | 28/28 | 28/28 | 0/28 | 0/4 | 28/28 | 21 | 3 |
+| 17.5 | RTL | all fourteen | 28 | 0 | 0/28 | 6/28 | 28/28 | 0/28 | 0/2 | 28/28 | 0 | 9 |
+| 18.6 | LTR | the ten of 5.1 | 20 | 0 | 20/20 | 20/20 | 20/20 | 0/20 | 0/2 | 20/20 | 16 | 2 |
+| 18.6 | LTR | all fourteen | 28 | 0 | 28/28 | 28/28 | 24/28 | 0/28 | 0/4 | 28/28 | 17 | 3 |
+| 18.6 | RTL | all fourteen | 28 | 0 | 0/28 | 6/28 | 22/28 | 0/28 | 0/2 | 28/28 | 0 | 9 |
+
+What the merged code does, cell by cell:
+
+- **The 18/20 LTR groups did not stay at 18: they are at 0, and the cause is one comparator
+  change, not the field.** Every LTR cell on both versions passes pixels, metrics and state
+  exactly as before (20/20 of the ten scripts on each), and fails the accessibility comparator
+  with the same first line, `initial accessibility: node count: reference 3, clone 2` (empty
+  field) or `reference 5, clone 4` (with a token). The reference's tree, as the merged
+  `AccessibilityComparator` now reads it, is `[Image label="", SearchField label="Search"
+  placeholder="Search", Image label="Search" identifier="magnifyingglass"]`; the clone's is
+  `[SearchField ..., Image ... "magnifyingglass"]`, which is also what the reference's tree
+  was in every earlier run of this file: the unlabelled `Image` leaf that UIKit's search
+  field exposes was skipped before the merge and is counted now (`ui.md` item 7: "an
+  unlabelled leaf in either accessibility tree is now a difference"). With that one node the
+  two trees are offset by one and every following node is reported as a type and label
+  mismatch. 16 of the 20 LTR cells of the ten scripts (21 and 17 of the 28 of fourteen) fail
+  on the accessibility comparator alone; with the pre-merge comparator they would pass, so
+  the field's LTR parity at the default size is intact and the regression is in the harness's
+  reading of UIKit's tree (or, if that leaf is meant to be mirrored, a new requirement on the
+  clone to expose an unlabelled image element, which the UI owner should decide).
+- **RTL did not improve.** The reference's tokens are still 26.33 pt tall at y 5 against the
+  clone's 24.33 at y 6 (`initial metrics: token.0.height reference 26.33, clone 24.33`,
+  `token.0.y reference 5.00, clone 6.00`) and `token.0.x reference 222.67, clone 272.67` is
+  unchanged, so pixels fail in all 28 RTL cells (first lines identical to 5.1: `initial
+  pixels: 3.391% differ ... max ΔE 28.53` and `20.623% ... ΔE 100.00` with content). The
+  Arabic labels did arrive on the clone's glyph (`clone "\u{628}\u{62D}\u{62B}"` where the
+  reference's `Image` also reads `\u{628}\u{62D}\u{62B}`), so C1-s04-ui-09's label part is
+  fixed, but the clone's `SearchField` node is still labelled `"Search"` under the Arabic
+  interface. The caret-at-start (D67) and backspace clamp (D9) cells on 18.6 cannot be told
+  apart from the token-height failure that precedes them at the initial checkpoint.
+- **The four new scripts** run on both versions and both inputs (16 cells per version):
+  pixels, metrics and state pass in all of them; they fail accessibility like every other
+  cell; on 18.6 the event log fails in 4 of them (see the listing below) where on 17.5 it
+  passes in all; `programmatic-conversion`'s animation comparator fails on both versions (the
+  conversion's two changed frames are 33 to 50 ms apart in the clone, 17 ms in the reference,
+  the same shape as `text-to-token`).
+- **Driver limits are failures now** (C2-m04-ui-11 fixed as intended): the 4 hardware
+  backspace cells, the 4 Arabic-keyboard "m" cells and the "x" cell of each version are
+  counted as failures with their `driver:` line first, after the comparisons their initial
+  checkpoints had already failed; 12 per version.
+
+The four new scripts, cell by cell (18.6; 17.5 is the same except that its event logs all pass):
+
+| Script | LTR software | LTR hardware | RTL software | RTL hardware |
+|---|---|---|---|---|
+| `binding-insert` | accessibility + event log | accessibility + event log | pixels, metrics, event log, accessibility | same |
+| `binding-remove` | accessibility + event log | accessibility + event log | pixels, metrics, event log, accessibility | same |
+| `deletion-veto` | accessibility | driver: hardware delete key not delivered | pixels, metrics, accessibility | driver: delete key |
+| `programmatic-conversion` | accessibility + animation | accessibility + animation | driver: no "m" key | pixels, metrics, accessibility, animation |
+
+The event-log line of `binding-insert` / `binding-remove` on 18.6 is new and is the field's:
+`event log: entry 3 is didChangeSelection(tokens: [], text: 0+0) on the reference, (end of
+log) on the clone` together with `modifiers: onSelectionChanged fired 0 time(s); the
+reference's textFieldDidChangeSelection, as compared, 1`: when the host inserts or removes a
+token through the binding, UIKit reports one selection change and the clone reports none
+(iOS 18 compares text selection; on 17.5 the entry is filtered and the logs agree). The
+`programmatic-conversion` cells answer `ui.md`'s question the other way round: the event logs
+agree on both versions (UIKit does log the selection of a host-made `replaceTextualPortion`
+token the way the clone now does), and only the animation timing differs.
+

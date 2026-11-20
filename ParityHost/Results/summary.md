@@ -1,10 +1,10 @@
 # Parity matrix results
 
-7520 cell results under `Results/`. Thresholds (specification 15.7): at most 0.5% of pixels differ and no differing pixel exceeds ΔE 2 (CIEDE2000); layout metrics within 0.5 pt; event logs and accessibility trees identical; text-to-token animation within one frame (16.7 ms) with the same final frame.
+7552 cell results under `Results/`. Thresholds (specification 15.7): at most 0.5% of pixels differ and no differing pixel exceeds ΔE 2 (CIEDE2000); layout metrics within 0.5 pt; event logs and accessibility trees identical; text-to-token animation within one frame (16.7 ms) with the same final frame.
 
 ## Coverage
 
-The matrix of specification 12.5 has 800 cells per iOS version and device.
+The matrix of specification 12.5 has 1120 cells per iOS version and device.
 
 | iOS | Device | Results | Ran | Passed | Failed | Not runnable | Not applicable |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -17,14 +17,14 @@ The matrix of specification 12.5 has 800 cells per iOS version and device.
 | 16.4 | iPhone 15 Pro Max | 800 | 0 | 0 | 0 | 800 | 0 |
 | 16.4 | iPhone SE (3rd generation) | 800 | 0 | 0 | 0 | 800 | 0 |
 | 17.5 | iPad (10th generation) | 40 | 31 | 0 | 31 | 9 | 0 |
-| 17.5 | iPhone 15 | 160 | 124 | 35 | 89 | 36 | 0 |
+| 17.5 | iPhone 15 | 176 | 149 | 18 | 131 | 27 | 0 |
 | 17.5 | iPhone SE (3rd generation) | 40 | 31 | 0 | 31 | 9 | 0 |
 | 18.0 | iPhone 15 | 40 | 31 | 17 | 14 | 9 | 0 |
 | 18.2 | iPhone 15 | 40 | 31 | 15 | 16 | 9 | 0 |
 | 18.4 | iPhone 15 | 40 | 31 | 16 | 15 | 9 | 0 |
 | 18.5 | iPhone 15 | 40 | 31 | 17 | 14 | 9 | 0 |
 | 18.6 | iPad (10th generation) | 40 | 31 | 0 | 31 | 9 | 0 |
-| 18.6 | iPhone 15 | 240 | 185 | 35 | 150 | 55 | 0 |
+| 18.6 | iPhone 15 | 256 | 210 | 18 | 192 | 46 | 0 |
 | 18.6 | iPhone SE (3rd generation) | 40 | 31 | 0 | 31 | 9 | 0 |
 | 26.0 | iPhone 15 | 40 | 35 | 0 | 35 | 5 | 0 |
 | 26.1 | iPhone 15 | 40 | 30 | 0 | 30 | 10 | 0 |
@@ -43,14 +43,14 @@ Cells that ran, as passed/compared per comparator, with the worst numbers of the
 | iOS | Device | Pixels | Metrics | Event log | Accessibility | Animation | State | Worst pixel % | Worst ΔE | Worst metric (pt) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | 17.5 | iPad (10th generation) | 0/31 | 19/31 | 21/31 | 27/31 | 0/3 | 27/31 | 26.164 | 100.00 | 254.50 |
-| 17.5 | iPhone 15 | 35/124 | 44/124 | 121/124 | 96/124 | 4/12 | 121/124 | 55.394 | 100.00 | 154.67 |
+| 17.5 | iPhone 15 | 46/149 | 57/149 | 147/149 | 66/149 | 2/15 | 147/149 | 55.394 | 100.00 | 154.67 |
 | 17.5 | iPhone SE (3rd generation) | 0/30 | 20/30 | 30/30 | 30/30 | 0/3 | 30/30 | 21.752 | 100.00 | 50.50 |
 | 18.0 | iPhone 15 | 17/31 | 21/31 | 28/31 | 30/31 | 2/3 | 30/31 | 20.623 | 100.00 | 50.00 |
 | 18.2 | iPhone 15 | 18/31 | 21/31 | 28/31 | 31/31 | 0/3 | 31/31 | 20.623 | 100.00 | 50.00 |
 | 18.4 | iPhone 15 | 17/31 | 21/31 | 28/31 | 30/31 | 1/3 | 30/31 | 20.623 | 100.00 | 50.00 |
 | 18.5 | iPhone 15 | 17/31 | 21/31 | 28/31 | 30/31 | 2/3 | 30/31 | 20.623 | 100.00 | 50.00 |
 | 18.6 | iPad (10th generation) | 0/31 | 21/31 | 29/31 | 31/31 | 0/3 | 31/31 | 17.297 | 100.00 | 50.50 |
-| 18.6 | iPhone 15 | 35/185 | 78/185 | 170/185 | 157/185 | 4/18 | 182/185 | 55.317 | 100.00 | 154.67 |
+| 18.6 | iPhone 15 | 46/210 | 91/210 | 188/210 | 127/210 | 2/21 | 208/210 | 55.317 | 100.00 | 154.67 |
 | 18.6 | iPhone SE (3rd generation) | 0/31 | 21/31 | 28/31 | 31/31 | 0/3 | 31/31 | 21.665 | 100.00 | 50.50 |
 | 26.0 | iPhone 15 | 0/35 | 0/35 | 26/35 | 29/35 | 0/3 | 29/35 | 98.528 | 100.00 | 39965.67 |
 | 26.1 | iPhone 15 | 0/30 | 0/30 | 21/30 | 20/30 | 0/3 | 22/30 | 98.528 | 100.00 | 39965.67 |
@@ -64,7 +64,7 @@ Cells that ran, as passed/compared per comparator, with the worst numbers of the
 
 Cells in which the harness applied one of the deviations specification 12.5 allows.
 
-- 12.5 text selection: 161 cells
+- 12.5 text selection: 174 cells
 - 12.5 range selection: 158 cells
 
 ## Cells that could not run
@@ -73,9 +73,9 @@ Cells in which the harness applied one of the deviations specification 12.5 allo
 |---:|---|
 | 3200 | The iOS 15.5 simulator runtime is not supported on hosts after macOS 26.99.99. |
 | 3200 | no iOS 16.4 simulator runtime is installed on this Mac; iOS 16.0 is installed, but: The iOS 16.0 simulator runtime is not supported on hosts after macOS 26.99.99. |
-| 104 | the driver could not deliver the script's keys to either field: reference: the on-screen keyboard shows no "m" key; clone: the on-screen keyboard shows no "m" key |
-| 101 | the driver could not deliver the script's keys to either field: reference: XCUITest did not deliver the hardware keyboard's delete key to the reference; clone: XCUITest did not deliver the hardware keyboard's delete key to the clone |
-| 27 | the driver could not deliver the script's keys to either field: reference: the on-screen keyboard shows no "x" key; clone: the on-screen keyboard shows no "x" key |
+| 96 | the driver could not deliver the script's keys to either field: reference: the on-screen keyboard shows no "m" key; clone: the on-screen keyboard shows no "m" key |
+| 93 | the driver could not deliver the script's keys to either field: reference: XCUITest did not deliver the hardware keyboard's delete key to the reference; clone: XCUITest did not deliver the hardware keyboard's delete key to the clone |
+| 25 | the driver could not deliver the script's keys to either field: reference: the on-screen keyboard shows no "x" key; clone: the on-screen keyboard shows no "x" key |
 | 21 | the UI test bundle stopped before it reached this cell (xcodebuild exit -15), see /Users/admin/Documents/ZTronSearchEngine/.claude/worktrees/agent-a4017e46f6b0a8d61/ParityHost/.derived/matrix/27.0-iPad-10th-generation/light-L/xcodebuild.log |
 | 4 | the driver could not deliver the script's keys to either field: reference: XCUITest did not deliver the hardware keyboard's delete key to the reference |
 | 2 | the script was cut short: reference: the app stopped reporting itself idle: XCUITest waited more than 30 s for it before tapCancel |
@@ -86,7 +86,7 @@ Cells in which the harness applied one of the deviations specification 12.5 allo
 
 ## Failing cells
 
-720 cells; `summary.csv` lists all of them and each result file lists every failure.
+804 cells; `summary.csv` lists all of them and each result file lists every failure.
 
 | iOS | Device | Appearance | Size | Dir | Input | Script | Failed comparators | Pixel % | ΔE | Metric (pt) | First failure |
 |---|---|---|---|---|---|---|---|---:|---:|---:|---|
@@ -196,20 +196,62 @@ Cells in which the harness applied one of the deviations specification 12.5 allo
 | 17.5 | iPhone 15 | light | AX5 | rtl | software | clear | pixels, metrics, accessibility | 55.394 | 100.00 | 154.67 | initial pixels: 53.763% differ (limit 0.5%), max ΔE 100.00 (limit 2.0), 179423 px over the limit |
 | 17.5 | iPhone 15 | light | AX5 | rtl | software | focus-round-trip | pixels, metrics | 9.346 | 28.75 | 0.67 | initial pixels: 2.386% differ (limit 0.5%), max ΔE 28.75 (limit 2.0), 7354 px over the limit |
 | 17.5 | iPhone 15 | light | AX5 | rtl | software | tap-select | pixels, metrics, accessibility | 12.702 | 43.91 | 5.67 | initial pixels: 12.542% differ (limit 0.5%), max ΔE 28.75 (limit 2.0), 39861 px over the limit |
-| 17.5 | iPhone 15 | light | L | ltr | hardware | type | pixels, eventLog, accessibility, state | 0.533 | 92.46 | 0.00 | typed state: text: reference "mp", clone "map" |
-| 17.5 | iPhone 15 | light | L | rtl | hardware | cancel | pixels, metrics | 4.507 | 92.46 | 2.00 | initial pixels: 3.589% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 3770 px over the limit |
-| 17.5 | iPhone 15 | light | L | rtl | hardware | clear | pixels, metrics | 20.654 | 100.00 | 50.00 | initial pixels: 20.654% differ (limit 0.5%), max ΔE 100.00 (limit 2.0), 24877 px over the limit |
-| 17.5 | iPhone 15 | light | L | rtl | hardware | focus-round-trip | pixels | 1.081 | 28.74 | 0.33 | initial pixels: 1.081% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 1100 px over the limit |
-| 17.5 | iPhone 15 | light | L | rtl | hardware | submit | pixels | 1.099 | 92.46 | 0.33 | initial pixels: 1.081% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 1100 px over the limit |
-| 17.5 | iPhone 15 | light | L | rtl | hardware | tap-select | pixels, metrics | 5.362 | 43.91 | 2.00 | initial pixels: 5.362% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 5628 px over the limit |
-| 17.5 | iPhone 15 | light | L | rtl | hardware | text-to-token | pixels, metrics, animation | 2.133 | 92.46 | 2.00 | initial pixels: 1.081% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 1100 px over the limit |
-| 17.5 | iPhone 15 | light | L | rtl | hardware | token-overflow | pixels, metrics | 15.373 | 92.46 | 2.00 | initial pixels: 14.751% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 13525 px over the limit |
-| 17.5 | iPhone 15 | light | L | rtl | hardware | type | pixels, metrics | 4.353 | 92.46 | 2.00 | initial pixels: 3.589% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 3770 px over the limit |
-| 17.5 | iPhone 15 | light | L | rtl | software | backspace-delete | pixels, metrics | 5.362 | 28.53 | 2.00 | initial pixels: 5.362% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 5628 px over the limit |
-| 17.5 | iPhone 15 | light | L | rtl | software | backspace-select | pixels, metrics | 5.362 | 41.55 | 2.00 | initial pixels: 5.362% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 5628 px over the limit |
-| 17.5 | iPhone 15 | light | L | rtl | software | clear | pixels, metrics | 20.654 | 100.00 | 50.00 | initial pixels: 20.654% differ (limit 0.5%), max ΔE 100.00 (limit 2.0), 24877 px over the limit |
-| 17.5 | iPhone 15 | light | L | rtl | software | focus-round-trip | pixels | 1.081 | 28.74 | 0.33 | initial pixels: 1.081% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 1100 px over the limit |
-| 17.5 | iPhone 15 | light | L | rtl | software | tap-select | pixels, metrics | 5.362 | 43.91 | 2.00 | initial pixels: 5.362% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 5628 px over the limit |
+| 17.5 | iPhone 15 | light | L | ltr | hardware | backspace-delete | accessibility | 0.034 | 0.68 | 0.00 | driver: reference: XCUITest did not deliver the hardware keyboard's delete key to the reference |
+| 17.5 | iPhone 15 | light | L | ltr | hardware | backspace-select | accessibility | 0.034 | 0.68 | 0.00 | driver: reference: XCUITest did not deliver the hardware keyboard's delete key to the reference |
+| 17.5 | iPhone 15 | light | L | ltr | hardware | binding-insert | accessibility | 0.031 | 0.68 | 0.00 | initial accessibility: node count: reference 5, clone 4 |
+| 17.5 | iPhone 15 | light | L | ltr | hardware | binding-remove | accessibility | 0.034 | 0.68 | 0.00 | initial accessibility: node count: reference 6, clone 5 |
+| 17.5 | iPhone 15 | light | L | ltr | hardware | cancel | accessibility | 0.018 | 0.68 | 0.00 | initial accessibility: node count: reference 5, clone 4 |
+| 17.5 | iPhone 15 | light | L | ltr | hardware | clear | accessibility | 0.018 | 0.68 | 0.00 | initial accessibility: node count: reference 5, clone 4 |
+| 17.5 | iPhone 15 | light | L | ltr | hardware | deletion-veto | accessibility | 0.018 | 0.68 | 0.00 | driver: reference: XCUITest did not deliver the hardware keyboard's delete key to the reference |
+| 17.5 | iPhone 15 | light | L | ltr | hardware | focus-round-trip | accessibility | 0.002 | 0.57 | 0.00 | initial accessibility: node count: reference 3, clone 2 |
+| 17.5 | iPhone 15 | light | L | ltr | hardware | programmatic-conversion | accessibility, animation | 0.002 | 0.72 | 0.00 | initial accessibility: node count: reference 3, clone 2 |
+| 17.5 | iPhone 15 | light | L | ltr | hardware | submit | accessibility | 0.002 | 0.57 | 0.00 | initial accessibility: node count: reference 3, clone 2 |
+| 17.5 | iPhone 15 | light | L | ltr | hardware | tap-select | accessibility | 0.129 | 0.68 | 0.00 | initial accessibility: node count: reference 6, clone 5 |
+| 17.5 | iPhone 15 | light | L | ltr | hardware | text-to-token | accessibility, animation | 0.002 | 0.72 | 0.00 | initial accessibility: node count: reference 3, clone 2 |
+| 17.5 | iPhone 15 | light | L | ltr | hardware | token-overflow | accessibility | 0.233 | 0.68 | 0.00 | initial accessibility: node count: reference 16, clone 15 |
+| 17.5 | iPhone 15 | light | L | ltr | hardware | type | accessibility | 0.018 | 0.68 | 0.00 | initial accessibility: node count: reference 5, clone 4 |
+| 17.5 | iPhone 15 | light | L | ltr | software | backspace-delete | accessibility | 0.034 | 0.68 | 0.00 | initial accessibility: node count: reference 6, clone 5 |
+| 17.5 | iPhone 15 | light | L | ltr | software | backspace-select | accessibility | 0.036 | 0.68 | 0.00 | initial accessibility: node count: reference 6, clone 5 |
+| 17.5 | iPhone 15 | light | L | ltr | software | binding-insert | accessibility | 0.031 | 0.68 | 0.00 | initial accessibility: node count: reference 5, clone 4 |
+| 17.5 | iPhone 15 | light | L | ltr | software | binding-remove | accessibility | 0.034 | 0.68 | 0.00 | initial accessibility: node count: reference 6, clone 5 |
+| 17.5 | iPhone 15 | light | L | ltr | software | cancel | accessibility | 0.018 | 0.68 | 0.00 | initial accessibility: node count: reference 5, clone 4 |
+| 17.5 | iPhone 15 | light | L | ltr | software | clear | accessibility | 0.018 | 0.68 | 0.00 | initial accessibility: node count: reference 5, clone 4 |
+| 17.5 | iPhone 15 | light | L | ltr | software | deletion-veto | accessibility | 0.018 | 0.72 | 0.00 | initial accessibility: node count: reference 5, clone 4 |
+| 17.5 | iPhone 15 | light | L | ltr | software | focus-round-trip | accessibility | 0.002 | 0.57 | 0.00 | initial accessibility: node count: reference 3, clone 2 |
+| 17.5 | iPhone 15 | light | L | ltr | software | programmatic-conversion | accessibility, animation | 0.002 | 0.72 | 0.00 | initial accessibility: node count: reference 3, clone 2 |
+| 17.5 | iPhone 15 | light | L | ltr | software | submit | accessibility | 0.002 | 0.57 | 0.00 | initial accessibility: node count: reference 3, clone 2 |
+| 17.5 | iPhone 15 | light | L | ltr | software | tap-select | accessibility | 0.129 | 0.68 | 0.00 | initial accessibility: node count: reference 6, clone 5 |
+| 17.5 | iPhone 15 | light | L | ltr | software | text-to-token | accessibility, animation | 0.002 | 0.72 | 0.00 | initial accessibility: node count: reference 3, clone 2 |
+| 17.5 | iPhone 15 | light | L | ltr | software | token-overflow | accessibility | 0.233 | 0.68 | 0.00 | initial accessibility: node count: reference 16, clone 15 |
+| 17.5 | iPhone 15 | light | L | ltr | software | type | accessibility | 0.018 | 0.68 | 0.00 | initial accessibility: node count: reference 5, clone 4 |
+| 17.5 | iPhone 15 | light | L | rtl | hardware | backspace-delete | pixels, metrics, accessibility | 5.362 | 28.53 | 2.00 | driver: reference: XCUITest did not deliver the hardware keyboard's delete key to the reference |
+| 17.5 | iPhone 15 | light | L | rtl | hardware | backspace-select | pixels, metrics, accessibility | 5.362 | 28.53 | 2.00 | driver: reference: XCUITest did not deliver the hardware keyboard's delete key to the reference |
+| 17.5 | iPhone 15 | light | L | rtl | hardware | binding-insert | pixels, metrics, accessibility | 5.324 | 28.53 | 2.00 | initial pixels: 3.589% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 3770 px over the limit |
+| 17.5 | iPhone 15 | light | L | rtl | hardware | binding-remove | pixels, metrics, accessibility | 5.362 | 28.53 | 2.00 | initial pixels: 5.362% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 5628 px over the limit |
+| 17.5 | iPhone 15 | light | L | rtl | hardware | cancel | pixels, metrics, accessibility | 4.507 | 92.46 | 2.00 | initial pixels: 3.589% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 3770 px over the limit |
+| 17.5 | iPhone 15 | light | L | rtl | hardware | clear | pixels, metrics, accessibility | 20.654 | 100.00 | 50.00 | initial pixels: 20.654% differ (limit 0.5%), max ΔE 100.00 (limit 2.0), 24877 px over the limit |
+| 17.5 | iPhone 15 | light | L | rtl | hardware | deletion-veto | pixels, metrics, accessibility | 3.589 | 28.53 | 2.00 | driver: reference: XCUITest did not deliver the hardware keyboard's delete key to the reference |
+| 17.5 | iPhone 15 | light | L | rtl | hardware | focus-round-trip | pixels, accessibility | 1.081 | 28.74 | 0.33 | initial pixels: 1.081% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 1100 px over the limit |
+| 17.5 | iPhone 15 | light | L | rtl | hardware | programmatic-conversion | pixels, metrics, accessibility, animation | 2.133 | 92.46 | 2.00 | initial pixels: 1.081% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 1100 px over the limit |
+| 17.5 | iPhone 15 | light | L | rtl | hardware | submit | pixels, accessibility | 1.099 | 92.46 | 0.33 | initial pixels: 1.081% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 1100 px over the limit |
+| 17.5 | iPhone 15 | light | L | rtl | hardware | tap-select | pixels, metrics, accessibility | 5.362 | 43.91 | 2.00 | initial pixels: 5.362% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 5628 px over the limit |
+| 17.5 | iPhone 15 | light | L | rtl | hardware | text-to-token | pixels, metrics, accessibility, animation | 2.133 | 92.46 | 2.00 | initial pixels: 1.081% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 1100 px over the limit |
+| 17.5 | iPhone 15 | light | L | rtl | hardware | token-overflow | pixels, metrics, accessibility | 15.373 | 92.46 | 2.00 | initial pixels: 14.751% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 13525 px over the limit |
+| 17.5 | iPhone 15 | light | L | rtl | hardware | type | pixels, metrics, accessibility | 4.353 | 92.46 | 2.00 | initial pixels: 3.589% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 3770 px over the limit |
+| 17.5 | iPhone 15 | light | L | rtl | software | backspace-delete | pixels, metrics, accessibility | 5.362 | 28.53 | 2.00 | initial pixels: 5.362% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 5628 px over the limit |
+| 17.5 | iPhone 15 | light | L | rtl | software | backspace-select | pixels, metrics, accessibility | 5.362 | 41.55 | 2.00 | initial pixels: 5.362% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 5628 px over the limit |
+| 17.5 | iPhone 15 | light | L | rtl | software | binding-insert | pixels, metrics, accessibility | 5.324 | 28.53 | 2.00 | initial pixels: 3.589% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 3770 px over the limit |
+| 17.5 | iPhone 15 | light | L | rtl | software | binding-remove | pixels, metrics, accessibility | 5.362 | 28.53 | 2.00 | initial pixels: 5.362% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 5628 px over the limit |
+| 17.5 | iPhone 15 | light | L | rtl | software | cancel | pixels, metrics, accessibility | 3.589 | 28.53 | 2.00 | driver: reference: the on-screen keyboard shows no "m" key |
+| 17.5 | iPhone 15 | light | L | rtl | software | clear | pixels, metrics, accessibility | 20.654 | 100.00 | 50.00 | initial pixels: 20.654% differ (limit 0.5%), max ΔE 100.00 (limit 2.0), 24877 px over the limit |
+| 17.5 | iPhone 15 | light | L | rtl | software | deletion-veto | pixels, metrics, accessibility | 3.644 | 43.91 | 2.00 | initial pixels: 3.589% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 3770 px over the limit |
+| 17.5 | iPhone 15 | light | L | rtl | software | focus-round-trip | pixels, accessibility | 1.081 | 28.74 | 0.33 | initial pixels: 1.081% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 1100 px over the limit |
+| 17.5 | iPhone 15 | light | L | rtl | software | programmatic-conversion | pixels, accessibility | 1.081 | 28.74 | 0.33 | driver: reference: the on-screen keyboard shows no "m" key |
+| 17.5 | iPhone 15 | light | L | rtl | software | submit | pixels, accessibility | 1.081 | 28.74 | 0.33 | driver: reference: the on-screen keyboard shows no "m" key |
+| 17.5 | iPhone 15 | light | L | rtl | software | tap-select | pixels, metrics, accessibility | 5.362 | 43.91 | 2.00 | initial pixels: 5.362% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 5628 px over the limit |
+| 17.5 | iPhone 15 | light | L | rtl | software | text-to-token | pixels, accessibility | 1.081 | 28.74 | 0.33 | driver: reference: the on-screen keyboard shows no "m" key |
+| 17.5 | iPhone 15 | light | L | rtl | software | token-overflow | pixels, metrics, accessibility | 14.883 | 28.53 | 2.00 | driver: reference: the on-screen keyboard shows no "x" key |
+| 17.5 | iPhone 15 | light | L | rtl | software | type | pixels, metrics, accessibility | 3.589 | 28.53 | 2.00 | driver: reference: the on-screen keyboard shows no "m" key |
 | 17.5 | iPhone SE (3rd generation) | light | L | ltr | hardware | cancel | pixels | 3.769 | 92.46 | 0.50 | initial pixels: 2.412% differ (limit 0.5%), max ΔE 27.58 (limit 2.0), 1009 px over the limit |
 | 17.5 | iPhone SE (3rd generation) | light | L | ltr | hardware | clear | pixels | 4.461 | 92.46 | 0.50 | initial pixels: 4.461% differ (limit 0.5%), max ΔE 92.46 (limit 2.0), 1986 px over the limit |
 | 17.5 | iPhone SE (3rd generation) | light | L | ltr | hardware | focus-round-trip | pixels | 1.706 | 28.74 | 0.50 | initial pixels: 1.706% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 733 px over the limit |
@@ -406,89 +448,47 @@ Cells in which the harness applied one of the deviations specification 12.5 allo
 | 18.6 | iPhone 15 | light | AX5 | rtl | software | clear | pixels, metrics, eventLog, accessibility | 55.317 | 100.00 | 154.67 | initial pixels: 53.641% differ (limit 0.5%), max ΔE 100.00 (limit 2.0), 179241 px over the limit |
 | 18.6 | iPhone 15 | light | AX5 | rtl | software | focus-round-trip | pixels, metrics | 9.378 | 28.75 | 1.00 | initial pixels: 2.698% differ (limit 0.5%), max ΔE 28.75 (limit 2.0), 8130 px over the limit |
 | 18.6 | iPhone 15 | light | AX5 | rtl | software | tap-select | pixels, metrics, accessibility | 12.676 | 43.91 | 5.67 | initial pixels: 12.437% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 41483 px over the limit |
-| 18.6 | iPhone 15 | light | L | ltr | hardware | type | pixels, eventLog, accessibility, state | 0.528 | 92.46 | 0.00 | typed state: text: reference "mp", clone "map" |
-| 18.6 | iPhone 15 | light | L | rtl | hardware | cancel | pixels, metrics | 4.382 | 92.46 | 2.00 | initial pixels: 3.391% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 3766 px over the limit |
-| 18.6 | iPhone 15 | light | L | rtl | hardware | clear | pixels, metrics, eventLog | 20.623 | 100.00 | 50.00 | initial pixels: 20.623% differ (limit 0.5%), max ΔE 100.00 (limit 2.0), 24878 px over the limit |
-| 18.6 | iPhone 15 | light | L | rtl | hardware | focus-round-trip | pixels | 1.083 | 28.74 | 0.33 | initial pixels: 1.083% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 1100 px over the limit |
-| 18.6 | iPhone 15 | light | L | rtl | hardware | submit | pixels | 1.099 | 92.46 | 0.33 | initial pixels: 1.083% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 1100 px over the limit |
-| 18.6 | iPhone 15 | light | L | rtl | hardware | tap-select | pixels, metrics | 5.053 | 43.91 | 2.00 | initial pixels: 5.053% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 5624 px over the limit |
-| 18.6 | iPhone 15 | light | L | rtl | hardware | text-to-token | pixels, metrics, animation | 2.021 | 92.46 | 2.00 | initial pixels: 1.083% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 1100 px over the limit |
-| 18.6 | iPhone 15 | light | L | rtl | hardware | token-overflow | pixels, metrics | 16.329 | 91.77 | 2.00 | initial pixels: 14.040% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 13513 px over the limit |
-| 18.6 | iPhone 15 | light | L | rtl | hardware | type | pixels, metrics | 4.223 | 92.46 | 2.00 | initial pixels: 3.391% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 3766 px over the limit |
-| 18.6 | iPhone 15 | light | L | rtl | software | backspace-delete | pixels, metrics | 5.053 | 28.53 | 2.00 | initial pixels: 5.053% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 5624 px over the limit |
-| 18.6 | iPhone 15 | light | L | rtl | software | backspace-select | pixels, metrics | 5.053 | 41.55 | 2.00 | initial pixels: 5.053% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 5624 px over the limit |
-| 18.6 | iPhone 15 | light | L | rtl | software | clear | pixels, metrics, eventLog | 20.623 | 100.00 | 50.00 | initial pixels: 20.623% differ (limit 0.5%), max ΔE 100.00 (limit 2.0), 24878 px over the limit |
-| 18.6 | iPhone 15 | light | L | rtl | software | focus-round-trip | pixels | 1.083 | 28.74 | 0.33 | initial pixels: 1.083% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 1100 px over the limit |
-| 18.6 | iPhone 15 | light | L | rtl | software | tap-select | pixels, metrics | 5.053 | 43.91 | 2.00 | initial pixels: 5.053% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 5624 px over the limit |
-| 18.6 | iPhone 15 | light | XS | ltr | hardware | cancel | pixels | 2.282 | 91.77 | 0.33 | initial pixels: 1.556% differ (limit 0.5%), max ΔE 27.96 (limit 2.0), 1055 px over the limit |
-| 18.6 | iPhone 15 | light | XS | ltr | hardware | clear | pixels | 2.684 | 91.77 | 0.33 | initial pixels: 2.684% differ (limit 0.5%), max ΔE 91.77 (limit 2.0), 2096 px over the limit |
-| 18.6 | iPhone 15 | light | XS | ltr | hardware | focus-round-trip | pixels | 0.235 | 6.09 | 0.00 | initial pixels: 0.233% differ (limit 0.5%), max ΔE 6.09 (limit 2.0), 36 px over the limit |
-| 18.6 | iPhone 15 | light | XS | ltr | hardware | submit | pixels | 0.371 | 6.59 | 0.00 | initial pixels: 0.233% differ (limit 0.5%), max ΔE 6.09 (limit 2.0), 36 px over the limit |
-| 18.6 | iPhone 15 | light | XS | ltr | hardware | tap-select | pixels | 2.471 | 39.46 | 0.33 | initial pixels: 2.471% differ (limit 0.5%), max ΔE 27.96 (limit 2.0), 1872 px over the limit |
-| 18.6 | iPhone 15 | light | XS | ltr | hardware | text-to-token | pixels, animation | 0.464 | 6.59 | 0.00 | initial pixels: 0.233% differ (limit 0.5%), max ΔE 6.09 (limit 2.0), 36 px over the limit |
-| 18.6 | iPhone 15 | light | XS | ltr | hardware | token-overflow | pixels, metrics | 9.789 | 27.96 | 0.67 | initial pixels: 9.789% differ (limit 0.5%), max ΔE 27.96 (limit 2.0), 6252 px over the limit |
-| 18.6 | iPhone 15 | light | XS | ltr | hardware | type | pixels | 2.282 | 91.77 | 0.33 | initial pixels: 1.556% differ (limit 0.5%), max ΔE 27.96 (limit 2.0), 1055 px over the limit |
-| 18.6 | iPhone 15 | light | XS | ltr | software | backspace-delete | pixels | 2.471 | 27.96 | 0.33 | initial pixels: 2.471% differ (limit 0.5%), max ΔE 27.96 (limit 2.0), 1872 px over the limit |
-| 18.6 | iPhone 15 | light | XS | ltr | software | backspace-select | pixels | 2.471 | 27.96 | 0.33 | initial pixels: 2.471% differ (limit 0.5%), max ΔE 27.96 (limit 2.0), 1872 px over the limit |
-| 18.6 | iPhone 15 | light | XS | ltr | software | cancel | pixels | 2.282 | 91.77 | 0.33 | initial pixels: 1.556% differ (limit 0.5%), max ΔE 27.96 (limit 2.0), 1055 px over the limit |
-| 18.6 | iPhone 15 | light | XS | ltr | software | clear | pixels | 2.684 | 91.77 | 0.33 | initial pixels: 2.684% differ (limit 0.5%), max ΔE 91.77 (limit 2.0), 2096 px over the limit |
-| 18.6 | iPhone 15 | light | XS | ltr | software | focus-round-trip | pixels | 0.235 | 6.09 | 0.00 | initial pixels: 0.233% differ (limit 0.5%), max ΔE 6.09 (limit 2.0), 36 px over the limit |
-| 18.6 | iPhone 15 | light | XS | ltr | software | submit | pixels | 0.371 | 6.59 | 0.00 | initial pixels: 0.233% differ (limit 0.5%), max ΔE 6.09 (limit 2.0), 36 px over the limit |
-| 18.6 | iPhone 15 | light | XS | ltr | software | tap-select | pixels | 2.471 | 39.46 | 0.33 | initial pixels: 2.471% differ (limit 0.5%), max ΔE 27.96 (limit 2.0), 1872 px over the limit |
-| 18.6 | iPhone 15 | light | XS | ltr | software | text-to-token | pixels, animation | 0.464 | 6.59 | 0.00 | initial pixels: 0.233% differ (limit 0.5%), max ΔE 6.09 (limit 2.0), 36 px over the limit |
-| 18.6 | iPhone 15 | light | XS | ltr | software | token-overflow | pixels, metrics | 9.789 | 27.96 | 0.67 | initial pixels: 9.789% differ (limit 0.5%), max ΔE 27.96 (limit 2.0), 6252 px over the limit |
-| 18.6 | iPhone 15 | light | XS | ltr | software | type | pixels | 2.282 | 91.77 | 0.33 | initial pixels: 1.556% differ (limit 0.5%), max ΔE 27.96 (limit 2.0), 1055 px over the limit |
-| 18.6 | iPhone 15 | light | XS | rtl | hardware | cancel | pixels, metrics | 4.314 | 91.11 | 1.67 | initial pixels: 3.679% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 3316 px over the limit |
-| 18.6 | iPhone 15 | light | XS | rtl | hardware | clear | pixels, metrics, eventLog | 17.797 | 100.00 | 42.00 | initial pixels: 17.797% differ (limit 0.5%), max ΔE 100.00 (limit 2.0), 18192 px over the limit |
-| 18.6 | iPhone 15 | light | XS | rtl | hardware | focus-round-trip | pixels | 1.259 | 28.74 | 0.00 | initial pixels: 1.259% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 925 px over the limit |
-| 18.6 | iPhone 15 | light | XS | rtl | hardware | submit | pixels | 1.259 | 28.74 | 0.33 | initial pixels: 1.259% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 925 px over the limit |
-| 18.6 | iPhone 15 | light | XS | rtl | hardware | tap-select | pixels, metrics | 5.438 | 43.91 | 1.67 | initial pixels: 5.438% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 5039 px over the limit |
-| 18.6 | iPhone 15 | light | XS | rtl | hardware | text-to-token | pixels, metrics, animation | 1.996 | 42.92 | 1.67 | initial pixels: 1.259% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 925 px over the limit |
-| 18.6 | iPhone 15 | light | XS | rtl | hardware | token-overflow | pixels, metrics | 15.675 | 90.68 | 1.67 | initial pixels: 5.996% differ (limit 0.5%), max ΔE 28.05 (limit 2.0), 5729 px over the limit |
-| 18.6 | iPhone 15 | light | XS | rtl | hardware | type | pixels, metrics | 4.136 | 91.11 | 1.67 | initial pixels: 3.679% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 3316 px over the limit |
-| 18.6 | iPhone 15 | light | XS | rtl | software | backspace-delete | pixels, metrics | 5.438 | 28.53 | 1.67 | initial pixels: 5.438% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 5039 px over the limit |
-| 18.6 | iPhone 15 | light | XS | rtl | software | backspace-select | pixels, metrics | 5.438 | 41.56 | 1.67 | initial pixels: 5.438% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 5039 px over the limit |
-| 18.6 | iPhone 15 | light | XS | rtl | software | clear | pixels, metrics, eventLog | 17.797 | 100.00 | 42.00 | initial pixels: 17.797% differ (limit 0.5%), max ΔE 100.00 (limit 2.0), 18192 px over the limit |
-| 18.6 | iPhone 15 | light | XS | rtl | software | focus-round-trip | pixels | 1.259 | 28.74 | 0.00 | initial pixels: 1.259% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 925 px over the limit |
-| 18.6 | iPhone 15 | light | XS | rtl | software | tap-select | pixels, metrics | 5.438 | 43.91 | 1.67 | initial pixels: 5.438% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 5039 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | ltr | hardware | clear | pixels | 0.388 | 7.50 | 0.00 | initial pixels: 0.385% differ (limit 0.5%), max ΔE 7.50 (limit 2.0), 111 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | ltr | hardware | focus-round-trip | pixels | 0.238 | 7.09 | 0.00 | initial pixels: 0.236% differ (limit 0.5%), max ΔE 7.09 (limit 2.0), 88 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | ltr | hardware | submit | pixels | 0.379 | 7.50 | 0.00 | initial pixels: 0.236% differ (limit 0.5%), max ΔE 7.09 (limit 2.0), 88 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | ltr | hardware | tap-select | pixels | 0.395 | 7.50 | 0.00 | initial pixels: 0.394% differ (limit 0.5%), max ΔE 7.50 (limit 2.0), 111 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | ltr | hardware | text-to-token | pixels, animation | 0.379 | 7.50 | 0.00 | initial pixels: 0.236% differ (limit 0.5%), max ΔE 7.09 (limit 2.0), 88 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | ltr | hardware | token-overflow | pixels, metrics | 4.542 | 28.02 | 1.33 | initial pixels: 4.542% differ (limit 0.5%), max ΔE 28.02 (limit 2.0), 2629 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | ltr | hardware | type | pixels | 0.388 | 7.50 | 0.00 | initial pixels: 0.385% differ (limit 0.5%), max ΔE 7.50 (limit 2.0), 111 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | ltr | software | backspace-delete | pixels | 0.394 | 7.50 | 0.00 | initial pixels: 0.394% differ (limit 0.5%), max ΔE 7.50 (limit 2.0), 111 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | ltr | software | backspace-select | pixels | 0.518 | 7.50 | 0.00 | initial pixels: 0.394% differ (limit 0.5%), max ΔE 7.50 (limit 2.0), 111 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | ltr | software | cancel | pixels | 0.388 | 7.50 | 0.00 | initial pixels: 0.385% differ (limit 0.5%), max ΔE 7.50 (limit 2.0), 111 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | ltr | software | clear | pixels | 0.388 | 7.50 | 0.00 | initial pixels: 0.385% differ (limit 0.5%), max ΔE 7.50 (limit 2.0), 111 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | ltr | software | focus-round-trip | pixels | 0.238 | 7.09 | 0.00 | initial pixels: 0.236% differ (limit 0.5%), max ΔE 7.09 (limit 2.0), 88 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | ltr | software | submit | pixels | 0.379 | 7.50 | 0.00 | initial pixels: 0.236% differ (limit 0.5%), max ΔE 7.09 (limit 2.0), 88 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | ltr | software | tap-select | pixels | 0.395 | 7.50 | 0.00 | initial pixels: 0.394% differ (limit 0.5%), max ΔE 7.50 (limit 2.0), 111 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | ltr | software | text-to-token | pixels, animation | 0.379 | 7.50 | 0.00 | initial pixels: 0.236% differ (limit 0.5%), max ΔE 7.09 (limit 2.0), 88 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | ltr | software | token-overflow | pixels, metrics | 4.542 | 28.02 | 1.33 | initial pixels: 4.542% differ (limit 0.5%), max ΔE 28.02 (limit 2.0), 2629 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | ltr | software | type | pixels | 0.388 | 7.50 | 0.00 | initial pixels: 0.385% differ (limit 0.5%), max ΔE 7.50 (limit 2.0), 111 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | rtl | hardware | cancel | pixels, metrics | 5.771 | 92.46 | 2.67 | initial pixels: 4.442% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 6164 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | rtl | hardware | clear | pixels, metrics, eventLog | 26.290 | 100.00 | 65.00 | initial pixels: 26.290% differ (limit 0.5%), max ΔE 100.00 (limit 2.0), 41144 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | rtl | hardware | focus-round-trip | pixels, metrics | 1.751 | 28.75 | 0.67 | initial pixels: 1.747% differ (limit 0.5%), max ΔE 28.75 (limit 2.0), 2249 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | rtl | hardware | submit | pixels, metrics | 1.747 | 92.46 | 0.67 | initial pixels: 1.747% differ (limit 0.5%), max ΔE 28.75 (limit 2.0), 2249 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | rtl | hardware | tap-select | pixels, metrics | 6.654 | 43.91 | 2.67 | initial pixels: 6.654% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 9551 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | rtl | hardware | text-to-token | pixels, metrics, animation | 2.713 | 92.46 | 2.67 | initial pixels: 1.747% differ (limit 0.5%), max ΔE 28.75 (limit 2.0), 2249 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | rtl | hardware | token-overflow | pixels, metrics | 15.933 | 92.46 | 2.67 | initial pixels: 13.682% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 16999 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | rtl | hardware | type | pixels, metrics | 5.649 | 92.46 | 2.67 | initial pixels: 4.442% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 6164 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | rtl | software | backspace-delete | pixels, metrics | 6.654 | 28.53 | 2.67 | initial pixels: 6.654% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 9551 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | rtl | software | backspace-select | pixels, metrics | 6.654 | 43.91 | 2.67 | initial pixels: 6.654% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 9551 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | rtl | software | clear | pixels, metrics, eventLog | 26.290 | 100.00 | 65.00 | initial pixels: 26.290% differ (limit 0.5%), max ΔE 100.00 (limit 2.0), 41144 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | rtl | software | focus-round-trip | pixels, metrics | 1.751 | 28.75 | 0.67 | initial pixels: 1.747% differ (limit 0.5%), max ΔE 28.75 (limit 2.0), 2249 px over the limit |
-| 18.6 | iPhone 15 | light | XXXL | rtl | software | tap-select | pixels, metrics | 6.654 | 43.91 | 2.67 | initial pixels: 6.654% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 9551 px over the limit |
-| 18.6 | iPhone SE (3rd generation) | light | L | ltr | hardware | cancel | pixels | 3.736 | 92.46 | 0.50 | initial pixels: 2.379% differ (limit 0.5%), max ΔE 25.38 (limit 2.0), 993 px over the limit |
-| 18.6 | iPhone SE (3rd generation) | light | L | ltr | hardware | clear | pixels | 4.434 | 92.46 | 0.50 | initial pixels: 4.434% differ (limit 0.5%), max ΔE 92.46 (limit 2.0), 1970 px over the limit |
-| 18.6 | iPhone SE (3rd generation) | light | L | ltr | hardware | focus-round-trip | pixels | 1.698 | 28.74 | 0.50 | initial pixels: 1.698% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 734 px over the limit |
-| 18.6 | iPhone SE (3rd generation) | light | L | ltr | hardware | submit | pixels | 1.698 | 92.46 | 0.50 | initial pixels: 1.698% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 734 px over the limit |
-| 18.6 | iPhone SE (3rd generation) | light | L | ltr | hardware | tap-select | pixels | 3.664 | 41.55 | 0.50 | initial pixels: 3.664% differ (limit 0.5%), max ΔE 25.38 (limit 2.0), 1524 px over the limit |
-| 18.6 | iPhone SE (3rd generation) | light | L | ltr | hardware | text-to-token | pixels, animation | 1.698 | 92.46 | 0.50 | initial pixels: 1.698% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 734 px over the limit |
-| 18.6 | iPhone SE (3rd generation) | light | L | ltr | hardware | token-overflow | pixels | 15.203 | 92.46 | 0.50 | initial pixels: 14.821% differ (limit 0.5%), max ΔE 25.38 (limit 2.0), 3776 px over the limit |
-| 18.6 | iPhone SE (3rd generation) | light | L | ltr | hardware | type | pixels | 3.736 | 92.46 | 0.50 | initial pixels: 2.379% differ (limit 0.5%), max ΔE 25.38 (limit 2.0), 993 px over the limit |
-| 18.6 | iPhone SE (3rd generation) | light | L | ltr | software | backspace-delete | pixels | 3.664 | 25.38 | 0.50 | initial pixels: 3.664% differ (limit 0.5%), max ΔE 25.38 (limit 2.0), 1524 px over the limit |
+| 18.6 | iPhone 15 | light | L | ltr | hardware | backspace-delete | accessibility | 0.026 | 0.63 | 0.00 | driver: reference: XCUITest did not deliver the hardware keyboard's delete key to the reference |
+| 18.6 | iPhone 15 | light | L | ltr | hardware | backspace-select | accessibility | 0.026 | 0.63 | 0.00 | driver: reference: XCUITest did not deliver the hardware keyboard's delete key to the reference |
+| 18.6 | iPhone 15 | light | L | ltr | hardware | binding-insert | eventLog, accessibility | 0.024 | 0.63 | 0.00 | initial accessibility: node count: reference 5, clone 4 |
+| 18.6 | iPhone 15 | light | L | ltr | hardware | binding-remove | eventLog, accessibility | 0.026 | 0.63 | 0.00 | initial accessibility: node count: reference 6, clone 5 |
+| 18.6 | iPhone 15 | light | L | ltr | hardware | cancel | accessibility | 0.013 | 0.63 | 0.00 | initial accessibility: node count: reference 5, clone 4 |
+| 18.6 | iPhone 15 | light | L | ltr | hardware | clear | accessibility | 0.013 | 0.63 | 0.00 | initial accessibility: node count: reference 5, clone 4 |
+| 18.6 | iPhone 15 | light | L | ltr | hardware | deletion-veto | accessibility | 0.013 | 0.63 | 0.00 | driver: reference: XCUITest did not deliver the hardware keyboard's delete key to the reference |
+| 18.6 | iPhone 15 | light | L | ltr | hardware | focus-round-trip | accessibility | 0.003 | 0.57 | 0.00 | initial accessibility: node count: reference 3, clone 2 |
+| 18.6 | iPhone 15 | light | L | ltr | hardware | programmatic-conversion | accessibility, animation | 0.004 | 0.57 | 0.00 | initial accessibility: node count: reference 3, clone 2 |
+| 18.6 | iPhone 15 | light | L | ltr | hardware | submit | accessibility | 0.003 | 0.57 | 0.00 | initial accessibility: node count: reference 3, clone 2 |
+| 18.6 | iPhone 15 | light | L | ltr | hardware | tap-select | accessibility | 0.099 | 0.63 | 0.00 | initial accessibility: node count: reference 6, clone 5 |
+| 18.6 | iPhone 15 | light | L | ltr | hardware | text-to-token | accessibility, animation | 0.004 | 0.57 | 0.00 | initial accessibility: node count: reference 3, clone 2 |
+| 18.6 | iPhone 15 | light | L | ltr | hardware | token-overflow | accessibility | 0.186 | 1.21 | 0.00 | initial accessibility: node count: reference 16, clone 15 |
+| 18.6 | iPhone 15 | light | L | ltr | hardware | type | accessibility | 0.013 | 0.63 | 0.00 | initial accessibility: node count: reference 5, clone 4 |
+| 18.6 | iPhone 15 | light | L | ltr | software | backspace-delete | accessibility | 0.026 | 0.63 | 0.00 | initial accessibility: node count: reference 6, clone 5 |
+| 18.6 | iPhone 15 | light | L | ltr | software | backspace-select | accessibility | 0.056 | 0.63 | 0.00 | initial accessibility: node count: reference 6, clone 5 |
+| 18.6 | iPhone 15 | light | L | ltr | software | binding-insert | eventLog, accessibility | 0.024 | 0.63 | 0.00 | initial accessibility: node count: reference 5, clone 4 |
+| 18.6 | iPhone 15 | light | L | ltr | software | binding-remove | eventLog, accessibility | 0.026 | 0.63 | 0.00 | initial accessibility: node count: reference 6, clone 5 |
+| 18.6 | iPhone 15 | light | L | ltr | software | cancel | accessibility | 0.013 | 0.63 | 0.00 | initial accessibility: node count: reference 5, clone 4 |
+| 18.6 | iPhone 15 | light | L | ltr | software | clear | accessibility | 0.013 | 0.63 | 0.00 | initial accessibility: node count: reference 5, clone 4 |
+| 18.6 | iPhone 15 | light | L | ltr | software | deletion-veto | accessibility | 0.013 | 0.63 | 0.00 | initial accessibility: node count: reference 5, clone 4 |
+| 18.6 | iPhone 15 | light | L | ltr | software | focus-round-trip | accessibility | 0.003 | 0.57 | 0.00 | initial accessibility: node count: reference 3, clone 2 |
+| 18.6 | iPhone 15 | light | L | ltr | software | programmatic-conversion | accessibility, animation | 0.004 | 0.57 | 0.00 | initial accessibility: node count: reference 3, clone 2 |
+| 18.6 | iPhone 15 | light | L | ltr | software | submit | accessibility | 0.003 | 0.57 | 0.00 | initial accessibility: node count: reference 3, clone 2 |
+| 18.6 | iPhone 15 | light | L | ltr | software | tap-select | accessibility | 0.099 | 0.63 | 0.00 | initial accessibility: node count: reference 6, clone 5 |
+| 18.6 | iPhone 15 | light | L | ltr | software | text-to-token | accessibility, animation | 0.004 | 0.57 | 0.00 | initial accessibility: node count: reference 3, clone 2 |
+| 18.6 | iPhone 15 | light | L | ltr | software | token-overflow | accessibility | 0.186 | 1.21 | 0.00 | initial accessibility: node count: reference 16, clone 15 |
+| 18.6 | iPhone 15 | light | L | ltr | software | type | accessibility | 0.013 | 0.63 | 0.00 | initial accessibility: node count: reference 5, clone 4 |
+| 18.6 | iPhone 15 | light | L | rtl | hardware | backspace-delete | pixels, metrics, accessibility | 5.053 | 28.53 | 2.00 | driver: reference: XCUITest did not deliver the hardware keyboard's delete key to the reference |
+| 18.6 | iPhone 15 | light | L | rtl | hardware | backspace-select | pixels, metrics, accessibility | 5.053 | 28.53 | 2.00 | driver: reference: XCUITest did not deliver the hardware keyboard's delete key to the reference |
+| 18.6 | iPhone 15 | light | L | rtl | hardware | binding-insert | pixels, metrics, eventLog, accessibility | 5.014 | 28.53 | 2.00 | initial pixels: 3.391% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 3766 px over the limit |
+| 18.6 | iPhone 15 | light | L | rtl | hardware | binding-remove | pixels, metrics, eventLog, accessibility | 5.053 | 28.53 | 2.00 | initial pixels: 5.053% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 5624 px over the limit |
+| 18.6 | iPhone 15 | light | L | rtl | hardware | cancel | pixels, metrics, accessibility | 4.394 | 92.46 | 2.00 | initial pixels: 3.391% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 3766 px over the limit |
+| 18.6 | iPhone 15 | light | L | rtl | hardware | clear | pixels, metrics, eventLog, accessibility | 20.623 | 100.00 | 50.00 | initial pixels: 20.623% differ (limit 0.5%), max ΔE 100.00 (limit 2.0), 24878 px over the limit |
+| 18.6 | iPhone 15 | light | L | rtl | hardware | deletion-veto | pixels, metrics, accessibility | 3.391 | 28.53 | 2.00 | driver: reference: XCUITest did not deliver the hardware keyboard's delete key to the reference |
+| 18.6 | iPhone 15 | light | L | rtl | hardware | focus-round-trip | pixels, accessibility | 1.083 | 28.74 | 0.33 | initial pixels: 1.083% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 1100 px over the limit |
+| 18.6 | iPhone 15 | light | L | rtl | hardware | programmatic-conversion | pixels, metrics, accessibility, animation | 2.021 | 92.46 | 2.00 | initial pixels: 1.083% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 1100 px over the limit |
+| 18.6 | iPhone 15 | light | L | rtl | hardware | submit | pixels, accessibility | 1.099 | 92.46 | 0.33 | initial pixels: 1.083% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 1100 px over the limit |
+| 18.6 | iPhone 15 | light | L | rtl | hardware | tap-select | pixels, metrics, accessibility | 5.053 | 43.91 | 2.00 | initial pixels: 5.053% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 5624 px over the limit |
+| 18.6 | iPhone 15 | light | L | rtl | hardware | text-to-token | pixels, metrics, accessibility, animation | 2.021 | 92.46 | 2.00 | initial pixels: 1.083% differ (limit 0.5%), max ΔE 28.74 (limit 2.0), 1100 px over the limit |
+| 18.6 | iPhone 15 | light | L | rtl | hardware | token-overflow | pixels, metrics, accessibility | 16.329 | 91.77 | 2.00 | initial pixels: 14.040% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 13513 px over the limit |
+| 18.6 | iPhone 15 | light | L | rtl | hardware | type | pixels, metrics, accessibility | 4.234 | 92.46 | 2.00 | initial pixels: 3.391% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 3766 px over the limit |
 
-...and 320 more in `summary.csv`.
+...and 404 more in `summary.csv`.
