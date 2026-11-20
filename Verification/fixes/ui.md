@@ -16,10 +16,15 @@ main checkout, which was never touched.
 Machine: shared; load averages between 19 and 280 while this ran (`uptime` is quoted next to the
 timings). No budget, tolerance or assertion was loosened.
 
-Totals after the fixes: `swift build` zero warnings; `swift test --filter ZTronSearchEngineUITests`
-`Executed 80 tests, with 1 test skipped and 0 failures` (61 before; the skipped one is
-C1-s03-engine-api-09, see below); the whole `swift test`: 68 + 80 + 172 + 279 tests, 0 failures
-(load 143–280). The parity package: see "Parity package" at the end.
+Totals after the fixes of the first list: `swift build` zero warnings; `swift test --filter
+ZTronSearchEngineUITests` `Executed 81 tests, with 1 test skipped and 0 failures` (61 before; the
+skipped one is C1-s03-engine-api-09, see below); the whole `swift test`: 68 + 81 + 279 + 172 =
+600 tests, 0 failures (load 237 at the start). The parity package: see "Parity package" below.
+
+Totals after the second list (the D entries, further down): `swift build` zero warnings; the UI
+target `Executed 106 tests, with 1 test skipped and 0 failures`; the whole `swift test`:
+68 + 106 + 279 + 172 = 625 tests, 0 failures (load 8–59). The parity package: see "Parity
+package, second list" at the end.
 
 ## Status table
 
@@ -445,6 +450,155 @@ that load.) `test_C1_s04_ui_09_thePackageBundleCarriesTheArabicLabels` passed on
 resource bundle as the iOS build packages it has `ar.lproj/Localizable.strings` with the reference's
 labels, so the English labels of the parity run are not a packaging gap of the string table.
 
+## Second verification (TWO_LENS_VERIFICATION_2026-11-20): the entries whose primary file is the UI product
+
+43 entries (`Verification/fixes/new-findings/ui.md`), in severity order. Tests named after the
+D-id are in `Tests/ZTronSearchEngineUITests/NewFindings_UITests.swift` (root package) and
+`ParityHost/Tests/ZTronSearchEngineUIParityTests/FindingsParityTests.swift` (parity). "Failed
+before" for a new fix was taken on the export of `1473763` in the scratchpad
+(`OldTree_NewFindings`, 10 tests, 14 failures, load 8); for an entry a fix of the first list
+covers, the test is the entry's own scenario against that fix and the row says "covered by".
+Nothing in the report's "Refuted findings" table was chased (A10-09, the Arabic labels: HEAD
+ships them; this report's C1-s04-ui-09 is about the lookup following the environment's locale).
+
+| D-id | severity | lens | test | failed before? | status |
+|---|---|---|---|---|---|
+| D34 | high | A | `test_D34_hostFocusWithAnAllowAllEditingPolicyAsksThePolicyAndBeginsEditing` | yes (the view test of C1-s04-ui-10 on the export: `events []`) | covered by Report #18 (C1-s04-ui-10) |
+| D36 | high | A | `test_D36_theStandInForAnUnsampledVersionIsReportable` | n.a.: new API | partial: the stand-in is reportable (`sampledVersion(standingInFor:)`, `sampledMajorVersions`); the iOS 26/27 samples and the per-version colours are the parity agent's (`ZTronSearchColor`, the generator, not touched here) |
+| D133 | high | B | `test_D133_hostTextSetWhileEditingPutsTheCaretAtTheEndOfTheNewText` (core and the real input in a key window) | yes (C2-m04-ui-08's core test: `1..<1` for `2..<2`) | covered by C2-m04-ui-08 |
+| D9 | medium | both | `test_D9_backspaceWithTheCaretInFrontOfTheSentinelSelectsTheLastToken` | yes (export: no selection event after the delete) | fixed (iOS 18+/macOS 15+ clamp, hardware delete at the start; iOS 15–17 with the caret moved in front by hand remain) |
+| D10 | medium | both | `test_D10_pageSizeIsTheHostsAndSurvivesResetAndAChangeInFlight` | yes (C2-m04-ui-02's test) | covered by Report #7 |
+| D23 | medium | both | `test_D23_hostAndPastedPunctuationIsKeptAndOnlyATypedSubstitutionIsUndone` | yes (export: the paste came back as ASCII) | fixed: Report #16 plus the one-character rule (a paste is kept) |
+| D40 | medium | A | `test_D40_droppingFocusKeepsTheTappedTokenSelected` | yes (C2-m04-ui-03's test) | covered by C2-m04-ui-03 |
+| D41 | medium | A | `test_D41_boldTextAndTheLabelsLineAreModelledOverTheSampledProfile` | n.a. | partial: covered by C1-s04-ui-07 and C1-s04-ui-09; the 2x-display pixel differences are a device matter (glyph rasterization), no sample |
+| D42 | medium | A | — | n.a. | not fixable here: the driver (`App/ParityHostUITests`) and the specification's cell list; C2-m04-ui-11 counts the cells honestly meanwhile |
+| D51 | medium | A | parity `test_D51_everyModifierOfTheMapIsHeldToItsCallback` | n.a.: new API | fixed: every 12.3 modifier attached and counted in the clone host, held to the reference's callbacks at `finish` |
+| D142 | medium | B | `test_D142_aCombiningKeystrokeIsAnInsertionAtTheCaret` | yes (C2-m04-ui-10's test) | covered by C2-m04-ui-10 |
+| D143 | medium | B | `test_D143_movingTheSelectionBetweenTwoTokensWithTheSameLabelIsReported` | yes (export) | fixed |
+| D144 | medium | B | `test_D144_aModelSwappedIntoTheAttachmentIsDrivenWithTheCurrentText` | yes (export: `second.query ""`) | fixed |
+| D145 | medium | B | parity `test_D145_coarseOrGappySamplingFailsTheAnimationComparison` | n.a.: reproduced by the report's probe, not re-run | fixed |
+| D146 | medium | B | parity `test_D146_anUnlabelledLeafIsComparedAndScaffoldingIsNot` | n.a.: reproduced by the report's probe | fixed |
+| D26 | low | both | `test_D26_theImportLintSeesEverySpellingOfAnImport` | yes (export: `["Foundation"]`) | fixed |
+| D27 | low | both | `test_D27_unrelatedInjectionsAndOtherScreensAttachmentsDoNotCountForAReader` | yes (Report #5's test) | covered by Report #5 |
+| D65 | low | A | `test_D65_theHostsReturnKeyOverridesTheSearchKey` | n.a. (API) | covered by C1-s04-ui-03 |
+| D66 | low | A | `test_D66_theGlyphIsHiddenNotRemovedAtTheAccessibilitySizesWithContent` | n.a. (the decision is pinned) | fixed in the clone (glyph hidden, not removed); the AX cells' accessibility trees are the device check |
+| D67 | low | A | `test_D67_theInputTakesTheRemainingWidthUnderRightToLeftWhereTheCaretCanBeClamped` | n.a. (new function) | fixed for iOS 18+ (with D9's clamp); below iOS 18 unchanged, documented |
+| D68 | low | A | (`test_C2_m04_ui_04_...`) | n.a.: device-only | covered by C2-m04-ui-04 |
+| D69 | low | A | — | n.a. | documented, not changed: the sampled fill's source is the default tint (`systemBlue`); SwiftUI on iOS 15 gives the field no readable tint to follow, and `Color.accentColor` follows `.accentColor`, not `.tint`; a change here would move pixels the matrix passes on |
+| D71 | low | A | (`test_C1_s03_engine_api_09_...`, skipped) | yes (when run) | not fixable here (= C1-s03-engine-api-09: the engine product) |
+| D72 | low | A | — | n.a. | documented, not changed: the harness masks UIKit's range-selection handles for a single selected token too; dropping the mask fails 30 cells the clone cannot pass (the handles are UIKit's private views); a decision for the specification (list it in 12.5 or draw them) |
+| D73 | low | A | — | n.a. | the parity agent's (per-version colorsets in the generator and `ZTronSearchColor`); my side: `sampledVersion(standingInFor:)` names the version to pick |
+| D87 | low | A | parity `test_D87_theSuiteHasBindingVetoAndProgrammaticScripts` | n.a. | covered by C2-m04-ui-05 |
+| D203 | low | B | `test_D203_twoModelsOverOneServiceDoNotStarveEachOther` | yes (export: `d.hits 20 hasMore false`) | fixed: `reset()` leaves the service alone; the starved model recovers through C1-s04-ui-13's retry or `submit()` (two models over one single-lane service still take turns, as the report says the spec does not pair them) |
+| D204 | low | B | `test_D204_zeroWidthSpacesOfTheHostsTextSurviveEditing` | yes (export: the zero-width space was removed) | fixed |
+| D205 | low | B | — | n.a. | info-documented: the copy modifiers' docs say they are stored, not acted on (12.5) |
+| D206 | low | B | `test_D206_removingTheSelectedTokenThroughTheBindingClearsTheSelectionBinding` | yes (export: the binding kept the id) | covered by C2-m04-ui-05 (`synchronize` applies what `adopt` changed) |
+| D207 | low | B | — | n.a. | fixed (the doc of `query`) |
+| D208 | low | B | `test_D208_theSuggestionsModelSurvivesAnUnboundedConfiguration` | n.a.: a trap (the probe needed lldb) | fixed |
+| D209 | low | B | `test_D209_theMetricsLookupsSurviveExtremeVersions` | n.a.: a trap | fixed |
+| D210 | low | B | parity `test_D210_aKeyOnlyTheCloneIgnoredFailsTheCellAndAnEarlierFailureIsKept` | n.a. | covered by C2-m04-ui-11 |
+| D211 | low | B | parity `test_D211_payloadsThatDifferOnlyInNormalizationAreDifferent` | n.a.: reproduced by the report's probe | fixed |
+| D212 | low | B | parity `test_D212_aComparisonOfNoPixelsFails` | n.a.: reproduced by the report's probe | fixed |
+| D213 | low | B | parity `test_D213_aNaNDeviationFailsTheMetrics` | n.a.: reproduced by the report's probe | fixed |
+| D214 | low | B | — | n.a. | fixed (README: the mask is one point) |
+| D215 | low | B | parity `HostCapabilityTests.testWhatThisBundleCanExercise` (rewritten) | n.a. | fixed: each capability pinned to its measured value (iOS 18.6: renders, no delegate, no binding, no accessibility runtime) |
+| D220 | low | B | `test_D220_rawStringsAndInterpolationsAreLexedAndTheCodeAfterThemIsSeen` | yes (export: 0 findings after a raw string) | fixed |
+| D221 | low | B | `test_D221_theLongestOverloadOfAModifierIsMeasured` | yes (export: `3` for `43`) | fixed |
+| D123 | info | A | `test_D123_theTokenTypedModifiersOnTheFieldInferTheSchema` | n.a. | covered by C1-s04-ui-14 (a second token-typed modifier in one chain still names the schema) |
+| D124 | info | A | `test_D124_theTokenCornerIsTheSampledFourPoints` | n.a. | covered by C1-s04-ui-12 (documented) |
+
+### Entries that needed new code
+
+**D9** (backspace with the caret in front of the sentinel). Confirmed on the export: with the
+field editor's caret at 0 the delete key logged nothing after `didBeginEditing`. Steps:
+1. `inputSelectionMoved` (iOS 18+/macOS 15+): a reported caret in front of the sentinel is put
+   back behind it (`inputSelection` set to the position after the sentinels; the input follows),
+   so the next backspace takes the sentinel. 2. `deleteKeyPressed` (the hardware key, iOS 17+):
+   taken at the start of the text (no text, or the input's last report puts the caret there), so
+   the input never deletes the sentinel or nothing; `deleteBackwardAtStart` runs. 3. The test
+   drives the real field editor in a key window: the caret set to 0, and the Left arrow from the
+   start. Remainder: iOS 15–17 with the caret moved in front by hand (no selection report, no
+   key event): documented.
+
+**D23** (the one-character rule). The first list's fix mapped the whole inserted range; the
+report shows a paste of "Don’t Starve — “Shipwrecked”" coming back as ASCII. Now `plain()` runs
+only when the change inserts exactly one character, which is what a keystroke's substitution
+is. `testSmartQuotesAndDashesAreUndone` types its text one key at a time (its name) and asserts
+the pasted form is kept; `test_C1_s04_ui_04`'s locale quotes are typed one at a time.
+
+**D143**. The core kept the reported token selection as labels; two tokens with one label moved
+nothing. It keeps the ids too (`reportedTokenIDs`) and decides `selectionChanged` on them; the
+event still carries labels (below iOS 18 the harness reduces both logs to label changes, so the
+entry is dropped on both sides).
+
+**D144**. The attachments drove the model from `onChange(of: text/tokens)` and `onAppear` only.
+A probe showed SwiftUI runs the action of the modifier instance *before* the change, whose
+captured `results` is the old model; so the action takes the model from the value `onChange`
+hands it: `ZTronIdentity(object:)`, equal by identity, for `zTronSearch` and `zTronSuggestions`.
+
+**D203**. `reset()` called `service.cancel()` in a detached task, which bumped the service's
+generation and dropped a sibling model's paging cursor (and raced a query started right after).
+Cancelling the stream's task already ends the service's search for it, so the call is gone.
+
+**D204**. Every U+200B was the sentinel. `separateSentinels(from:given:hostSentinels:)` tells
+the field's own apart by place: the leading run (at most as many as were given), or, when the
+user typed in front of it, the first U+200B beyond the ones the text itself holds. The view
+tells the core how many sentinels it gave (`sentinelsGiven`, two when it puts the same text
+back), and the core decides what a lost one was. The `textPart(of:)` of the buffer replaces
+`strip` in the view. `testTheSentinelNeverReachesTheTextOrTheLog`'s pasted zero-width space is
+now kept (it is the text's), asserted as such.
+
+**D208, D209**. Clamps: debounce finite and at most an hour (NaN is the default), page size at
+most 10 000, the page product saturating; the version held to 0...10 000 before the distance.
+
+**D26, D220, D221** (the lint). `importedModule(in:)` parses attributes with arguments, access
+levels, and declaration imports. `code(of:)` is a lexer: raw strings with any number of pounds
+(only `\#` escapes), their multi-line form, and interpolations whose code is kept and lexed in
+turn. `modifierLengths` keeps the longest overload.
+
+**D66, D67**. The glyph at the accessibility sizes with content is drawn at opacity 0, laid out,
+an accessibility element, and outside the layout metrics (its part is published only when
+drawn; `glyphIsVisible` pins the decision). The input takes the remaining width under right to
+left too where the caret can be clamped (`inputTakesRemainingWidth`), so a touch on the empty
+part puts the caret at the start, as the reference does there.
+
+**D36**. `ZTronSearchFieldMetrics.sampledMajorVersions` and `sampledVersion(standingInFor:)`:
+the record that stands in for an unsampled version, and whether it is a stand-in. The field has
+no log of its own (the UI product imports SwiftUI, Foundation and Combine only), so this is
+where a host or a test sees the fallback. The colours per sampled version are being done by the
+parity agent in `ZTronSearchColor` and the generator (not touched here); `sampledVersion(standingInFor:)`
+gives that lookup the version to pick.
+
+**D51** (parity). `CloneScreen` attaches `.onSelectionChanged`, `.onClear`, `.editingPolicy` and
+`.textInputPolicy` (allowing everything) next to the three already counted; `CloneField
+.modifierCounts` hands the counts to `ParitySession.modifierFailures`, which holds each to the
+reference's callbacks: editing to `didBegin/EndEditing`, submit to `shouldReturn`, cancel to the
+button, the editing policy to `shouldBegin/EndEditing`, `onClear` to `shouldClear`, the text
+policy to `shouldChangeCharactersIn` for a change of the text (the question about a token's
+range has no counterpart: the policy types a change of the textual portion), and
+`onSelectionChanged` to `didChangeSelection` as the harness compares it (reduced below iOS 18).
+Installing the policies changes the clone's tap path (the gate asks first): the field must
+behave the same with an allow-all policy, which the matrix now checks.
+
+**D145, D146, D211, D212, D213** (comparators). Animation: a median interval or a gap between
+samples longer than one and a half frames fails the comparison with the note saying so (the
+recordings cannot tell one frame apart). Accessibility: scaffolding types (Other, Group,
+ScrollView, ...) are skipped only without content, state or actions; every leaf is compared.
+Event logs are compared by their escaped descriptions, states scalar for scalar, so NFC and NFD
+differ. Pixels: nothing compared fails, with a note. Metrics: a NaN deviation ranks worst and
+fails.
+
+**D215**. `HostCapabilityTests` asserts each measured capability: no application, no delegate,
+no editing event, no binding, no accessibility runtime, and rendering that failed on 17.5 and
+works from 18.6 (measured on the stock iPhone 16 Pro, 18.6); the README says the same.
+
+**D214, D207, D205**: documentation (the mask is one point; what `query` is; the copy modifiers
+are stored, not acted on).
+
+### Parity package, second list
+
+(filled in below)
+
 ## Parity re-run needed
 
 Nothing here was run against a simulator-driven matrix; the parity agent's run is on the audited
@@ -476,3 +630,20 @@ code. On the merged result, these cells and runs decide the device-only remainde
 6. The hardware-input cells with a `backspace` step: `summary.md` should now count the cells whose
    initial checkpoint failed as failures, not as not runnable (C2-m04-ui-11); `gate.py`'s verdict
    is unchanged by it.
+
+From the second list:
+
+7. Every cell, since the clone host now installs the editing and text policies, `onClear` and
+   `onSelectionChanged` (D51): the field must behave the same with allow-all policies (the tap
+   goes through the gate), and the counts must match the reference's callbacks; a failure
+   line starting with `modifiers:` is new. The comparators changed too (D145, D146, D211, D212,
+   D213): an animation cell under a loaded simulator may now fail with a precision note where
+   it passed, an unlabelled leaf in either accessibility tree is now a difference.
+8. Right to left, iOS 18.6, `clear` and every script with text (D67): the clone's input now takes
+   the remaining width, so a touch on the empty part puts the caret at the start of the text
+   (the reference's `0+0`); and `backspace-select` / `backspace-delete` with software input
+   where the Arabic keyboard allows (D9: the clamp).
+9. AX5 with content, every script (D66): the clone keeps the glyph as an accessibility element;
+   the accessibility comparator should now see the same `Image` node on both sides.
+10. `focus-round-trip`, `type`, `text-to-token` on iPhone 15 at L (D23, D204 touched the text
+    path; D144 the attachment; none of them should move a pixel or a log entry).

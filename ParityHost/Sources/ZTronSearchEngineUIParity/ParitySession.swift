@@ -1,4 +1,5 @@
 import UIKit
+import ZTronSearchEngineUI
 
 /// The app side of the channel: executes the commands of a driver on the stage, keeps what a
 /// script captured, and compares it when the driver says the cell is finished.
@@ -205,10 +206,7 @@ public final class ParitySession {
             let second = index < log.comparedClone.count ? log.comparedClone[index].description : "(end of log)"
             result.failures.append("event log: entry \(index) is \(first) on the reference, \(second) on the clone")
         }
-        result.failures += Self.modifierFailures(
-            referenceLog: logs[.reference] ?? [],
-            editingChanges: stage.clone.editingChanges, submitCount: stage.clone.submitCount, cancelCount: stage.clone.cancelCount
-        )
+        result.failures += Self.modifierFailures(referenceLog: logs[.reference] ?? [], comparedReferenceLog: log.comparedReference, counts: stage.clone.modifierCounts)
 
         if let first = recordings[.reference], let second = recordings[.clone] {
             let final = result.checkpoints.last?.pixels.passes ?? false
@@ -216,9 +214,10 @@ public final class ParitySession {
             result.animation = animation
             if !animation.passes {
                 result.failures.append(String(
-                    format: "animation: reference %.0f ms (%d changed frames), clone %.0f ms (%d), difference %.1f ms, final frame %@",
+                    format: "animation: reference %.0f ms (%d changed frames), clone %.0f ms (%d), difference %.1f ms, final frame %@%@",
                     first.duration * 1000, first.changedFrames, second.duration * 1000, second.changedFrames,
-                    animation.durationDifference * 1000, final ? "same" : "different"
+                    animation.durationDifference * 1000, final ? "same" : "different",
+                    animation.precisionNote.map { "; " + $0 } ?? ""
                 ))
             }
         } else if recordings[.reference] != nil || recordings[.clone] != nil {
@@ -278,9 +277,19 @@ public final class ParitySession {
     }
 
     /// Section 16: every modifier in the 12.3 map fires exactly once per UIKit callback. What
-    /// the clone's host counted from its public modifiers (`.onEditingChanged`, `.onSubmit`,
-    /// `.onSearchCancel`), held to the callbacks the reference logged (C2-m04-ui-05).
-    public static func modifierFailures(referenceLog: [ParityEvent], editingChanges: [Bool], submitCount: Int, cancelCount: Int) -> [String] {
+    /// the clone's host counted from its public modifiers, held to the callbacks the reference
+    /// logged (C2-m04-ui-05, D51):
+    /// - `.onEditingChanged` to `didBeginEditing` / `didEndEditing`;
+    /// - `.onSubmit` to `textFieldShouldReturn`; `.onSearchCancel` to the cancel button;
+    /// - `.editingPolicy` to `shouldBeginEditing` / `shouldEndEditing`;
+    /// - `.onClear` to `shouldClear`;
+    /// - `.textInputPolicy` to `shouldChangeCharactersIn` for a change of the text: the policy
+    ///   types a change of the textual portion, so the question UIKit asks about deleting a
+    ///   token (a negative location, nothing inserted) has no counterpart;
+    /// - `.onSelectionChanged` to `textFieldDidChangeSelection` as the harness compares it
+    ///   (`comparedReferenceLog`: below iOS 18 reduced to token-selection changes, the only
+    ///   ones the clone can report there).
+    public static func modifierFailures(referenceLog: [ParityEvent], comparedReferenceLog: [ParityEvent], counts: ModifierCounts) -> [String] {
         var failures: [String] = []
         let editing = referenceLog.compactMap { event -> Bool? in
             switch event {
@@ -289,16 +298,41 @@ public final class ParitySession {
             default: return nil
             }
         }
-        if editingChanges != editing {
-            failures.append("modifiers: onEditingChanged fired \(editingChanges); the reference's didBeginEditing/didEndEditing were \(editing)")
+        if counts.editingChanges != editing {
+            failures.append("modifiers: onEditingChanged fired \(counts.editingChanges); the reference's didBeginEditing/didEndEditing were \(editing)")
         }
         let returns = referenceLog.filter { $0 == .shouldReturn }.count
-        if submitCount != returns {
-            failures.append("modifiers: onSubmit fired \(submitCount) time(s); the reference's textFieldShouldReturn \(returns)")
+        if counts.submitCount != returns {
+            failures.append("modifiers: onSubmit fired \(counts.submitCount) time(s); the reference's textFieldShouldReturn \(returns)")
         }
         let cancels = referenceLog.filter { $0 == .cancelButtonClicked }.count
-        if cancelCount != cancels {
-            failures.append("modifiers: onSearchCancel fired \(cancelCount) time(s); the reference's cancel button was clicked \(cancels)")
+        if counts.cancelCount != cancels {
+            failures.append("modifiers: onSearchCancel fired \(counts.cancelCount) time(s); the reference's cancel button was clicked \(cancels)")
+        }
+        let requests = referenceLog.compactMap { event -> ZTronEditingRequest? in
+            switch event {
+            case .shouldBeginEditing: return .begin
+            case .shouldEndEditing: return .end
+            default: return nil
+            }
+        }
+        if counts.editingRequests != requests {
+            failures.append("modifiers: editingPolicy was asked \(counts.editingRequests); the reference's shouldBeginEditing/shouldEndEditing were \(requests)")
+        }
+        let clears = referenceLog.filter { if case .shouldClear = $0 { return true } else { return false } }.count
+        if counts.clearRequests != clears {
+            failures.append("modifiers: onClear was asked \(counts.clearRequests) time(s); the reference's textFieldShouldClear \(clears)")
+        }
+        let changes = referenceLog.filter { event in
+            guard case .shouldChange(let location, _, let replacement, _) = event else { return false }
+            return location >= 0 || !replacement.isEmpty
+        }.count
+        if counts.inputPolicyChecks != changes {
+            failures.append("modifiers: textInputPolicy was asked \(counts.inputPolicyChecks) time(s); the reference's shouldChangeCharactersIn for the text \(changes)")
+        }
+        let selections = comparedReferenceLog.filter { if case .didChangeSelection = $0 { return true } else { return false } }.count
+        if counts.selectionChanges != selections {
+            failures.append("modifiers: onSelectionChanged fired \(counts.selectionChanges) time(s); the reference's textFieldDidChangeSelection, as compared, \(selections)")
         }
         return failures
     }
@@ -335,6 +369,8 @@ public final class ParitySession {
         if !checkpoint.pixels.passes {
             if let mismatch = checkpoint.pixels.sizeMismatch {
                 result.failures.append("\(name) pixels: snapshot sizes differ (\(mismatch))")
+            } else if let note = checkpoint.pixels.note {
+                result.failures.append("\(name) pixels: \(note)")
             } else {
                 result.failures.append(String(
                     format: "%@ pixels: %.3f%% differ (limit %.1f%%), max ΔE %.2f (limit %.1f), %d px over the limit",

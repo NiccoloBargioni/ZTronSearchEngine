@@ -20,9 +20,15 @@ final class CloneModel: ObservableObject {
     /// invalidate the view under test.
     var events: [ParityEvent] = []
     var isFocused = false
+    /// What the public modifiers of the 12.3 map reported, each once per call, held to the
+    /// reference's callbacks at the end of the cell (D51).
     var submitCount = 0
     var cancelCount = 0
     var editingChanges: [Bool] = []
+    var selectionChanges = 0
+    var clearRequests = 0
+    var editingRequests: [ZTronEditingRequest] = []
+    var inputPolicyChecks = 0
     /// The frames of the field's parts, in the hosting view's coordinates.
     var parts: [ZTronSearchFieldPart: CGRect] = [:]
 
@@ -65,6 +71,12 @@ struct CloneScreen: View {
         .onEditingChanged { model.editingChanges.append($0) }
         .onSearchCancel { model.cancelCount += 1 }
         .onSubmit { model.submitCount += 1 }
+        // Every modifier of the 12.3 map is attached and counted; the policies allow everything,
+        // so the field behaves as without them, which the comparison then holds it to (D51).
+        .onSelectionChanged { _ in model.selectionChanges += 1 }
+        .onClear { model.clearRequests += 1; return true }
+        .editingPolicy { model.editingRequests.append($0); return true }
+        .textInputPolicy { _ in model.inputPolicyChecks += 1; return true }
         .onChange(of: model.wantsFocus) { wanted in
             if focused != wanted { focused = wanted }
         }
@@ -82,6 +94,30 @@ struct CloneScreen: View {
             MainActor.assumeIsolated { model.parts = parts }
         }
         .ignoresSafeArea()
+    }
+}
+
+/// How often each public modifier of the 12.3 map fired during a cell (D51).
+public struct ModifierCounts: Hashable, Sendable {
+    public var editingChanges: [Bool]
+    public var submitCount: Int
+    public var cancelCount: Int
+    public var selectionChanges: Int
+    public var clearRequests: Int
+    public var editingRequests: [ZTronEditingRequest]
+    public var inputPolicyChecks: Int
+
+    public init(
+        editingChanges: [Bool] = [], submitCount: Int = 0, cancelCount: Int = 0, selectionChanges: Int = 0, clearRequests: Int = 0,
+        editingRequests: [ZTronEditingRequest] = [], inputPolicyChecks: Int = 0
+    ) {
+        self.editingChanges = editingChanges
+        self.submitCount = submitCount
+        self.cancelCount = cancelCount
+        self.selectionChanges = selectionChanges
+        self.clearRequests = clearRequests
+        self.editingRequests = editingRequests
+        self.inputPolicyChecks = inputPolicyChecks
     }
 }
 
@@ -120,6 +156,13 @@ public final class CloneField {
     public var editingChanges: [Bool] { model.editingChanges }
     public var submitCount: Int { model.submitCount }
     public var cancelCount: Int { model.cancelCount }
+    public var modifierCounts: ModifierCounts {
+        ModifierCounts(
+            editingChanges: model.editingChanges, submitCount: model.submitCount, cancelCount: model.cancelCount,
+            selectionChanges: model.selectionChanges, clearRequests: model.clearRequests,
+            editingRequests: model.editingRequests, inputPolicyChecks: model.inputPolicyChecks
+        )
+    }
 
     public func clearLog() {
         model.events.removeAll()

@@ -6,14 +6,26 @@ public struct StateComparison: Codable, Sendable {
     public var differences: [String]
     public var passes: Bool
 
+    /// Strings are compared scalar for scalar: canonically equivalent text in another
+    /// normalization is a different payload (D211).
+    private static func same(_ first: String, _ second: String) -> Bool {
+        first.unicodeScalars.elementsEqual(second.unicodeScalars)
+    }
+
+    private static func same(_ first: [String], _ second: [String]) -> Bool {
+        first.count == second.count && zip(first, second).allSatisfy { same($0, $1) }
+    }
+
     static func compare(reference: FieldCapture, clone: FieldCapture) -> StateComparison {
         var differences: [String] = []
-        if reference.text != clone.text {
+        if !same(reference.text, clone.text) {
             differences.append("text: reference \(ParityEvent.quoted(reference.text)), clone \(ParityEvent.quoted(clone.text))")
         }
-        if reference.tokens != clone.tokens { differences.append("tokens: reference \(reference.tokens), clone \(clone.tokens)") }
-        if reference.selectedTokens != clone.selectedTokens {
-            differences.append("selected tokens: reference \(reference.selectedTokens), clone \(clone.selectedTokens)")
+        if !same(reference.tokens, clone.tokens) {
+            differences.append("tokens: reference \(reference.tokens.map(ParityEvent.quoted)), clone \(clone.tokens.map(ParityEvent.quoted))")
+        }
+        if !same(reference.selectedTokens, clone.selectedTokens) {
+            differences.append("selected tokens: reference \(reference.selectedTokens.map(ParityEvent.quoted)), clone \(clone.selectedTokens.map(ParityEvent.quoted))")
         }
         if reference.isEditing != clone.isEditing {
             differences.append("editing: reference \(reference.isEditing), clone \(clone.isEditing)")

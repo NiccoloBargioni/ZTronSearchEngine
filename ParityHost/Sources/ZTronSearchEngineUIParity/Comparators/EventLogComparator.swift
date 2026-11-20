@@ -56,10 +56,15 @@ public enum EventLogComparator {
             comparedClone = reducedClone
         }
 
+        // Compared line by line as the result file prints them: every scalar escaped, so two
+        // payloads that are canonically equivalent (NFC against NFD) but not identical differ,
+        // as "identical payloads" says (D211).
+        let referenceLines = comparedReference.map(\.description)
+        let cloneLines = comparedClone.map(\.description)
         var firstDifference: Int?
-        if comparedReference != comparedClone {
-            let common = min(comparedReference.count, comparedClone.count)
-            firstDifference = (0..<common).first { comparedReference[$0] != comparedClone[$0] } ?? common
+        if referenceLines != cloneLines {
+            let common = min(referenceLines.count, cloneLines.count)
+            firstDifference = (0..<common).first { referenceLines[$0] != cloneLines[$0] } ?? common
         }
         let leaked = clone.contains(where: \.containsSentinel)
         return EventLogComparison(

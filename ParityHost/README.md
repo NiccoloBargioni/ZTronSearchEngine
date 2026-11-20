@@ -19,11 +19,13 @@ this directory is the only place in the repository that imports UIKit.
 | `Results/`, `ReferenceSnapshots/` | generated | The per-cell results with `summary.md` / `summary.csv`, and the reference's snapshots per cell |
 
 A package test bundle without a host app was tried first, because it would have been the
-simplest arrangement. It cannot measure this (iOS 17.5, `xctest` process, no `UIApplication`):
-`drawHierarchy` fails ("Render server returned error"), text input reaches neither the UIKit
-delegate nor the SwiftUI binding (`insertText` raises no `shouldChangeCharactersIn` and no
-`editingChanged`), and the accessibility runtime is not loaded. `HostCapabilityTests` pins
-those findings, so a toolchain in which they change is noticed.
+simplest arrangement. It cannot measure this (`xctest` process, no `UIApplication`): text input
+reaches neither the UIKit delegate nor the SwiftUI binding (`insertText` raises no
+`shouldChangeCharactersIn` and no `editingChanged`), and the accessibility runtime is not
+loaded; `drawHierarchy` failed too on iOS 17.5 ("Render server returned error") and renders
+from iOS 18.6 on, which changes nothing, since the delegate and the accessibility runtime are
+what the matrix needs. `HostCapabilityTests` pins each of those findings to its measured value,
+so a toolchain in which one changes is noticed.
 
 Input injected from inside the app was rejected too: `insertText` on the reference raises
 `didChangeSelection` and `editingChanged` but not `shouldChangeCharactersIn`, so its log is
@@ -88,7 +90,8 @@ minutes (15 by default) and keeps what was compared until then.
 | Accessibility tree | identical | The content nodes of each field's tree, in order |
 | Text-to-token animation | same duration within one frame (16.7 ms), same final frame | A display-link recorder notes, every refresh, whether anything visible changed (place, size, opacity or fill of any layer that draws). The duration is the time from the first changed frame to the last, in whole frames; the raw time is kept as `rawDuration` |
 
-The caret of either field is masked (its rectangle plus one pixel). The tolerated deviations
+The caret of either field is masked (its rectangle plus one point, that is two pixels at 2x
+and three at 3x, since the two carets land on the pixel grid a shade apart). The tolerated deviations
 of section 12.5 are applied as follows, and each application is listed in the cell's result
 under `toleratedDeviations`:
 
