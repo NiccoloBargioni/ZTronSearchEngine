@@ -597,7 +597,20 @@ are stored, not acted on).
 
 ### Parity package, second list
 
-(filled in below)
+`xcodebuild test -scheme ZTronSearchEngineUIParity -destination "platform=iOS Simulator,id=C4BF18DC-8F0C-4315-83C1-8DEE20E43083" -derivedDataPath .derived/package`
+(the stock iPhone 16 Pro, iOS 18.6; load 2 at the start; shut down afterwards, confirmed
+`Shutdown`) →
+```
+ComparatorTests: Executed 19 tests, with 0 failures
+FindingsParityTests: Executed 16 tests, with 0 failures (0 unexpected) in 2.248 seconds
+HostCapabilityTests: Executed 1 test, with 0 failures
+Executed 36 tests, with 0 failures (0 unexpected) in 4.728 (4.764) seconds
+** TEST SUCCEEDED **
+```
+The package also builds for `generic/platform=iOS Simulator` without a warning in its sources.
+The host-capability run that measured iOS 18.6 (for D215) printed `rendersSnapshots: true,
+consultsTheDelegate: false, deliversEditingEvents: false, reachesSwiftUIBindings: false,
+hasAccessibilityRuntime: false, hasApplication: false, canRunTheMatrix: false`.
 
 ## Parity re-run needed
 
