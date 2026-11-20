@@ -174,82 +174,6 @@ unaffected (they are derived from other actions), and the per-action event profi
 input of the generator, but the 18.0 profile should not be used as evidence of anything. The
 18.2 to 18.6 profiles, sampled after the spike, are complete.
 
-## 5. Baseline matrix on the committed code
-
-`Tools/run-matrix.sh --results ParityHost/Results --skip-build` with the host app built in
-step 2 (the clone is the committed `ZTronSearchEngineUI`; the sampler changes of 4.3 do not
-touch anything a cell measures), one or two simulators at a time. A run of one appearance and
-content size is 40 cells: both directions, both inputs, the ten scripts. The committed
-`Results/summary.md` of commit `cee4620` was copied to `ParityHost/.derived/summary-before.md`
-first; its numbers for the same configurations are quoted as "before".
-
-Per-cell timing: the median cell took 5.2 to 6.7 s; a 40-cell configuration took 267 to
-330 s of wall time plus the boot of its simulator and the one-off hardware-keyboard
-preparation test.
-
-### 5.1 iPhone 15, light, L: 17.5 and every 18.x
-
-| iOS | Pass | Fail | Not runnable | Pixels | Metrics | Event log | Accessibility | Animation | State | Worst px % | Worst ΔE | Worst metric (pt) | Wall time | Load at start | Before (`cee4620`) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
-| 17.5 | 17 | 14 | 9 | 17/31 | 21/31 | 30/31 | 30/31 | 2/3 | 30/31 | 20.654 | 100.00 | 50.00 | 267 s | 140.69 585.03 506.96 | 18 pass, 13 fail, 9 n/r |
-| 18.0 | 17 | 14 | 9 | 17/31 | 21/31 | 28/31 | 30/31 | 2/3 | 30/31 | 20.623 | 100.00 | 50.00 | 295 s | (same run) | not in the matrix |
-| 18.2 | 15 | 16 | 9 | 18/31 | 21/31 | 28/31 | 31/31 | 0/3 | 31/31 | 20.623 | 100.00 | 50.00 | 330 s (second attempt) | 83.38 275.32 300.34 | not in the matrix |
-| 18.4 | 16 | 15 | 9 | 17/31 | 21/31 | 28/31 | 30/31 | 1/3 | 30/31 | 20.623 | 100.00 | 50.00 | 289 s | (same run) | not in the matrix |
-| 18.5 | 17 | 14 | 9 | 17/31 | 21/31 | 28/31 | 30/31 | 2/3 | 30/31 | 20.623 | 100.00 | 50.00 | 305 s | (same run) | not in the matrix |
-| 18.6 | 17 | 14 | 9 | 17/31 | 21/31 | 28/31 | 30/31 | 2/3 | 30/31 | 20.623 | 100.00 | 50.00 | 282 s | (same run) | 18 pass, 13 fail, 9 n/r |
-
-The first attempt at 18.2 (16:01, in the same `matrix.py` run as 17.5 and 18.0) died in 6 s
-with `ParityHostUITests-Runner ... Early unexpected exit, operation never finished
-bootstrapping ... The test runner crashed before establishing connection`, right after the
-hardware-keyboard preparation test had succeeded on the same simulator; `matrix.py` wrote its
-40 cells as not-runnable with that message and the configuration was run again 20 minutes
-later without incident. The crash happened while the load average was above 250.
-
-What the 40 cells are, on every one of these six versions:
-
-- The 9 not-runnable cells are the harness's known limits, not the clone's: 4 hardware
-  `backspace-select` / `backspace-delete` cells (both directions; XCUITest does not deliver the
-  delete key to either field), 4 RTL software cells whose script types "map" (the Arabic
-  on-screen keyboard has no "m" key: `type`, `cancel`, `submit`, `text-to-token`) and 1 RTL
-  software cell that types "x" (`token-overflow`). Seven of the nine had already failed the
-  pixel or metrics comparison at their initial checkpoint before the driver gave up (the
-  result files keep those failures under `checkpoints`), which is the overwrite of finding
-  C2-m04-ui-11: the counts below understate the RTL failures by those seven cells.
-- The 17 passes are every LTR cell except one. That one, `ltr/hardware/type`, fails on five
-  of the six versions with `typed state: text: reference "mp", clone "map"`: the reference
-  lost the hardware "a" (its log has `shouldChange(1, 0, "p")` where the clone's has
-  `shouldChange(1, 0, "a")`), the flake the cycle-1 verification already saw on 18.6 Pro Max.
-  On 18.2 the same cell passed and two other LTR cells failed instead: `text-to-token` in
-  both inputs on the animation comparator (`reference 17 ms (2 changed frames), clone 50 ms
-  (2), difference 33.3 ms, final frame same`: the clone's two changed frames were 33 ms apart
-  under load, where the threshold is one frame) and `software/token-overflow` because the
-  on-screen keyboard delivered nothing for "x" to the reference. 18.4 had one such animation
-  failure. Those are load flakes of the driver and the display link; the same cells pass on
-  the other versions.
-- The 13 failures that are the same on every version are all 13 RTL cells that ran, and
-  they fail at the **initial** checkpoint, before any input. Two defects of the clone under
-  the Arabic right-to-left interface:
-  1. With content (`clear`, `tap-select`, `type`, `text-to-token`, `token-overflow`,
-     `cancel`, `submit`): `initial metrics: token.0.x reference 222.67, clone 272.67, off by
-     50.00 pt` and `token.0.height reference 26.33, clone 24.33, off by 2.00 pt`,
-     `token.0.y reference 5.00, clone 6.00`. The reference lays the token out to the left of
-     the text ("[Maps] harbor" reading towards the glyph on the right); the clone puts the
-     text to the left of the token ("harbor [Maps]"), 50 pt is the width of "harbor" plus
-     the spacing. And under the Arabic locale the reference's token is 26.33 pt tall and
-     starts at y 5 (the label's line height follows the locale's font metrics), while the
-     clone keeps the 24.33 pt sampled under en-US. Pixels: 3.4 to 20.7% differ, ΔE up to
-     100 (white text over blue selection where the other field has background).
-  2. Without content (`focus-round-trip`, `clear` after clearing): `initial pixels: 1.081%
-     differ (limit 0.5%), max ΔE 28.74`, metrics within 0.33 pt. The difference image shows
-     the whole placeholder "Search" and the glyph outline: the clone's placeholder sits a
-     fraction of a point off the reference's under RTL. The same cells pass under LTR.
-
-So at the default content size, light appearance, iPhone 15, the clone matches UIKit on
-iOS 17.5 through 18.6 for left-to-right interfaces and does not match for right-to-left ones;
-nothing distinguishes the five 18.x minors from each other or from 17.5 apart from flakes.
-Compared with the committed results (18 pass, 13 fail, 9 not-runnable on 17.5 and 18.6) the
-one extra failure per version is the dropped-key flake.
-
 ### 4.2 iOS 26.5 and 27.0: a different control (never sampled before)
 
 The committed sampler cannot sample iOS 26 or 27 at all. On both, `UISearchBar`'s text field
@@ -372,6 +296,82 @@ too.
 Nothing in `Sources/ZTronSearchEngineUI` (the product) was changed by hand; section 6 covers
 what the generator wrote.
 
+## 5. Baseline matrix on the committed code
+
+`Tools/run-matrix.sh --results ParityHost/Results --skip-build` with the host app built in
+step 2 (the clone is the committed `ZTronSearchEngineUI`; the sampler changes of 4.3 do not
+touch anything a cell measures), one or two simulators at a time. A run of one appearance and
+content size is 40 cells: both directions, both inputs, the ten scripts. The committed
+`Results/summary.md` of commit `cee4620` was copied to `ParityHost/.derived/summary-before.md`
+first; its numbers for the same configurations are quoted as "before".
+
+Per-cell timing: the median cell took 5.2 to 6.7 s; a 40-cell configuration took 267 to
+330 s of wall time plus the boot of its simulator and the one-off hardware-keyboard
+preparation test.
+
+### 5.1 iPhone 15, light, L: 17.5 and every 18.x
+
+| iOS | Pass | Fail | Not runnable | Pixels | Metrics | Event log | Accessibility | Animation | State | Worst px % | Worst ΔE | Worst metric (pt) | Wall time | Load at start | Before (`cee4620`) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
+| 17.5 | 17 | 14 | 9 | 17/31 | 21/31 | 30/31 | 30/31 | 2/3 | 30/31 | 20.654 | 100.00 | 50.00 | 267 s | 140.69 585.03 506.96 | 18 pass, 13 fail, 9 n/r |
+| 18.0 | 17 | 14 | 9 | 17/31 | 21/31 | 28/31 | 30/31 | 2/3 | 30/31 | 20.623 | 100.00 | 50.00 | 295 s | (same run) | not in the matrix |
+| 18.2 | 15 | 16 | 9 | 18/31 | 21/31 | 28/31 | 31/31 | 0/3 | 31/31 | 20.623 | 100.00 | 50.00 | 330 s (second attempt) | 83.38 275.32 300.34 | not in the matrix |
+| 18.4 | 16 | 15 | 9 | 17/31 | 21/31 | 28/31 | 30/31 | 1/3 | 30/31 | 20.623 | 100.00 | 50.00 | 289 s | (same run) | not in the matrix |
+| 18.5 | 17 | 14 | 9 | 17/31 | 21/31 | 28/31 | 30/31 | 2/3 | 30/31 | 20.623 | 100.00 | 50.00 | 305 s | (same run) | not in the matrix |
+| 18.6 | 17 | 14 | 9 | 17/31 | 21/31 | 28/31 | 30/31 | 2/3 | 30/31 | 20.623 | 100.00 | 50.00 | 282 s | (same run) | 18 pass, 13 fail, 9 n/r |
+
+The first attempt at 18.2 (16:01, in the same `matrix.py` run as 17.5 and 18.0) died in 6 s
+with `ParityHostUITests-Runner ... Early unexpected exit, operation never finished
+bootstrapping ... The test runner crashed before establishing connection`, right after the
+hardware-keyboard preparation test had succeeded on the same simulator; `matrix.py` wrote its
+40 cells as not-runnable with that message and the configuration was run again 20 minutes
+later without incident. The crash happened while the load average was above 250.
+
+What the 40 cells are, on every one of these six versions:
+
+- The 9 not-runnable cells are the harness's known limits, not the clone's: 4 hardware
+  `backspace-select` / `backspace-delete` cells (both directions; XCUITest does not deliver the
+  delete key to either field), 4 RTL software cells whose script types "map" (the Arabic
+  on-screen keyboard has no "m" key: `type`, `cancel`, `submit`, `text-to-token`) and 1 RTL
+  software cell that types "x" (`token-overflow`). Seven of the nine had already failed the
+  pixel or metrics comparison at their initial checkpoint before the driver gave up (the
+  result files keep those failures under `checkpoints`), which is the overwrite of finding
+  C2-m04-ui-11: the counts below understate the RTL failures by those seven cells.
+- The 17 passes are every LTR cell except one. That one, `ltr/hardware/type`, fails on five
+  of the six versions with `typed state: text: reference "mp", clone "map"`: the reference
+  lost the hardware "a" (its log has `shouldChange(1, 0, "p")` where the clone's has
+  `shouldChange(1, 0, "a")`), the flake the cycle-1 verification already saw on 18.6 Pro Max.
+  On 18.2 the same cell passed and two other LTR cells failed instead: `text-to-token` in
+  both inputs on the animation comparator (`reference 17 ms (2 changed frames), clone 50 ms
+  (2), difference 33.3 ms, final frame same`: the clone's two changed frames were 33 ms apart
+  under load, where the threshold is one frame) and `software/token-overflow` because the
+  on-screen keyboard delivered nothing for "x" to the reference. 18.4 had one such animation
+  failure. Those are load flakes of the driver and the display link; the same cells pass on
+  the other versions.
+- The 13 failures that are the same on every version are all 13 RTL cells that ran, and
+  they fail at the **initial** checkpoint, before any input. Two defects of the clone under
+  the Arabic right-to-left interface:
+  1. With content (`clear`, `tap-select`, `type`, `text-to-token`, `token-overflow`,
+     `cancel`, `submit`): `initial metrics: token.0.x reference 222.67, clone 272.67, off by
+     50.00 pt` and `token.0.height reference 26.33, clone 24.33, off by 2.00 pt`,
+     `token.0.y reference 5.00, clone 6.00`. The reference lays the token out to the left of
+     the text ("[Maps] harbor" reading towards the glyph on the right); the clone puts the
+     text to the left of the token ("harbor [Maps]"), 50 pt is the width of "harbor" plus
+     the spacing. And under the Arabic locale the reference's token is 26.33 pt tall and
+     starts at y 5 (the label's line height follows the locale's font metrics), while the
+     clone keeps the 24.33 pt sampled under en-US. Pixels: 3.4 to 20.7% differ, ΔE up to
+     100 (white text over blue selection where the other field has background).
+  2. Without content (`focus-round-trip`, `clear` after clearing): `initial pixels: 1.081%
+     differ (limit 0.5%), max ΔE 28.74`, metrics within 0.33 pt. The difference image shows
+     the whole placeholder "Search" and the glyph outline: the clone's placeholder sits a
+     fraction of a point off the reference's under RTL. The same cells pass under LTR.
+
+So at the default content size, light appearance, iPhone 15, the clone matches UIKit on
+iOS 17.5 through 18.6 for left-to-right interfaces and does not match for right-to-left ones;
+nothing distinguishes the five 18.x minors from each other or from 17.5 apart from flakes.
+Compared with the committed results (18 pass, 13 fail, 9 not-runnable on 17.5 and 18.6) the
+one extra failure per version is the dropped-key flake.
+
 ### 5.2 iPhone 15, light, L: every 26.x and 27.0 (never in the committed results except 27.0)
 
 | iOS | Pass | Fail | Not runnable | Pixels | Metrics | Event log | Accessibility | Animation | State | Worst px % | Worst ΔE | Worst metric (pt) | Wall time | Load at start | Before (`cee4620`) |
@@ -456,21 +456,25 @@ like 27.0 apart from the accessibility order, which only 27 changed.
 
 ### 5.3 The spec versions that boot (17.5, 18.6, 27.0): dark, bold text, AX5, iPhone SE, iPad
 
-Configurations finished at the time of writing (each 40 cells; AX5, iPhone SE and iPad rows appear as their runs complete):
+Each row is one configuration of 40 cells on the committed clone (iPhone 15 unless named):
 
 | os | device | appearance | contentSize | Cells | Pass | Fail | Not runnable | pixels | metrics | eventLog | accessibility | animation | state | Worst px % | Worst ΔE | Worst metric pt | Median s/cell |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 17.5 | iPad (10th generation) | light | L | 10 | 0 | 10 | 0 | 0/10 | 10/10 | 10/10 | 10/10 | 0/1 | 10/10 | 16.142 | 92.46 | 0.50 | 5.9 |
+| 17.5 | iPad (10th generation) | light | L | 40 | 0 | 31 | 9 | 0/31 | 19/31 | 21/31 | 27/31 | 0/3 | 27/31 | 26.164 | 100.00 | 254.50 | 5.8 |
 | 17.5 | iPhone 15 | bold-text | L | 40 | 0 | 31 | 9 | 0/31 | 0/31 | 31/31 | 31/31 | 0/3 | 31/31 | 22.308 | 100.00 | 52.33 | 5.2 |
 | 17.5 | iPhone 15 | dark | L | 40 | 18 | 13 | 9 | 18/31 | 21/31 | 31/31 | 31/31 | 2/3 | 31/31 | 20.217 | 84.66 | 50.00 | 5.7 |
 | 17.5 | iPhone 15 | light | AX5 | 40 | 0 | 31 | 9 | 0/31 | 2/31 | 29/31 | 4/31 | 0/3 | 29/31 | 55.394 | 100.00 | 154.67 | 7.1 |
 | 17.5 | iPhone SE (3rd generation) | light | L | 40 | 0 | 31 | 9 | 0/30 | 20/30 | 30/30 | 30/30 | 0/3 | 30/30 | 21.752 | 100.00 | 50.50 | 5.1 |
+| 18.6 | iPad (10th generation) | light | L | 40 | 0 | 31 | 9 | 0/31 | 21/31 | 29/31 | 31/31 | 0/3 | 31/31 | 17.297 | 100.00 | 50.50 | 5.3 |
 | 18.6 | iPhone 15 | bold-text | L | 40 | 0 | 31 | 9 | 0/31 | 0/31 | 29/31 | 31/31 | 0/3 | 31/31 | 22.302 | 100.00 | 52.33 | 5.4 |
 | 18.6 | iPhone 15 | dark | L | 40 | 18 | 13 | 9 | 18/31 | 21/31 | 29/31 | 31/31 | 2/3 | 31/31 | 20.182 | 84.66 | 50.00 | 5.1 |
 | 18.6 | iPhone 15 | light | AX5 | 40 | 0 | 31 | 9 | 0/31 | 2/31 | 27/31 | 4/31 | 0/3 | 29/31 | 55.317 | 100.00 | 154.67 | 6.5 |
+| 18.6 | iPhone SE (3rd generation) | light | L | 40 | 0 | 31 | 9 | 0/31 | 21/31 | 28/31 | 31/31 | 0/3 | 31/31 | 21.665 | 100.00 | 50.50 | 5.2 |
+| 27.0 | iPad (10th generation) | light | L | 40 | 0 | 14 | 26 | 0/14 | 0/14 | 11/14 | 0/14 | 0/2 | 12/14 | 97.739 | 100.00 | 890.00 | 7.0 |
 | 27.0 | iPhone 15 | bold-text | L | 40 | 0 | 31 | 9 | 0/31 | 0/31 | 23/31 | 0/31 | 0/3 | 24/31 | 98.357 | 100.00 | 929.33 | 6.2 |
 | 27.0 | iPhone 15 | dark | L | 40 | 0 | 31 | 9 | 0/31 | 0/31 | 23/31 | 0/31 | 0/3 | 24/31 | 98.600 | 100.00 | 889.67 | 6.1 |
 | 27.0 | iPhone 15 | light | AX5 | 40 | 0 | 33 | 7 | 0/33 | 0/33 | 23/33 | 4/33 | 0/3 | 28/33 | 99.563 | 100.00 | 1698.67 | 6.9 |
+| 27.0 | iPhone SE (3rd generation) | light | L | 40 | 0 | 31 | 9 | 0/31 | 0/31 | 22/31 | 0/31 | 0/3 | 24/31 | 97.753 | 99.38 | 890.00 | 4.9 |
 
 - **Dark, L (17.5 and 18.6)**: the same picture as light: 18 pass, 13 fail, 9 not runnable
   on both, every LTR cell passing (the dropped-key flake did not recur) and every RTL cell
@@ -486,7 +490,72 @@ Configurations finished at the time of writing (each 40 cells; AX5, iPhone SE an
   label is wider in the clone than in the reference by 0.67 pt); pixels 1.5% (empty) to
   4% (with content) differ at ΔE up to 91.90, which is bold text drawn over regular, or the
   reverse. The committed results had the same 31 failures per version.
-- **Light AX5, iPhone SE, iPad**: see the table; prose for these follows in the next revision of this file if the runs complete.
+- **Light AX5 (17.5 and 18.6, iPhone 15)**: nothing passes (0 of 31 on both; before: 0 of
+  31). Two things, both already named by the cycle-1 verification: (1) finding C1-s04-ui-08,
+  `initial metrics: glyph (reference only)` in 21 cells and, with it, `initial accessibility:
+  node count: reference 4, clone 3` / `reference only: Button label="Clear text"` / `node 1
+  identifier: reference "magnifyingglass", clone ""`: at accessibility sizes UIKit keeps its
+  (hidden) glyph image view and a clear button in the tree and the metrics capture records
+  them, while the clone removes its glyph; (2) with tokens, `token.0.height` and `token.0.y`
+  differ (18 cells), and pixels differ by 6.8% to 34.8% at ΔE up to 92.46. The empty field
+  at AX5 is within the pixel threshold while idle (0.189% at ΔE 7.37, over the ΔE limit only)
+  and fails once focused (8.98%). In the two `clear` cells the reference reached `editing`
+  with `text: reference "", tokens: reference []`: at AX5 the tap meant to focus it hit its
+  clear button, as on 27.0 in RTL, so those two say nothing about the clone.
+- **Light L on iPhone SE (3rd generation) and iPad (10th generation), 17.5 and 18.6**: both
+  2x devices; nothing passes (0 of 31 on each; before: 0 of 31, 0 of 20 on 18.6 iPad). Every
+  cell fails on pixels, 18 to 19 per group on pixels alone with metrics within 0.5 pt: the
+  empty field differs by 1.70% (SE) / 0.76% (iPad) at ΔE 28.74 at the initial checkpoint,
+  with content by 2 to 4.4% at ΔE 92.46. On a 2x screen the clone's placeholder, glyph and
+  text land half a pixel away from the reference's, which the 3x iPhone 15 does not show;
+  the worst metric is 0.50 pt, exactly the threshold, so the metrics comparator passes and
+  only the pixels fail. Device-specific on top of that: on 17.5 iPad the two hardware `cancel`
+  cells fail with `driver: clone: the clone shows no Cancel button to tap`
+  (`editing metrics: field.width reference 740.00, clone 804.00, off by 64.00 pt`,
+  `cancelButton (reference only)`): under hardware input on the 17.5 iPad the clone did not
+  show its Cancel button when editing began; the software `cancel` cells of the same group
+  and both inputs on the 18.6 iPad did. One 17.5 SE cell (`ltr/hardware/type`) failed with
+  `the host app did not answer finish within 30 s` (a stalled app, the README's known case)
+  and one 18.6 SE cell with a software key that did not arrive, both driver flakes.
+- **27.0 (dark, bold text, AX5, SE, iPad)**: as light/L on 27.0, nothing passes and every
+  cell fails at its initial checkpoint on the glass geometry (98% of pixels; metrics off by
+  8 to 1698 pt) plus the accessibility order. The iPad 27.0 run stalled: `the app stopped
+  reporting itself idle: XCUITest waited more than 30 s` on three cells, and the 15-minute
+  configuration timeout cut it at 14 cells compared (22 recorded as not reached). Run again
+  on 2026-11-20 at 09:05 it did the same: 14 cells compared in 905 s, two cut short by
+  `the app stopped reporting itself idle: XCUITest waited more than 30 s for it before
+  tapField` on the reference, then the timeout. On the 27.0 iPad the reference's app
+  process stalls reproducibly (the README's known stall, which elsewhere hit one cell in
+  forty), so that configuration has 14 compared cells, all failing on the glass geometry,
+  and 26 not runnable.
+
+
+### 5.4 Step 7: 18.6, iPhone 15, light, all four content sizes
+
+With AX5 from 5.3 and L from 5.1, the light appearance on 18.6 iPhone 15 is now measured at
+every content size of the matrix (XS and XXXL run on 2026-11-20 at 09:05, on the committed
+clone's build):
+
+| os | device | appearance | contentSize | Cells | Pass | Fail | Not runnable | pixels | metrics | eventLog | accessibility | animation | state | Worst px % | Worst ΔE | Worst metric pt | Median s/cell |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 18.6 | iPhone 15 | light | AX5 | 40 | 0 | 31 | 9 | 0/31 | 2/31 | 27/31 | 4/31 | 0/3 | 29/31 | 55.317 | 100.00 | 154.67 | 6.5 |
+| 18.6 | iPhone 15 | light | L | 40 | 17 | 14 | 9 | 17/31 | 21/31 | 28/31 | 30/31 | 2/3 | 30/31 | 20.623 | 100.00 | 50.00 | 5.3 |
+| 18.6 | iPhone 15 | light | XS | 40 | 0 | 31 | 9 | 0/31 | 19/31 | 29/31 | 31/31 | 0/3 | 31/31 | 17.797 | 100.00 | 42.00 | 5.7 |
+| 18.6 | iPhone 15 | light | XXXL | 40 | 0 | 30 | 10 | 0/30 | 15/30 | 28/30 | 30/30 | 0/3 | 30/30 | 26.290 | 100.00 | 65.00 | 5.3 |
+
+- **XS**: nothing passes (before: 0 of 31). The empty field differs by 0.233% of pixels at
+  ΔE 6.09, under the count limit but over the ΔE limit, and the difference image outlines
+  the magnifying glass only (the finding D35 example): at 14 pt the clone's glyph is not
+  rasterized as UIKit's. With content 2.7% at ΔE 91.77. Metrics pass in 19 of 31 cells; the
+  12 that fail are the RTL cells (token order and height, worst 42 pt).
+- **XXXL**: nothing passes (before: 0 of 31), but the clone is closest here: the empty field
+  differs by 0.236% at ΔE 7.09 and the field with a token and text by 0.385% at ΔE 7.50,
+  both under the 0.5% count limit and over the ΔE 2 limit, again the glyph's edge pixels.
+  Metrics pass in 15 of 30 (RTL again, worst 65 pt). One `rtl/hardware/cancel` cell was cut
+  short by a stalled reference app.
+- Together with L (17 of 31 pass) and AX5 (0 of 31): the clone matches UIKit at the default
+  size and nowhere else on the Dynamic Type axis, for reasons that differ by size: glyph
+  rasterization at XS and XXXL, the hidden-glyph capture and token heights at AX5.
 
 ## 6. The fix for the sampling gap: iOS 26 and 27 samples installed
 
@@ -514,25 +583,162 @@ iOS version now gets a near-white 54% `searchFieldFill` (iOS 27's glass, solved 
 instead of the 12% grey of `tertiarySystemFill`, an opaque black `clearGlyph` instead of 60%
 `secondaryLabel`, and so on. That is what the 18.6 control run measures.
 
+| Host app rebuild (regenerated assets) | 47 s, `** TEST BUILD SUCCEEDED **`, the same 8 warning lines as in step 2 (load 607 at the end: two simulators were booting) |
 
-## 7. Status at this checkpoint (17:42)
+### 6.1 Before and after, iPhone 15, light, L
 
-Written while runs were still going, at the coordinator's request. What this file already
-covers: steps 1 to 4 complete; step 5 complete for light/L on every bootable runtime (5.1,
-5.2) and for dark/L and bold-text/L on 17.5 and 18.6 (5.3); step 6's generation, root
-package build and tests complete (6), its host-app rebuild and the before/after re-runs
-**not yet run**. Still running or not started at 17:42:
+"Before" is the baseline of section 5 (the committed clone, `Results/`); "after" is the same
+40 cells run with the regenerated metrics and colors (`ParityHost/.derived/results-after/`,
+its own `summary.md`), one simulator at a time, on 2026-11-20 starting at 09:19.
 
-- step 5 extras: light/AX5 on iPhone 15 and light/L on iPhone SE (3rd generation) and
-  iPad (10th generation) for 17.5 and 18.6 (running, one simulator); dark/L, bold-text/L,
-  light/AX5, SE and iPad for 27.0 (running, one simulator);
-- step 6: host app rebuild with the regenerated assets, then light/L iPhone 15 on 26.5, 27.0
-  and 18.6 (control) with the new build, before/after per comparator (not started: it must
-  wait for the baseline runs above, which measure the committed clone);
-- step 7: light XS/XXXL/AX5 on 18.6 iPhone 15 (not started);
-- `Results/summary.md` / `summary.csv` are rewritten by every run; the committed copy is the
-  state at the last commit.
+| iOS | | Pass | Fail | Not runnable | Pixels | Metrics | Event log | Accessibility | Animation | State | Worst px % | Worst ΔE | Worst metric (pt) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 26.5 | before | 0 | 31 | 9 | 0/31 | 0/31 | 23/31 | 21/31 | 0/3 | 24/31 | 98.532 | 99.30 | 39965.67 |
+| 26.5 | after | 0 | 31 | 9 | 0/31 | 4/31 | 21/31 | 21/31 | 0/3 | 21/31 | 99.965 | 99.30 | 39957.33 |
+| 27.0 | before | 0 | 31 | 9 | 0/31 | 0/31 | 23/31 | 0/31 | 0/3 | 24/31 | 98.357 | 99.38 | 889.67 |
+| 27.0 | after | 0 | 30 | 10 | 0/30 | 4/30 | 21/30 | 0/30 | 0/3 | 21/30 | 92.977 | 99.38 | 898.00 |
+| 18.6 | before | 17 | 14 | 9 | 17/31 | 21/31 | 28/31 | 30/31 | 2/3 | 30/31 | 20.623 | 100.00 | 50.00 |
+| 18.6 | after | 0 | 31 | 9 | 0/31 | 21/31 | 29/31 | 31/31 | 0/3 | 31/31 | 99.424 | 100.00 | 50.00 |
 
-Every simulator booted by these runs is shut down by `matrix.py` at the end of its device
-run; if this session is cut off while a run is in progress, `xcrun simctl list devices
-booted` shows what is left and `xcrun simctl shutdown all` ends it.
+First failures after the change (count x text, numbers as written in the result files):
+
+- **26.5 after**:
+  - 29x `initial pixels: 97.867% differ (limit 0.5%), max ΔE 98.14 (limit 2.0), 3544 px over the limit`
+  - 2x `driver: reference: the reference shows no clear button to tap`
+- **27.0 after**:
+  - 28x `initial pixels: 89.887% differ (limit 0.5%), max ΔE 98.14 (limit 2.0), 3826 px over the limit`
+  - 2x `driver: reference: the reference shows no clear button to tap`
+- **18.6 after**:
+  - 31x `initial pixels: 86.816% differ (limit 0.5%), max ΔE 41.88 (limit 2.0), 105246 px over the limit`
+
+What changed, per comparator:
+
+- **Metrics on 26.5 and 27.0: fixed where the sample reaches.** Before, 0 of 31 cells passed
+  the metrics comparator on either version and every cell started with `field.height
+  reference 44.00, clone 36.00`, `glyph.x 12.00 / 6.00`, `baseline 28.33 / 24.33`,
+  `glyph.y 12.00 / 8.33`, `clearButton.x 342.67 / 351.67`, `token.0.x 41.33 / 33.00`,
+  `token.0.y 10.00 / 6.00`. After, none of those lines appears in any LTR cell: the empty
+  field's four LTR cells (`focus-round-trip`, `submit` in both inputs) pass the metrics
+  comparator outright (4/31 and 4/30), and every LTR cell with a token is left with exactly
+  one metric line, `token.0.width reference 72.33, clone 71.33, off by 1.00 pt`: UIKit's token
+  label is `.SFUI-Medium` on iOS 26 and 27 (4.2) and the medium weight is 1 pt wider than the
+  regular weight the clone draws. The RTL cells keep their 27.0-style token placement failure
+  (`token.0.x` off by about 227 pt) and the clear-on-focus-tap problem, as before. The worst
+  metric of 26.5, 39,957 pt, is again the parked offscreen token of `rtl/hardware/text-to-token`.
+- **Pixels on 26.5 and 27.0: no cell passes, but the difference changed nature.** Before,
+  113,000 to 121,000 pixels per checkpoint were over the ΔE 2 limit (the grey 36 pt box
+  against the white 44 pt capsule). After, 3,300 to 7,000 are: the difference image of the
+  empty 26.5 field is a uniform faint wash over the whole capsule (the flat 54%-white fill
+  against the glass, every pixel differing by a little, which is why 99.96% of pixels still
+  count as different) plus the glyph and the placeholder, which the clone still draws in
+  60% `secondaryLabel` grey at the regular weight where UIKit draws them black at the medium
+  weight (ΔE 98). On 27.0 the worst pixel percentage fell from 98.4% to 92.98% for the same
+  reason. The pixel threshold of 15.7 (0.5% of pixels, any channel) cannot be met by a flat
+  fill against glass, whatever its color.
+- **Accessibility, event log, state, animation**: unchanged in kind. 27.0 still fails every
+  accessibility comparison on the node order; 26.5 passes 21 of 31 as before; the event log
+  and state pass the same LTR cells; the animation comparator still fails its three cells
+  (the clone's conversion animation is now 33 ms, the sample's `tokenInsertionDuration` for
+  26/27, against the reference's 17 ms measured in the cell).
+- **18.6, the control: 17 passes before, 0 after.** Every one of the 17 LTR cells that passed
+  on the committed clone now fails on pixels and on pixels alone (metrics 21/31, event log
+  29/31, accessibility 31/31 and state 31/31 are what they were): the empty field by 99.42%
+  of pixels at ΔE 2.95 (`searchFieldFill` is now iOS 27's near-white instead of the 12% grey
+  of `tertiarySystemFill`), the field with content by 85.8% at ΔE 41.88 (the clear button's
+  `clearGlyph` is now opaque black instead of 60% `secondaryLabel`). The snapshots show a white
+  field with a black clear button beside UIKit's grey field with a grey one. This is the
+  catalog consequence announced in 4.2 and 6: the generator carries the newest sample's colors
+  in the single asset catalog, so installing iOS 27's sample takes iOS 17 and 18 from
+  matching UIKit at the default size to not matching it, while giving iOS 26 and 27 their
+  geometry but not their look.
+
+What this means for the fix of C2-m04-ui-01 / D36: the sampling gap is closed for metrics
+and behavior (iOS 26 and 27 now use their own tables, and the measured geometry follows), and
+it cannot be closed for colors with the current one-catalog design: colors need a per-version
+table like the metrics (or the catalog pinned to the newest version whose colors are
+`UIColor`s rather than glass solved from pixels), and the glass itself needs a drawing the
+clone does not have (`glassEffect` on iOS 26+, with medium-weight text and symbols). The
+regenerated assets are committed as the task asked, with this measured regression on 17/18
+recorded here and in the commit message; whether to ship the catalog in this state is a
+decision for the maintainers, not one this run took.
+
+## 7. The gate (`Tools/gate.py`) on the new results
+
+`gate.py` (as fixed in section 8: only a readable result with status `pass` counts) on
+`Results/`, per iOS version of the specification's matrix and per device, after every run of
+this file. The matrix has 800 cells per version and device; what was not run is "missing".
+
+| iOS | Devices | Cells | Verdict | Counts |
+|---|---|---:|---|---|
+| 15.5 | all four | 3200 | closed | 3200 cells: 3200 not-runnable |
+| 16.4 | all four | 3200 | closed | 3200 cells: 3200 not-runnable |
+| 17.5 | all four | 3200 | closed | 3200 cells: 2960 missing, 151 fail, 54 not-runnable, 35 pass |
+| 18.6 | all four | 3200 | closed | 3200 cells: 2880 missing, 212 fail, 73 not-runnable, 35 pass |
+| 27.0 | all four | 3200 | closed | 3200 cells: 2960 missing, 171 fail, 69 not-runnable |
+| 17.5 | iPhone 15 | 800 | closed | 800 cells: 640 missing, 89 fail, 36 not-runnable, 35 pass |
+| 18.0 | iPhone 15 | 800 | closed | 800 cells: 760 missing, 17 pass, 14 fail, 9 not-runnable |
+| 18.2 | iPhone 15 | 800 | closed | 800 cells: 760 missing, 16 fail, 15 pass, 9 not-runnable |
+| 18.4 | iPhone 15 | 800 | closed | 800 cells: 760 missing, 16 pass, 15 fail, 9 not-runnable |
+| 18.5 | iPhone 15 | 800 | closed | 800 cells: 760 missing, 17 pass, 14 fail, 9 not-runnable |
+| 18.6 | iPhone 15 | 800 | closed | 800 cells: 560 missing, 150 fail, 55 not-runnable, 35 pass |
+| 26.0 | iPhone 15 | 800 | closed | 800 cells: 760 missing, 35 fail, 5 not-runnable |
+| 26.1 | iPhone 15 | 800 | closed | 800 cells: 760 missing, 30 fail, 10 not-runnable |
+| 26.2 | iPhone 15 | 800 | closed | 800 cells: 760 missing, 31 fail, 9 not-runnable |
+| 26.5 | iPhone 15 | 800 | closed | 800 cells: 760 missing, 31 fail, 9 not-runnable |
+| 27.0 | iPhone 15 | 800 | closed | 800 cells: 640 missing, 126 fail, 34 not-runnable |
+| whole 12.5 matrix | all four | 16000 | closed | 16000 cells: 8800 missing, 6596 not-runnable, 534 fail, 70 pass |
+
+The gate is closed on every version and device, for the reasons sections 5 and 6 give cell by
+cell: on 17.5 and 18.x the RTL cells, Bold Text, the other content sizes and the 2x devices;
+on 26.x and 27.0 every cell; on 15.5 and 16.4 every cell is not runnable here; and on every
+version 9 of 40 cells cannot run under the harness (hardware delete key, Arabic keyboard).
+No cell of the spec matrix was run on iPhone 15 Pro Max in this run, and most configurations
+of the other devices were not attempted, so "missing" dominates each 3,200-cell row. This is
+the answer to finding D35: the thresholds of 15.7 are not met on the 12.5 matrix, and the
+committed `Results/summary.md` and this file now say so with the current code on the current
+runtimes rather than with results of an earlier build.
+
+## 8. Findings of Verification/TWO_LENS_VERIFICATION_2026-11-20.md that concern the parity host
+
+| Finding | What was done | Proof |
+|---|---|---|
+| D35 (high): the recorded run does not meet 15.7 on the 12.5 matrix | Measured again on every bootable runtime (sections 5 to 7); the gate stays closed and the per-version verdicts are in section 7. The clone defects behind it are named per axis: RTL token order and height (5.1), Bold Text symbols (5.3), glyph rasterization at XS/XXXL (5.4), the AX5 glyph capture and token heights (5.3), half-pixel placement on 2x devices (5.3), the whole iOS 26/27 chrome (5.2, 6) | `Tools/gate.py ParityHost/Results --os <v>` rows of section 7; `Results/summary.md` |
+| D36 (high): no UIKit sample for iOS 15, 16, 26, 27 | iOS 26 (26.5) and 27 (27.0) sampled and installed, `sampledVersions` is `[17, 18, 26, 27]`, so 26 and 27 no longer fall back to 18. iOS 15 and 16 still fall back to 17 and cannot be sampled here (their simulator runtimes do not boot on macOS 27). 26.0.1, 26.1 and 26.2 run with the 26.5 sample and 18.0 to 18.5 with the 18.6 sample: for 18.x that is exact (4.1: every metric, color and flag identical across the five minors); for 26.0 to 26.2 it is unverified, since the sampler could sample them only after its change and only 26.5 and 27.0 were re-sampled; the matrix (5.2) shows 26.0 to 26.2 failing on the same geometry as 26.5. The glass colors differ between 26.5 and 27.0 (4.2) and the catalog carries 27's | 6.1 before/after cells; `generate_ui_assets.py --check` exit 0 on the committed tree |
+| D28 (low): the gate decided with a deny-list | `gate.py` whitelists `pass`, validates each result (readable JSON, a `cell` that describes the path, a string status among the four), accepts `not-applicable` only for scripts the specification excludes (none), and closes on an empty `--os`/device selection | `python3 ParityHost/Tools/test_gate.py`: 7 tests, each of the four cases of the finding's probe (status `error`, `null`, `passed`, `not-applicable` on `type` cells) closes the gate, plus unreadable, misplaced, missing, empty selection; all-pass opens it |
+| D147 (medium): an interrupted run kept earlier results | `matrix.py` deletes the configuration's result files before launching it, and when the bundle stops early it writes every cell not dated at or after the run's start as not runnable (`keep_from`) | `python3 ParityHost/Tools/test_matrix.py`: 3 tests (an older pass is overwritten and this run's result kept; undated or unreadable results are overwritten; without `keep_from` every cell is written with its own identity) |
+| D226 (low): `summarize.py` skipped unreadable results silently | Collected and listed in a section of `summary.md`, counted in the first line, warned on stderr, exit 1 | run on `Results/` after the baseline: 0 such files |
+| D227 (low): `gate.py` not executable | `git update-index --chmod=+x`; README invocation unchanged and now works | `Tools/gate.py ParityHost/Results --os 18.6 --device "iPhone 15"` runs (section 7) |
+
+Not touched: the "Refuted findings" table of the report, and D41/D42/D66/D210/D225 (clone and
+harness design findings outside this measurement task; several are described, not fixed,
+in sections 5.1, 5.3 and 5.4).
+
+## 9. Durations and load, and what did not run
+
+| Run | Wall time | Load before → after (1/5/15 min) |
+|---|---:|---|
+| `matrix-p1-17.5-18.0-18.2` (exit 0) | 11 min 7 s, ended 16:02:02 | → 89.00 264.98 362.84 |
+| `matrix-p2-18.2-18.4-18.5-18.6` (exit 0) | 22 min 50 s, ended 16:46:20 | → 28.49 131.06 200.34 |
+| `matrix-p3-26.x-27.0` (exit 0) | 23 min 55 s, ended 17:10:44 | → 6.82 64.04 105.01 |
+| `matrix-p4-rerun-26.0-26.5` (exit 0) | 9 min 51 s, ended 17:20:44 | → 14.65 34.06 68.12 |
+| `extras-17.5-18.6-dark-bold-L` (exit 0) | 19 min 26 s, ended 17:22:16 | → 261.08 96.91 87.96 |
+| `extras-17.5-18.6-light-AX5` (exit 0) | 11 min 36 s, ended 17:33:52 | → 14.15 87.43 103.10 |
+| `extras-27.0-dark-bold-L` (exit 0) | 14 min 6 s, ended 17:35:06 | → 148.35 114.06 111.95 |
+| `extras-27.0-light-AX5` (exit 0) | 7 min 0 s, ended 17:42:06 | → 40.87 96.47 112.24 |
+| `extras-17.5-18.6-SE-iPad-light-L` (exit 0) | 24 min 14 s, ended 17:58:07 | → 8.14 119.36 157.00 |
+| `extras-27.0-SE-iPad-light-L` (exit 0) | 23 min 6 s, ended 18:05:13 | → 2.11 30.58 96.22 |
+| `matrix-p6-18.6-XS-XXXL` (exit 0) | 13 min 28 s, ended 09:19:13 | → 39.27 79.87 96.80 |
+| `matrix-p5-27.0-iPad-retry` (exit 0) | 16 min 49 s, ended 09:22:34 | → 35.68 76.30 93.29 |
+| `matrix-p7-after-26.5-27.0-18.6` (exit 0) | 19 min 42 s, ended 09:39:05 | → 6.61 23.97 55.51 |
+
+Sampling runs: 8 to 10.5 minutes each (table in section 4). Package tests: 31 to 71 s per
+version (section 3). Host app builds: 21 s, 10 s, 18 s, 18 s, 13 s, 47 s. Root package build
+29 s, UI unit tests 27 s. Every simulator the runs booted was shut down by `matrix.py` or
+`sample.py` at the end of its device run, or by hand after the sampler failures of 4; none is
+left booted (`xcrun simctl list devices booted`).
+
+Not run, and why: iOS 15.5 and 16.4 (no bootable runtime: all 6,400 cells recorded as
+not-runnable with the runtime's message); physical devices (none); iPhone 15 Pro Max (not in
+the asked-for subset); the remaining configurations of the 16,000-cell matrix (at 5 to 7 s a
+cell and one or two simulators, the 400 configurations would take about two days on this
+shared Mac); `--record-reference`; a re-sample of 26.0.1, 26.1, 26.2 with the fixed sampler.
