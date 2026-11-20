@@ -2,6 +2,41 @@ import XCTest
 import ZTronSearchFixtures
 @testable import ZTronSearchEngine
 
+/// A gate a paused party waits at until the test opens it; the test can wait for the arrival.
+actor PauseGate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var arrivals: [CheckedContinuation<Void, Never>] = []
+    private var unseenArrivals = 0
+
+    func close() { isOpen = false }
+
+    func open() {
+        isOpen = true
+        let resumed = waiters
+        waiters = []
+        for waiter in resumed { waiter.resume() }
+    }
+
+    /// The paused party: announces its arrival, then waits for the gate to open.
+    func wait() async {
+        unseenArrivals += 1
+        let resumed = arrivals
+        arrivals = []
+        for arrival in resumed { arrival.resume() }
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    /// Returns once a party has arrived at the gate since the last call.
+    func waitForArrival() async {
+        if unseenArrivals == 0 {
+            await withCheckedContinuation { arrivals.append($0) }
+        }
+        unseenArrivals -= 1
+    }
+}
+
 /// Regression tests for the verification findings of the text pipeline, the lexical index, the
 /// query planner and the scan engine (Verification/REPORT.md, cycles 1 and 2).
 ///
@@ -560,6 +595,50 @@ final class Findings_TextIndexTests: XCTestCase {
         await assertHits(service, "tempio", ["maps#2"])
     }
 
+    // MARK: Performance (C2-m06-tests-gates-02, C2-m01-text-index-02) — parallel builds stay byte-identical
+
+    /// The index builds a large batch in parallel chunks and merges them; the result must be,
+    /// byte for byte, the segment one build of all the documents gives, whatever the core count.
+    func test_performance_aChunkedParallelBuildIsByteIdenticalToOneBuild() async throws {
+        var corpus = RandomCorpus(seed: 31)
+        let items = corpus.items(3_000)
+        let configuration = TestSupport.configuration(locale: "it", secondary: .explicit(["de", "ja"]))
+        let languages = ResolvedLanguages(locale: configuration.locale, configuration: configuration)
+        let documents = CatalogService.project(items, languages: languages, reporter: DiagnosticReporter(configuration)).documents
+        XCTAssertGreaterThan(LexicalIndex.chunkRanges(count: documents.count).count, 1, "the batch is cut into chunks")
+
+        let index = LexicalIndex()
+        await index.upsert(documents)
+        // `serialized()` writes the index's (empty) metadata; the direct build gets the same.
+        let chunked = try IndexSegment(data: await index.serialized())
+        let single = try IndexSegment(data: SegmentBuilder.build([DocumentTokenizer.tokenize(documents)], metadata: IndexMetadata()))
+        for section in SegmentFormat.Section.allCases {
+            XCTAssertEqual(chunked.sectionRange(section).count, single.sectionRange(section).count, "section \(section)")
+        }
+        XCTAssertTrue(chunked.data == single.data, "the merged chunks differ from one build")
+
+        // A replacement of every document under another locale (what a locale change does)
+        // compares in parallel and marks the old versions while the new segment is built.
+        let german = ResolvedLanguages(locale: Locale(identifier: "de"), configuration: configuration)
+        let replaced = CatalogService.project(items, languages: german, reporter: DiagnosticReporter(configuration)).documents
+        await index.replaceAll(with: replaced, metadata: IndexMetadata(localeTag: "de"))
+        await index.settle()
+        let count = await index.count
+        XCTAssertEqual(count, documents.count)
+        // Documents without a German or Italian localization did not change, so they stay in the
+        // first segment: the bytes differ from a fresh build by layout alone, the answers may not.
+        let fresh = LexicalIndex()
+        await fresh.upsert(replaced)
+        for text in ["mystery box", "harbor", "東京", "frozen temple", "weapon mk2", "survi", "calculator damage"] {
+            let rebuilt = try await index.search(request(text))
+            let direct = try await fresh.search(request(text))
+            XCTAssertEqual(rebuilt.lexical.map(\.id), direct.lexical.map(\.id), text)
+            XCTAssertEqual(rebuilt.lexical.map(\.score), direct.lexical.map(\.score), text)
+            XCTAssertEqual(rebuilt.fuzzy.map(\.id), direct.fuzzy.map(\.id), text)
+            XCTAssertEqual(rebuilt.fuzzy.map(\.score), direct.fuzzy.map(\.score), text)
+        }
+    }
+
     // MARK: - Second verification (TWO_LENS_VERIFICATION_2026-11-20)
 
     // MARK: D134 — payload corruption the open check cannot see is caught where it is read
@@ -807,6 +886,351 @@ final class Findings_TextIndexTests: XCTestCase {
         ]
         let scan = ScanIndex<CatalogSchema>(items: items, locale: Locale(identifier: "ja"))
         XCTAssertEqual(Set(scan.hits(for: CatalogQuery(text: query)).map(\.id.rawValue)), ["head", "tail"])
+    }
+
+    // MARK: D138 — halfwidth katakana with a sound mark folds to the fullwidth letter
+
+    func test_D138_halfwidthKatakanaWithSoundMarksFoldToOneSpelling() async {
+        XCTAssertEqual(SearchNormalizer.version, 2, "persisted indexes are rebuilt for the new fold")
+        for (halfwidth, fullwidth) in [("ﾃﾞｰﾀ", "データ"), ("ﾊﾟﾝ", "パン"), ("ｳﾞｧｲｵﾘﾝ", "ヴァイオリン")] {
+            let folded = SearchNormalizer.normalize(halfwidth, language: "ja")
+            XCTAssertEqual(
+                folded.unicodeScalars.map(\.value), SearchNormalizer.normalize(fullwidth, language: "ja").unicodeScalars.map(\.value),
+                "\(halfwidth) and \(fullwidth) are one spelling"
+            )
+            XCTAssertEqual(SearchNormalizer.normalize(folded, language: "ja"), folded, "normalization is idempotent")
+        }
+        let items: [AnySearchable<CatalogKind>] = [MapItem(id: "data", title: "データ", text: "x", language: "ja")].erased()
+        for service in [
+            await TestSupport.indexedService(items, configuration: TestSupport.configuration(locale: "ja")),
+            TestSupport.scanService(items, configuration: TestSupport.configuration(locale: "ja")),
+        ] {
+            await assertHits(service, "ﾃﾞｰﾀ", ["data"], "a halfwidth query finds the fullwidth title in both strategies")
+        }
+    }
+
+    // MARK: D139 — an explicit Hans script beats a Traditional region
+
+    func test_D139_theChineseTokenizerFollowsTheScriptSubtagBeforeTheRegion() {
+        XCTAssertEqual(TokenizerSession.languageKey(for: "zh-Hans-HK"), "zh-Hans")
+        XCTAssertEqual(TokenizerSession.languageKey(for: "zh-Hans-TW"), "zh-Hans")
+        XCTAssertEqual(TokenizerSession.languageKey(for: "zh-Hans-MO"), "zh-Hans")
+        XCTAssertEqual(TokenizerSession.languageKey(for: "zh-Hant-CN"), "zh-Hant")
+        XCTAssertEqual(TokenizerSession.languageKey(for: "zh-TW"), "zh-Hant")
+        XCTAssertEqual(TokenizerSession.languageKey(for: "zh_HK"), "zh-Hant")
+        XCTAssertEqual(TokenizerSession.languageKey(for: "zh-MO"), "zh-Hant")
+        XCTAssertEqual(TokenizerSession.languageKey(for: "zh"), "zh-Hans")
+        XCTAssertEqual(TokenizerSession.languageKey(for: "zh-CN"), "zh-Hans")
+        XCTAssertEqual(TokenizerSession.languageKey(for: "ja-JP"), "ja")
+    }
+
+    // MARK: D140 — bridged strings tokenize in linear time
+
+    func test_D140_aBridgedStringTokenizesLikeANativeOneInLinearTime() {
+        let native = (0..<60_000).map { "word\($0 % 977)" }.joined(separator: " ")
+        let bridged = NSMutableString(string: native) as String
+        let nativeDocument = SearchDocument(id: "n", kind: "tool", text: native)
+        let bridgedDocument = SearchDocument(id: "b", kind: "tool", text: bridged)
+        let start = DispatchTime.now().uptimeNanoseconds
+        let bridgedBatch = DocumentTokenizer.tokenize([bridgedDocument], recordingSpans: true)
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
+        let nativeBatch = DocumentTokenizer.tokenize([nativeDocument], recordingSpans: true)
+        XCTAssertEqual(bridgedBatch.spans.count, 60_000)
+        XCTAssertEqual(
+            bridgedBatch.spans.map { [$0.term, $0.start, $0.length] }, nativeBatch.spans.map { [$0.term, $0.start, $0.length] },
+            "the spans of a bridged text are those of the native text"
+        )
+        XCTAssertLessThan(elapsed, 5, "quadratic span offsets took tens of seconds for a text of this size")
+    }
+
+    // MARK: D150 — a document with fewer language tags than alt surfaces round-trips
+
+    func test_D150_aDocumentDecodedWithFewerLanguageTagsThanAltSurfacesIsStoredAndReadBack() async throws {
+        let document = SearchDocument(
+            id: "d", kind: "tool", language: "en", title: "T", text: "x", localizedAlt: ["Porto", "Hafen"],
+            languages: SearchFieldLanguages(title: "en", text: "en", localizedAlt: ["it", "de"])
+        )
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(document)) as? [String: Any])
+        var languages = try XCTUnwrap(json["languages"] as? [String: Any])
+        languages["localizedAlt"] = ["it"]
+        json["languages"] = languages
+        let decoded = try JSONDecoder().decode(SearchDocument.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(decoded.localizedAlt.count, 2)
+        XCTAssertEqual(decoded.languages.localizedAlt.count, 1, "the synthesized decoder keeps the mismatch")
+        let index = LexicalIndex()
+        await index.upsert([decoded])
+        let stored = await index.document(for: "d")
+        XCTAssertEqual(stored?.localizedAlt, ["Porto", "Hafen"])
+        XCTAssertEqual(stored?.languages.localizedAlt, ["it", nil])
+        let all = await index.allDocuments()
+        XCTAssertEqual(all.count, 1)
+    }
+
+    // MARK: D151 — merged kind and filter tables hold only what live documents reference
+
+    func test_D151_aMergeDropsTheKindsAndFiltersOnlyDeletedDocumentsCarried() throws {
+        let secret = SearchDocument(id: "s", kind: "secret-kind", text: "gone", filters: [FilterRecord(key: "tag", value: "secret-value")])
+        let survivors = [
+            SearchDocument(id: "a", kind: "tool", text: "alpha", filters: [FilterRecord(key: "platform", value: "ios")]),
+            SearchDocument(id: "b", kind: "map", text: "beta"),
+        ]
+        let later = SearchDocument(id: "c", kind: "tool", text: "gamma", filters: [FilterRecord(key: "platform", value: "mac")])
+        let first = try IndexSegment(data: SegmentBuilder.build([DocumentTokenizer.tokenize([secret] + survivors)]))
+        let second = try IndexSegment(data: SegmentBuilder.build([DocumentTokenizer.tokenize([later])]))
+        var deleted = Bitset()
+        deleted.insert(0)
+        let merged = try IndexSegment(data: SegmentMerger.merge([
+            SegmentMerger.Input(segment: first, tombstones: deleted),
+            SegmentMerger.Input(segment: second, tombstones: Bitset()),
+        ]))
+        XCTAssertEqual(merged.kinds, ["tool", "map"])
+        XCTAssertEqual(merged.filters, [FilterRecord(key: "platform", value: "ios"), FilterRecord(key: "platform", value: "mac")])
+        let direct = SegmentBuilder.build([DocumentTokenizer.tokenize(survivors + [later])])
+        XCTAssertEqual(merged.data, direct, "byte for byte the segment a build of the survivors gives")
+    }
+
+    // MARK: D153 — a word one document holds whole does not hide its bigrams in another
+
+    func test_D153_aWordHeldWholeByOneDocumentDoesNotHideItsBigramsInAnother() async {
+        let bangkok = MapItem(id: "B", title: "กรุงเทพมหานคร", text: "x", language: "th")
+        let short = MapItem(id: "A", title: "กรุงเทพ", text: "y", language: "th")
+        let configuration = TestSupport.configuration(locale: "th")
+        for query in ["กรุงเทพ ", "กรุงเทพ ผัดไทย"] {
+            for items in [[bangkok], [short, bangkok]] {
+                for service in [
+                    await TestSupport.indexedService(items.erased(), configuration: configuration),
+                    TestSupport.scanService(items.erased(), configuration: configuration),
+                ] {
+                    let found = TestSupport.ids(await TestSupport.final(service, query))
+                    XCTAssertTrue(found.contains("B"), "\(query) over \(items.map(\.searchID.rawValue)): \(found)")
+                    if items.count == 2 { XCTAssertEqual(found.first, "A", "the document that holds the word whole still ranks first") }
+                }
+            }
+        }
+    }
+
+    // MARK: D182, D233 — malformed item vectors are skipped and the order stays total
+
+    func test_D182_malformedVectorsAreSkippedAndTheSemanticOrderStaysTotal() {
+        let documents = (0..<6).map { SearchDocument(id: SearchableID("v\($0)"), kind: "tool", text: "vector \($0)") }
+        var embeddings: [SearchableID: [Float]] = [:]
+        for (index, document) in documents.enumerated() { embeddings[document.id] = [Float(index + 1), 1, 0] }
+        embeddings["v0"] = [1, 2]            // another width, first in document order (D233)
+        embeddings["v2"] = [.nan, 1, 0]
+        embeddings["v3"] = [0, 0, 0]
+        embeddings["v4"] = [.infinity, 1, 0]
+        let engine = ScanEngine(documents: documents, embeddings: embeddings, vectorDimensions: 3, session: TokenizerSession())
+        XCTAssertTrue(engine.hasVectors)
+        let nearest = engine.nearest(to: [1, 0, 0], limit: 10, constraints: HardConstraints())
+        XCTAssertEqual(nearest.map(\.id.rawValue), ["v5", "v1"], "only finite, non-zero vectors of the model's width take part")
+        XCTAssertTrue(nearest.allSatisfy { $0.score.isFinite })
+        XCTAssertFalse(RankFusion.precedes(.nan, "a", 1, "b"))
+        XCTAssertTrue(RankFusion.precedes(1, "b", .nan, "a"))
+        XCTAssertTrue(RankFusion.precedes(.nan, "a", .nan, "b"), "two NaN scores still order by id")
+    }
+
+    // MARK: D184 — deletions made during a merge are carried over, never redone
+
+    func test_D184_deletionsMadeWhileAMergeRunsAreCarriedOver() async {
+        let index = LexicalIndex()
+        var corpus = RandomCorpus(seed: 184)
+        let configuration = TestSupport.configuration()
+        let languages = ResolvedLanguages(locale: configuration.locale, configuration: configuration)
+        var all: [SearchDocument] = []
+        for batch in 0..<4 {
+            // Four segments of 300 live documents share a tier: a merge of 1,200 is due and runs aside.
+            let documents = CatalogService.project(corpus.items(300, prefix: "m\(batch)"), languages: languages, reporter: DiagnosticReporter(configuration)).documents
+            all += documents
+            await index.upsert(documents)
+        }
+        let removed = stride(from: 0, to: all.count, by: 24).map { all[$0].id }
+        for start in stride(from: 0, to: removed.count, by: 10) {
+            await index.remove(Array(removed[start..<min(removed.count, start + 10)]))
+            await Task.yield()
+        }
+        await index.settle()
+        let count = await index.count
+        XCTAssertEqual(count, all.count - removed.count)
+        for id in removed {
+            let present = await index.contains(id)
+            XCTAssertFalse(present, "\(id) was removed")
+        }
+        let statistics = await index.mergeStatistics
+        XCTAssertEqual(statistics.dropped, 0, "a merge is never redone for deletions made meanwhile: \(statistics)")
+        XCTAssertGreaterThan(statistics.installed + statistics.carried, 0, "the tier merge ran: \(statistics)")
+        let shape = await index.segmentShape
+        XCTAssertEqual(shape.count, 1, "\(shape)")
+    }
+
+    // MARK: D185 — mutations are not held up by compaction or saving
+
+    func test_D185_anUpsertDuringCompactionOrSavingIsNotHeldUpAndIsKept() async throws {
+        let index = LexicalIndex()
+        var corpus = RandomCorpus(seed: 185)
+        let configuration = TestSupport.configuration()
+        let languages = ResolvedLanguages(locale: configuration.locale, configuration: configuration)
+        let first = CatalogService.project(corpus.items(300, prefix: "a"), languages: languages, reporter: DiagnosticReporter(configuration)).documents
+        let second = CatalogService.project(corpus.items(300, prefix: "b"), languages: languages, reporter: DiagnosticReporter(configuration)).documents
+        await index.upsert(first)
+        await index.upsert(second)
+        await index.settle()
+        let gate = PauseGate()
+        await index.setPauseBeforeCompaction { await gate.wait() }
+
+        // Compaction: paused between its snapshot and its merge, the lock released.
+        async let compaction: Void = index.compact()
+        await gate.waitForArrival()
+        await index.upsert([SearchDocument(id: "during", kind: "tool", text: "quokka crossing")])
+        await index.remove([first[0].id])
+        let countDuring = await index.count
+        XCTAssertEqual(countDuring, 600, "the mutations landed while the compaction was paused")
+        await gate.open()
+        await compaction
+        let count = await index.count
+        XCTAssertEqual(count, 600)
+        let kept = await index.contains("during")
+        XCTAssertTrue(kept)
+        let removed = await index.contains(first[0].id)
+        XCTAssertFalse(removed, "a removal during the compaction is carried over")
+        let found = try await index.search(request("quokka"))
+        XCTAssertEqual(found.lexical.map(\.id.rawValue), ["during"])
+
+        // Saving: the same, and the file holds the snapshot while the index holds the newer state.
+        let directory = TestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("paused.ztsi")
+        await gate.close()
+        let saving = Task { try await index.save(to: url) }
+        await gate.waitForArrival()
+        await index.upsert([SearchDocument(id: "during-save", kind: "tool", text: "wombat burrow")])
+        let countDuringSave = await index.count
+        XCTAssertEqual(countDuringSave, 601, "the upsert landed while the save was paused")
+        await gate.open()
+        try await saving.value
+        let wombat = try await index.search(request("wombat"))
+        XCTAssertEqual(wombat.lexical.map(\.id.rawValue), ["during-save"], "the index keeps the newer state")
+        let snapshotCopy = LexicalIndex()
+        try await snapshotCopy.load(from: url)
+        let snapshotCount = await snapshotCopy.count
+        XCTAssertEqual(snapshotCount, 600, "the file holds the state the save started from")
+        await index.setPauseBeforeCompaction(nil)
+        try await index.save(to: url)
+        let latest = LexicalIndex()
+        try await latest.load(from: url)
+        let latestCount = await latest.count
+        XCTAssertEqual(latestCount, 601, "the next save writes the newer state")
+    }
+
+    // MARK: D191 — a persisted index for other secondary languages is discarded
+
+    func test_D191_aPersistedIndexWhoseSecondaryLanguagesDifferIsDiscarded() async throws {
+        let directory = TestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("languages.ztsi")
+        let index = LexicalIndex()
+        await index.upsert([SearchDocument(id: "a", kind: "tool", text: "alpha")])
+        let written = IndexMetadata(localeTag: "en", secondaryLanguages: ["it"], embeddingModelID: "m")
+        await index.setMetadata(written)
+        for expected in [
+            IndexMetadata(localeTag: "en", secondaryLanguages: ["de"], embeddingModelID: "m"),
+            IndexMetadata(localeTag: "en", secondaryLanguages: [], embeddingModelID: "m"),
+            IndexMetadata(localeTag: "en", secondaryLanguages: ["it"], includesAllLanguages: true, embeddingModelID: "m"),
+        ] {
+            try await index.save(to: url)
+            do {
+                try await LexicalIndex().load(from: url, expecting: expected)
+                XCTFail("an index persisted for other secondary languages must be discarded: \(expected)")
+            } catch let error as SearchError {
+                if case .versionMismatch = error {} else { XCTFail("expected versionMismatch, got \(error)") }
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "the file is discarded")
+        }
+        try await index.save(to: url)
+        try await LexicalIndex().load(from: url, expecting: written)
+    }
+
+    // MARK: D31, D232, D135, D266, D101 — small contracts
+
+    private struct Pins: EditorialProvider {
+        func decision(for id: SearchableID) throws -> EditorialDecision? {
+            id.rawValue.hasPrefix("p") ? .pin(rank: Int(id.rawValue.dropFirst()) ?? 0) : nil
+        }
+    }
+
+    private func fused(_ entries: [(String, String, Double)]) -> [FusedDocument] {
+        entries.map { FusedDocument(id: SearchableID($0.0), rawKind: $0.1, updatedAt: nil, score: $0.2, channels: [.lexical]) }
+    }
+
+    func test_D31_moreThanThreePinsNeverDisplaceOrganicResults() {
+        var profile = RankingProfile.default
+        profile.editorial.maximumPins = 6
+        XCTAssertEqual(profile.editorial.maximumPins, EditorialPolicy.pinCeiling, "the setter clamps like the initializer")
+        let ranker = ResultRanker(profile: profile, signals: SignalProviders(editorial: Pins()), now: Date(), reporter: DiagnosticReporter(TestSupport.configuration()))
+        let documents = fused([("o1", "tool", 1.0), ("o2", "tool", 0.9), ("p1", "tool", 0.1), ("p2", "tool", 0.1), ("p3", "tool", 0.1), ("p4", "tool", 0.1), ("p5", "tool", 0.1), ("p6", "tool", 0.1)])
+        let pinned = ranker.applyingPins(to: documents)
+        XCTAssertEqual(pinned.prefix(4).map(\.id.rawValue), ["p1", "p2", "p3", "o1"], "at most three pins, then the organic head")
+    }
+
+    func test_D232_aKindBoostForTheEmptyKindAppliesToEveryDocumentOfIt() {
+        var profile = RankingProfile.default
+        profile.kindBoosts[""] = 1.5
+        let ranker = ResultRanker(profile: profile, signals: .none, now: Date(), reporter: DiagnosticReporter(TestSupport.configuration()))
+        let ranked = ranker.rank(fused([("a", "", 1.0), ("b", "", 1.0), ("c", "tool", 1.0), ("d", "", 1.0)]), limit: 10)
+        let scores = Dictionary(uniqueKeysWithValues: ranked.map { ($0.id.rawValue, $0.score) })
+        XCTAssertEqual(scores["a"], 1.5)
+        XCTAssertEqual(scores["b"], 1.5)
+        XCTAssertEqual(scores["d"], 1.5)
+        XCTAssertEqual(scores["c"], 1.0)
+    }
+
+    func test_D135_aLimitOfZeroAcceptsNothingAndTheClampsHoldOnTheSetters() async {
+        let selector = TopSelector<Int>(limit: 0) { $0 > $1 }
+        XCTAssertFalse(selector.accepts(1))
+        var limits = SearchLimits()
+        limits.lexicalCandidates = 0
+        limits.prefixExpansions = -3
+        limits.fusionEntriesPerChannel = -1
+        limits.retainedHits = 0
+        XCTAssertEqual([limits.lexicalCandidates, limits.prefixExpansions, limits.fusionEntriesPerChannel, limits.retainedHits], [1, 1, 1, 1])
+        let index = LexicalIndex()
+        await index.upsert([SearchDocument(id: "d", kind: "tool", title: "Harbor harbour", text: "x")])
+        let completions = await index.completions(of: "harb", limit: 0)
+        XCTAssertTrue(completions.isEmpty)
+    }
+
+    func test_D266_resolveDropsARemovedSemanticNeighbour() async {
+        let index = LexicalIndex()
+        await index.upsert([
+            SearchDocument(id: "a", kind: "tool", text: "alpha"),
+            SearchDocument(id: "b", kind: "tool", text: "beta"),
+            SearchDocument(id: "c", kind: "tool", text: "gamma"),
+        ])
+        await index.remove(["b"])
+        let resolved = await index.resolve(
+            [SemanticMatch(id: "b", similarity: 0.9), SemanticMatch(id: "a", similarity: 0.5), SemanticMatch(id: "zzz", similarity: 0.4)],
+            constraints: HardConstraints()
+        )
+        XCTAssertEqual(resolved.map(\.id.rawValue), ["a"], "a removed document and an unknown id never resolve")
+    }
+
+    func test_D101_theTokensOfAURLAreNeverFuzzedOrCompleted() async {
+        func parse(_ text: String) -> ParsedQuery {
+            QueryParser.parse(text: text, phrases: [], language: "en", minimumFuzzyLength: 3, session: TokenizerSession())
+        }
+        let url = parse("https://exemple.com/calk")
+        XCTAssertFalse(url.clauses.isEmpty)
+        for clause in url.clauses {
+            XCTAssertFalse(clause.allowsFuzzy, clause.term)
+            XCTAssertFalse(clause.allowsPrefix, clause.term)
+        }
+        let mixed = parse("visit exemple.com/calk now")
+        XCTAssertEqual(mixed.clauses.first { $0.term == "visit" }?.allowsFuzzy, true, "words outside the URL keep their expansions")
+        XCTAssertEqual(mixed.clauses.first { $0.term == "calk" }?.allowsFuzzy, false)
+        let service = await TestSupport.indexedService(TestSupport.catalog)
+        await assertHits(service, "https://exemple.com/calk", [], "no expansion for URLs (section 7.2)")
+        await assertHits(service, "example.com/calc", ["tool-calc"])
     }
 
     // MARK: D194 — one localizedAlt element per keyword
