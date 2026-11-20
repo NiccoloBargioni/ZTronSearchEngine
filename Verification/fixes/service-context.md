@@ -15,7 +15,7 @@ and 890 are noted next to every timing). No budget was loosened because of it.
 
 | # | Finding | Severity | Test method | Failed before? | Fix steps | Passes after? | Full target | Status |
 |---|---|---|---|---|---|---|---|---|
-| 1 | Report #3 (C1-s01-contracts-01, C1-s03-engine-api-03, C2-m01-text-index-04, C2-m02-query-service-02) | high | `test_C2_m02_query_service_02_fingerprintCoversEverythingTheProjectionReads` | yes (16 assertions) | 3 | yes | 284 passed after 1-4; 304 passed final | fixed; cold-start note under finding 1 |
+| 1 | Report #3 (C1-s01-contracts-01, C1-s03-engine-api-03, C2-m01-text-index-04, C2-m02-query-service-02) | high | `test_C2_m02_query_service_02_fingerprintCoversEverythingTheProjectionReads`, `..._02_staleWindowClosesAtReadiness` | yes (16 assertions) | 4 | yes | 284 passed after 1-4; 306 passed final | fixed; provisional adoption, digest verified in the background (see finding 1) |
 | 2 | C2-m02-query-service-01 | high | `test_C2_m02_query_service_01_databaseContextReadsItsRowsAfterAdoptingAPersistedIndex`, `..._databaseStorageIsRePersistedAfterIncrementalChangesUnderTheDefaultID` | yes (14 + 1 assertions) | 5 | yes | 284 passed | fixed; two existing tests and one adapter test changed, see below |
 | 3 | C1-s03-engine-api-01 | high | `test_C1_s03_engine_api_01_mutationsDuringARebuildAreReplayedOntoTheNewIndex` | yes | 6 | yes | 284 passed | fixed |
 | 4 | C1-s03-engine-api-04 | medium | `test_C1_s03_engine_api_04_upsertDuringScanToIndexPromotionIsKept` | yes | (with 3) | yes | 284 passed | fixed |
@@ -73,21 +73,38 @@ Steps:
 
 Passes after: `test_C2_m02_query_service_02_... passed (0.196 seconds)`.
 
-3. After the first measurement (211 ms for 100k items, sequential, on the synchronous
-   `init(context:)` path): digest in parallel when there are 8,192 items or more, one thread
-   worker per core over its own slice, the caller waiting on a `DispatchGroup` and summing the
-   partials (the combination is order-independent, so the fingerprint is unchanged). Thread workers
-   rather than `DispatchQueue.concurrentPerform`: its closure is `@Sendable` under Swift 6 and the
-   lint forbids `nonisolated(unsafe)` and `@unchecked Sendable`, while a worker crosses no closure
-   boundary. Checked by the same test (order-independence and determinism) and by Thread Sanitizer.
+3. First measurement: the digest cost 211 ms for 100k items on the synchronous `init(context:)`
+   path (sequential), against the 250 ms cold-start budget of 15.1. A parallel digest with thread
+   workers waiting on a `DispatchGroup` cut it to 110-145 ms but failed the UI target's lint
+   (`LintTests.testNothingBlocksTheCooperativePool`, section 11 rule 7: no `DispatchGroup`), and
+   `DispatchQueue.concurrentPerform` gives Sendable warnings under Swift 6 while the lint also forbids
+   `nonisolated(unsafe)` and `@unchecked Sendable`. Both were dropped for step 4.
+4. Provisional adoption with background verification (integration request). The persisted file
+   carries `<quick>|<digest>`: the quick fingerprint (count, ids, kinds, UTF-8 lengths of text and
+   title, dates) is cheap and decides at `init` whether the file is memory-mapped; the service then
+   answers queries on return. The full digest is verified in a detached `.utility` task through
+   `withTaskGroup` over slices of 8,192 items (cancellation checked every 1,024), off the actor and
+   with no Dispatch primitive; a match marks the service ready, a mismatch reports `.indexDiscarded`
+   and rebuilds and swaps exactly as a database context reconciles its rows after adopting.
+   `waitUntilReady()` now means "the digest has been verified and any rebuild it called for has
+   landed". A file whose quick fingerprint does not match (or that carries no digest part, such as
+   one written before this change) is not adopted: the items are indexed before `init` returns, as
+   before. `persistIndex` refreshes the file's identity from the current items before every save, so
+   the next launch adopts the file after incremental `index()`/`remove()` calls too (this also fixes
+   D161 of the second verification). The finding test awaits readiness before asserting fresh
+   results and says so in its doc comment; `test_C2_m02_query_service_02_staleWindowClosesAtReadiness`
+   shows the window: a query right after `init` may answer from the file as written, after readiness
+   the edit is in, the rebuild is reported, the rewritten file is adopted and verified silently by
+   the next launch, and an unchanged file is not written again.
 
-Cold-start note (15.1, 250 ms to search-ready from a memory-mapped index): see Measurements. The
-digest runs before `init(context:)` returns, as the old fingerprint did; on this 8-core Mac it takes
-110-145 ms for 100k items under load, against 4-10 s for the rebuild a stale file would need. On the
-two-core reference device it would take several times longer and could use up the budget on its own
-for a 100k-item memory context. The way out is to adopt the file provisionally and verify the digest
-in the background, as database contexts now reconcile their rows; it was not done here because memory
-contexts are "ready on return" and the existing tests (and the finding's) query right after `init`.
+Cold start (15.1, 250 ms to search-ready from a memory-mapped index), release build, 100,420 items
+(`SyntheticCorpus.combined(seed: 7, count: 100_000)`) with a matching persisted file, best of 3
+(`test_measure_coldStartOfA100kMemoryContextWithAMatchingFile`):
+
+| Code | `init(context:)` returns after | `waitUntilReady()` after | Load average at start / end |
+|---|---|---|---|
+| before the rework (full digest at init, thread workers) | 376.3 ms | 376.3 ms | 2.0 / 550 (other agents restarted during the run) |
+| after (quick fingerprint at init, digest verified in the background) | 78.4 ms | 208.2 ms | 12.4 / 33.9 |
 
 Files: `Sources/ZTronSearchEngine/Service/SearchService+Context.swift`.
 
@@ -661,6 +678,13 @@ All 22 finding tests together after every fix (debug, load average about 240): `
 - Zero warnings: every `swift build` and `swift build --build-tests` in this work printed none; the
   one build that did (three Sendable warnings from a `concurrentPerform` closure in the first parallel
   digest) was replaced before anything was committed.
+- After the provisional-adoption rework (2026-11-20, load averages 9 to 250): `swift build` zero
+  warnings and none of the lint's tokens in the engine sources; `Findings_ServiceContextTests` +
+  `SearchContextTests`: `Executed 41 tests, with 4 tests skipped and 0 failures`; UI target
+  (`swift test --filter ZTronSearchEngineUITests`, the lint included): `Executed 61 tests, with 0
+  failures`; core target: `Executed 306 tests, with 22 tests skipped and 0 failures (0 unexpected) in
+  215.478 seconds`; TSan on the finding tests: `Executed 27 tests, with 4 tests skipped and 0
+  failures`, no race report; SQLite adapter: `Executed 78 tests, with 1 test skipped and 0 failures`.
 
 ## Measurements (release build, `ZTRON_MEASURE=1 swift test -c release --filter Findings_ServiceContextTests/test_measure`)
 

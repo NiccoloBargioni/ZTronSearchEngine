@@ -5,10 +5,14 @@ import Foundation
 extension SearchService {
     /// One service per context; ready on return, and the scan strategy touches no disk.
     ///
-    /// Memory sources are projected and tokenized before the initializer returns. Database
-    /// sources are read through an asynchronous boundary, so they load in the background, in
-    /// pages, never blocking a query on what is already there; ``waitUntilReady()`` returns once
-    /// they are in.
+    /// Memory sources are projected and tokenized before the initializer returns, unless an
+    /// indexed context finds the file it persisted and the file's quick fingerprint matches the
+    /// items: the file is then memory-mapped and answers queries on return, and the full content
+    /// digest it carries is verified in the background, where an edit the quick fingerprint
+    /// cannot see is indexed again and swapped in. Database sources are read through an
+    /// asynchronous boundary, so they load in the background, in pages, never blocking a query on
+    /// what is already there. ``waitUntilReady()`` returns once every source has been read, the
+    /// digest of an adopted file has been verified and any rebuild it called for has landed.
     public init(
         context: SearchContext<Schema>,
         semantic: (any SemanticSearching)? = nil,
@@ -20,10 +24,11 @@ extension SearchService {
         self.init(setup: prepared.setup)
         let embeddings = prepared.embeddings
         let persist = prepared.needsPersistence
-        guard !embeddings.isEmpty || persist || !prepared.setup.databaseSources.isEmpty else { return }
+        let storedDigest = prepared.storedDigest
+        guard !embeddings.isEmpty || persist || storedDigest != nil || !prepared.setup.databaseSources.isEmpty else { return }
         // Index loading is the one place a detached task is used.
         Task.detached(priority: .utility) { [weak self] in
-            await self?.finishSetup(embeddings: embeddings, persist: persist)
+            await self?.finishSetup(embeddings: embeddings, persist: persist, storedDigest: storedDigest)
         }
     }
 
@@ -68,6 +73,9 @@ extension SearchService {
         var setup: Setup
         var embeddings: [SearchableID: [Float]]
         var needsPersistence: Bool
+        /// Set when a file was adopted on its quick fingerprint: the content digest it carries,
+        /// verified against the items in the background.
+        var storedDigest: String? = nil
     }
 
     /// Everything the initializer can do synchronously: project the memory items, pick the
@@ -122,23 +130,32 @@ extension SearchService {
         // Only an index kept in a file of its own is checked against the items at the next launch.
         var persistsToFile = false
         if case .files = context.indexStorage { persistsToFile = wantsIndex && !hasDatabase && context.id != .default }
-        let metadata = indexMetadata(languages: languages, semantic: semantic, fingerprint: persistsToFile ? fingerprint(of: items) : "")
+        let metadata = indexMetadata(languages: languages, semantic: semantic, fingerprint: "")
 
-        // An indexed context persists under its own file: when the file was written from the
-        // same content, memory-map it and skip projection and tokenization altogether.
-        if wantsIndex, !hasDatabase, case .files(let directory) = context.indexStorage,
+        // An indexed context persists under its own file. A file written for the same languages
+        // and model whose quick fingerprint (count, ids, kinds, text and title lengths, dates)
+        // matches the items is memory-mapped and answers queries on return, projection and
+        // tokenization skipped; the full content digest it carries is verified in the background
+        // (`finishSetup`), where an edit the quick fingerprint cannot see is indexed again and
+        // swapped in, as a database context reconciles its rows after adopting a persisted index.
+        if persistsToFile, case .files(let directory) = context.indexStorage,
            let data = try? FileIO.map(indexFileURL(in: directory, contextID: context.id)),
            let segment = try? IndexSegment(data: data),
-           (try? LexicalIndex.validate(segment, expecting: metadata)) != nil {
+           (try? LexicalIndex.validate(segment, expecting: metadata)) != nil,
+           let stored = segment.metadata,
+           let digest = ContentDigest.digestPart(of: stored.contentFingerprint),
+           ContentDigest.quickPart(of: stored.contentFingerprint) == ContentDigest.quickFingerprint(of: items) {
             reportUnknownFilterRecords(segment.filters, reporter: reporter)
-            setup.storage = .indexed(LexicalIndex(segment: segment, metadata: metadata))
+            setup.storage = .indexed(LexicalIndex(segment: segment, metadata: stored))
+            // Ready once the digest is verified and any rebuild it calls for has landed.
+            setup.isReady = false
             var embeddings: [SearchableID: [Float]] = [:]
             if semantic != nil {
                 for item in items {
                     if let embedding = (item.base as? any EmbeddableSearchable)?.embedding { embeddings[item.searchID] = embedding }
                 }
             }
-            return Prepared(setup: setup, embeddings: embeddings, needsPersistence: false)
+            return Prepared(setup: setup, embeddings: embeddings, needsPersistence: false, storedDigest: digest)
         }
 
         let projection = project(items, languages: languages, reporter: reporter)
@@ -154,9 +171,11 @@ extension SearchService {
         return Prepared(setup: setup, embeddings: projection.embeddings, needsPersistence: false)
     }
 
-    func finishSetup(embeddings: [SearchableID: [Float]], persist: Bool) async {
+    func finishSetup(embeddings: [SearchableID: [Float]], persist: Bool, storedDigest: String?) async {
         await upsertVectors(embeddings)
-        if !databaseSources.isEmpty {
+        if let storedDigest {
+            await verifyAdoptedFile(expecting: storedDigest)
+        } else if !databaseSources.isEmpty {
             // Subscribe before the first read: a commit that lands while the rows are being read
             // must not be lost. Its change is applied once the load is in.
             startChangeObservers()
@@ -164,6 +183,21 @@ extension SearchService {
         } else if persist {
             await persistIndex()
         }
+    }
+
+    /// The file adopted at `init` on its quick fingerprint, checked against the full content
+    /// digest of the items, computed off the actor in parallel slices. A match leaves the index as
+    /// it is; a mismatch (an edit that kept every count, id and length) is reported and the items
+    /// are projected again and swapped in, as a database context reconciles its rows after
+    /// adopting a persisted index. Either way the service is ready afterwards.
+    private func verifyAdoptedFile(expecting storedDigest: String) async {
+        let digest = await ContentDigest.digest(of: memoryItems)
+        if !Task.isCancelled, digest == storedDigest {
+            markReady()
+            return
+        }
+        reporter.report(.indexDiscarded(reason: "content changed since the index was written; the items were indexed again"))
+        await rebuild(languages: languages)
     }
 
     static func indexMetadata(languages: ResolvedLanguages, semantic: (any SemanticSearching)?, fingerprint: String) -> IndexMetadata {
@@ -176,16 +210,21 @@ extension SearchService {
         )
     }
 
-    /// The identity of the memory items a persisted index file is checked against at the next
-    /// launch: a stable 64-bit digest of everything the projection reads from an item (id, kind,
-    /// text, title, keywords, caption, recognized text, language, every localization and every
-    /// filter record, and `updatedAt`), combined over the items so that their order does not
-    /// matter: a host may hand the same items in another order. Nothing in it is seeded per
-    /// process, so a file written by one launch validates against the same items in the next;
-    /// any edit the projection would see yields another fingerprint and a rebuild.
+    /// The identity of the memory items a persisted index file carries, `<quick>|<digest>`. The
+    /// quick fingerprint (count, ids, kinds, UTF-8 lengths of text and title, dates) is cheap
+    /// enough for the synchronous `init(context:)` and decides whether the file is adopted; the
+    /// digest covers everything the projection reads (text, title, keywords, caption, recognized
+    /// text, language, every localization, every filter record, `updatedAt`) and is verified in the
+    /// background, so an edit the quick fingerprint cannot see is caught before
+    /// ``waitUntilReady()`` returns. Both are stable across processes (nothing is seeded) and
+    /// independent of the order of the items.
     static func fingerprint(of items: [AnySearchable<Schema.Kind>]) -> String {
-        let combined = ContentDigest.combine(items)
-        return String(items.count, radix: 16) + "-" + String(combined.sum, radix: 16) + "-" + String(combined.mixed, radix: 16)
+        ContentDigest.compound(quick: ContentDigest.quickFingerprint(of: items), digest: ContentDigest.digestSequentially(of: items))
+    }
+
+    /// The quick part of ``fingerprint(of:)`` alone.
+    static func quickFingerprint(of items: [AnySearchable<Schema.Kind>]) -> String {
+        ContentDigest.quickFingerprint(of: items)
     }
 
     /// Filter records of a persisted index that this build's `Schema.Filter` does not know
@@ -297,10 +336,7 @@ extension SearchService {
         guard databaseSources.isEmpty, contextID != .default, case .files = indexStorage else { return "" }
         let items = memoryItems
         guard items.count >= 2_000 else { return Self.fingerprint(of: items) }
-        return await withTaskGroup(of: String.self, returning: String.self) { group in
-            group.addTask(priority: .utility) { Self.fingerprint(of: items) }
-            return await group.next() ?? ""
-        }
+        return await ContentDigest.fingerprint(of: items)
     }
 
     /// The memory items whose projection can depend on the locale, picked off the actor when
@@ -747,6 +783,9 @@ extension SearchService {
                 return
             case .files(let directory):
                 guard contextID != .default else { return }
+                // The file carries the identity of the items as they are now, so the next launch
+                // adopts it after incremental changes too.
+                await index.setMetadata(Self.indexMetadata(languages: languages, semantic: semantic, fingerprint: await contentFingerprint()))
                 try await index.save(to: Self.indexFileURL(in: directory, contextID: contextID))
             case .database(let prefix):
                 guard let connection = databaseSources.first?.connection else { return }
@@ -845,9 +884,7 @@ enum ContentDigest {
     }
 
     /// The order-independent combination of every item's digest: a sum and an xor of re-mixed
-    /// values. Items are digested in parallel chunks when there are many; the combination is
-    /// the same whichever order the chunks finish in, and the fingerprint sits on the
-    /// synchronous `init(context:)` path, where every core counts towards the cold-start budget.
+    /// values, the same whichever order the items or their slices are visited in.
     struct Combined: Sendable {
         var sum: UInt64 = 0
         var mixed: UInt64 = 0
@@ -863,57 +900,93 @@ enum ContentDigest {
         }
     }
 
-    /// Below this many items the digest runs on the calling thread alone.
-    static let parallelThreshold = 8_192
+    /// Items per slice when the digest runs in parallel.
+    static let sliceSize = 8_192
 
-    static func combine<Kind: SearchItemKind>(_ items: [AnySearchable<Kind>]) -> Combined {
-        guard items.count >= parallelThreshold else { return digest(items, 0..<items.count) }
-        // One worker per core, each over its own slice. The caller's thread waits for them and
-        // then reads their results: the group's wait orders every read after the worker's write,
-        // and no closure crosses a concurrency boundary, so nothing unchecked is involved. The
-        // caller would have spent the same time digesting alone.
-        let workers = max(2, min(ProcessInfo.processInfo.activeProcessorCount, items.count / (parallelThreshold / 2)))
-        let chunkSize = (items.count + workers - 1) / workers
-        let group = DispatchGroup()
-        var threads: [DigestWorker] = []
-        for chunk in 0..<workers {
-            let start = chunk * chunkSize
-            let end = min(items.count, start + chunkSize)
-            guard start < end else { break }
-            let worker = DigestWorker(group: group) { digest(items, start..<end) }
-            group.enter()
-            worker.start()
-            threads.append(worker)
-        }
-        group.wait()
-        var combined = Combined()
-        for worker in threads { combined.add(worker.result) }
-        return combined
+    /// `<quick>|<digest>`, the identity a persisted file carries.
+    static func compound(quick: String, digest: String) -> String {
+        quick + "|" + digest
     }
 
-    static func digest<Kind: SearchItemKind>(_ items: [AnySearchable<Kind>], _ range: Range<Int>) -> Combined {
-        var combined = Combined()
-        for index in range { combined.add(ContentDigest.digest(of: items[index])) }
-        return combined
+    /// The quick part of a stored identity; the whole string when it has no digest part.
+    static func quickPart(of fingerprint: String) -> String {
+        String(fingerprint.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
     }
 
-    /// One slice of the digest on a thread of its own; see ``combine(_:)``.
-    private final class DigestWorker: Thread {
-        private let work: () -> Combined
-        private let group: DispatchGroup
-        private(set) var result = Combined()
+    /// The digest part of a stored identity; `nil` for a file written without one, which is then
+    /// not adopted.
+    static func digestPart(of fingerprint: String) -> String? {
+        let parts = fingerprint.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+        return parts.count == 2 ? String(parts[1]) : nil
+    }
 
-        init(group: DispatchGroup, work: @escaping () -> Combined) {
-            self.work = work
-            self.group = group
-            super.init()
-            qualityOfService = .userInitiated
+    /// The quick fingerprint: count, ids, kinds, UTF-8 lengths of text and title, and dates.
+    /// Cheap enough for `init(context:)`; blind to every edit that keeps them, which the digest
+    /// catches in the background.
+    static func quickFingerprint<Kind: SearchItemKind>(of items: [AnySearchable<Kind>]) -> String {
+        var combined = Combined()
+        for item in items {
+            var hash = offset
+            mix(&hash, fnv1a(item.searchID.rawValue))
+            mix(&hash, fnv1a(item.searchKind.rawValue))
+            mix(&hash, UInt64(item.searchText.utf8.count))
+            if let title = (item.base as? any TitledSearchable)?.searchTitle { mix(&hash, UInt64(title.utf8.count)) }
+            if let date = (item.base as? any TemporalSearchable)?.updatedAt { mix(&hash, date.timeIntervalSinceReferenceDate.bitPattern) }
+            combined.add(finalize(hash))
         }
+        return String(items.count, radix: 16) + "-" + describe(combined)
+    }
 
-        override func main() {
-            result = work()
-            group.leave()
+    /// The full digest, computed in parallel slices off the caller's actor as child tasks of a
+    /// task group; a slice stops at a cancellation check, and a digest computed under cancellation
+    /// never matches a stored one.
+    static func digest<Kind: SearchItemKind>(of items: [AnySearchable<Kind>]) async -> String {
+        describe(await combined(items))
+    }
+
+    /// The full digest on the calling thread, for small sets and tests.
+    static func digestSequentially<Kind: SearchItemKind>(of items: [AnySearchable<Kind>]) -> String {
+        describe(combined(items, 0..<items.count))
+    }
+
+    /// Quick fingerprint and digest, both off the caller's actor.
+    static func fingerprint<Kind: SearchItemKind>(of items: [AnySearchable<Kind>]) async -> String {
+        await withTaskGroup(of: (Int, String).self, returning: String.self) { group in
+            group.addTask(priority: .utility) { (0, quickFingerprint(of: items)) }
+            group.addTask(priority: .utility) { (1, await digest(of: items)) }
+            var parts = ["", ""]
+            for await (index, part) in group { parts[index] = part }
+            return compound(quick: parts[0], digest: parts[1])
         }
+    }
+
+    private static func describe(_ combined: Combined) -> String {
+        String(combined.sum, radix: 16) + "-" + String(combined.mixed, radix: 16)
+    }
+
+    private static func combined<Kind: SearchItemKind>(_ items: [AnySearchable<Kind>]) async -> Combined {
+        let count = items.count
+        return await withTaskGroup(of: Combined.self, returning: Combined.self) { group in
+            var start = 0
+            repeat {
+                let slice = start..<min(count, start + sliceSize)
+                group.addTask(priority: .utility) { combined(items, slice) }
+                start = slice.upperBound
+            } while start < count
+            var total = Combined()
+            for await partial in group { total.add(partial) }
+            return total
+        }
+    }
+
+    /// One slice, checking for cancellation every 1,024 items (section 11, rule 4).
+    private static func combined<Kind: SearchItemKind>(_ items: [AnySearchable<Kind>], _ range: Range<Int>) -> Combined {
+        var combined = Combined()
+        for (visited, index) in range.enumerated() {
+            if visited % 1_024 == 1_023, Task.isCancelled { return combined }
+            combined.add(digest(of: items[index]))
+        }
+        return combined
     }
 
     static func digest<Kind: SearchItemKind>(of item: AnySearchable<Kind>) -> UInt64 {
