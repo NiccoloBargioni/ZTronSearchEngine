@@ -696,7 +696,7 @@ with the committed sampler there would have been no sample at all).
 |---|---|
 | `python3 Scripts/generate_ui_assets.py` | `wrote 9 files from samples of iOS [17, 18, 26, 27]`, plus the note `the colors sampled on iOS [17, 18, 26] differ from those of iOS 27, which the catalog carries` |
 | `ZTronSearchFieldMetrics+Sampled.swift` | `sampledVersions` is `[17, 18, 26, 27]`; tables `sampled26` ("Sampled on iOS 26.5 (iPhone 15)") and `sampled27` ("Sampled on iOS 27.0") added, `fallback` and `newestSampled` now come from 27; the 17 and 18 tables are unchanged (372 lines added, none of the old values changed) |
-| `Colors.xcassets` | `searchFieldFill`, `tokenFill` (dark high contrast), `tokenSelectedFill` and `clearGlyph` rewritten with iOS 27's values; `tokenText`, `tokenSelectedText`, `placeholderText` unchanged |
+| `Colors.xcassets` | `searchFieldFill`, `tokenFill` (dark high contrast), `tokenSelectedFill` and `clearGlyph` rewritten with iOS 27's values; `tokenText`, `tokenSelectedText`, `placeholderText` unchanged (the state measured in 6.1; superseded by the per-major colorsets of 6.2) |
 | `nearestSampledVersion` | 15 → 17, 16 → 17 (unchanged), 26 → 26, 27 → 27 |
 | `swift build` (root package) | exit 0, 29 s, 0 warnings (load 167.90 146.29 140.72 at start) |
 | `swift test --filter ZTronSearchEngineUITests` | exit 0, 27 s, `ZTronSearchEngineUITests.xctest`: 61 tests, 0 failures, 0 warnings |
@@ -736,7 +736,137 @@ First failures after the change (count x text, numbers as written in the result 
 - **18.6 after**:
   - 31x `initial pixels: 86.816% differ (limit 0.5%), max ΔE 41.88 (limit 2.0), 105246 px over the limit`
 
-__SECTION_6_PROSE__
+What changed, per comparator:
+
+- **Metrics on 26.5 and 27.0: fixed where the sample reaches.** Before, 0 of 31 cells passed
+  the metrics comparator on either version and every cell started with `field.height
+  reference 44.00, clone 36.00`, `glyph.x 12.00 / 6.00`, `baseline 28.33 / 24.33`,
+  `glyph.y 12.00 / 8.33`, `clearButton.x 342.67 / 351.67`, `token.0.x 41.33 / 33.00`,
+  `token.0.y 10.00 / 6.00`. After, none of those lines appears in any LTR cell: the empty
+  field's four LTR cells (`focus-round-trip`, `submit` in both inputs) pass the metrics
+  comparator outright (4/31 and 4/30), and every LTR cell with a token is left with exactly
+  one metric line, `token.0.width reference 72.33, clone 71.33, off by 1.00 pt`: UIKit's token
+  label is `.SFUI-Medium` on iOS 26 and 27 (4.2) and the medium weight is 1 pt wider than the
+  regular weight the clone draws. The RTL cells keep their 27.0-style token placement failure
+  (`token.0.x` off by about 227 pt) and the clear-on-focus-tap problem, as before. The worst
+  metric of 26.5, 39,957 pt, is again the parked offscreen token of `rtl/hardware/text-to-token`.
+- **Pixels on 26.5 and 27.0: no cell passes, but the difference changed nature.** Before,
+  113,000 to 121,000 pixels per checkpoint were over the ΔE 2 limit (the grey 36 pt box
+  against the white 44 pt capsule). After, 3,300 to 7,000 are: the difference image of the
+  empty 26.5 field is a uniform faint wash over the whole capsule (the flat 54%-white fill
+  against the glass, every pixel differing by a little, which is why 99.96% of pixels still
+  count as different) plus the glyph and the placeholder, which the clone still draws in
+  60% `secondaryLabel` grey at the regular weight where UIKit draws them black at the medium
+  weight (ΔE 98). On 27.0 the worst pixel percentage fell from 98.4% to 92.98% for the same
+  reason. The pixel threshold of 15.7 (0.5% of pixels, any channel) cannot be met by a flat
+  fill against glass, whatever its color.
+- **Accessibility, event log, state, animation**: unchanged in kind. 27.0 still fails every
+  accessibility comparison on the node order; 26.5 passes 21 of 31 as before; the event log
+  and state pass the same LTR cells; the animation comparator still fails its three cells
+  (the clone's conversion animation is now 33 ms, the sample's `tokenInsertionDuration` for
+  26/27, against the reference's 17 ms measured in the cell).
+- **18.6, the control: 17 passes before, 0 after.** Every one of the 17 LTR cells that passed
+  on the committed clone now fails on pixels and on pixels alone (metrics 21/31, event log
+  29/31, accessibility 31/31 and state 31/31 are what they were): the empty field by 99.42%
+  of pixels at ΔE 2.95 (`searchFieldFill` is now iOS 27's near-white instead of the 12% grey
+  of `tertiarySystemFill`), the field with content by 85.8% at ΔE 41.88 (the clear button's
+  `clearGlyph` is now opaque black instead of 60% `secondaryLabel`). The snapshots show a white
+  field with a black clear button beside UIKit's grey field with a grey one. This is the
+  catalog consequence announced in 4.2 and 6: the generator carries the newest sample's colors
+  in the single asset catalog, so installing iOS 27's sample takes iOS 17 and 18 from
+  matching UIKit at the default size to not matching it, while giving iOS 26 and 27 their
+  geometry but not their look.
+
+What this means for the fix of C2-m04-ui-01 / D36: the sampling gap is closed for metrics
+and behavior (iOS 26 and 27 now use their own tables, and the measured geometry follows), and
+it cannot be closed for colors with the current one-catalog design: colors need a per-version
+table like the metrics (or the catalog pinned to the newest version whose colors are
+`UIColor`s rather than glass solved from pixels), and the glass itself needs a drawing the
+clone does not have (`glassEffect` on iOS 26+, with medium-weight text and symbols). The
+regeneration of 6.1 was committed as asked with this regression recorded; 6.2 then removed
+the regression by making colors per sampled major, and the rows of 6.2 are the final
+after-state of this branch.
+
+### 6.2 Fixing the regression: colors per sampled iOS major
+
+The 6.1 control showed that a single asset catalog cannot carry iOS 27's glass colors
+without taking iOS 17 and 18 from 17 passes to 0. The fix makes colors per sampled major,
+chosen with the same `nearestSampledVersion` rule the metrics and behavior use (finding D36
+named the single iOS 18 catalog as the gap).
+
+Steps, in the order they were done:
+
+1. **Failing test first**: `Tests/ZTronSearchEngineUITests/Findings_ParityColorsTests.swift`
+   (new). For every `ParityHost/Samples/ios-<major>.json` it requires a colorset
+   `<color>-<major>` for each of the seven catalog colors whose light, dark and high-contrast
+   components equal the sample's (both read from the repository, as `LintTests` reads the
+   sources); it holds the `-17` and `-18` colorsets to the values of `main`'s catalog
+   (`git show main:...Colors.xcassets/<color>.colorset/Contents.json`, hard-coded in the test,
+   so a regeneration cannot move them silently); and it checks that the product's lookup
+   follows the rule (15 → 17, 16 → 17, 17, 18, 26, 27, 28 → 27) and that the generated
+   `sampledColorVersions` is the list of samples. Before the fix the file does not compile
+   (`type 'ZTronSearchFieldMetrics' has no member 'sampledColorVersions'`, `value of type
+   'ZTronSearchColor' has no member 'assetName'`); with that one test disabled the other two
+   fail on every color: `Executed 2 tests, with 210 failures`, every line of the form `tokenText-27 light: missing` (7 colors x 4 majors x 4 appearances, plus the 28 missing-colorset assertions, plus the 70 of the main-values test).
+2. **Generator** (`Scripts/generate_ui_assets.py`): one colorset per color and sampled
+   major, named `<color>-<major>`; the unsuffixed colorsets are no longer generated and are
+   removed as "not generated" (`--check` reports them as drift until they are gone); the note
+   that the catalog carries the newest version's colors is gone with the behavior it
+   described; `ZTronSearchFieldMetrics+Sampled.swift` gains
+   `static let sampledColorVersions: [Int]`, the same list as `sampledVersions`, written next
+   to it so the two cannot drift apart; `--check` compares every generated file as before.
+3. **Lookup** (`ZTronSearchColor` in `Sources/ZTronSearchEngineUI/ZTronSearchFieldMetrics.swift`,
+   the enum only): `assetName(forMajorVersion:)` is `"<rawValue>-<nearest sampled version>"`
+   and `.color` resolves it for `ZTronSearchFieldMetrics.runningMajorVersion`, the same
+   `ProcessInfo` major the metrics use on every platform (on this Mac's macOS 27 the tests
+   resolve `-27`; on an iOS 15 or 16 device `-17`). There is no unsuffixed fallback: every
+   sampled major has every color, and the generator and the test keep it so.
+4. **Proof**: `python3 Scripts/generate_ui_assets.py` wrote 30 files (28 colorsets, the catalog's
+   `Contents.json`, the metrics source) and removed the 7 unsuffixed colorsets;
+   `--check` exits 0. `swift build`: 0 warnings. `swift test --filter ZTronSearchEngineUITests`:
+   64 tests, 0 failures, 0 warnings (the 61 of before plus the 3 new ones; `LintTests` still
+   finds no UIKit and only SwiftUI, Foundation, Combine and ZTronSearchEngine imports in the
+   product). Host app rebuilt (11 s, the same 8 warning lines), then iPhone 15 light/L on
+   18.6, 26.5 and 27.0 with two simulators at once (`--jobs 2`), results under
+   `ParityHost/.derived/results-after2/`, simulators shut down afterwards:
+
+| iOS | Clone | Pass | Fail | Not runnable | Pixels | Metrics | Event log | Accessibility | Animation | State | Worst px % | Worst ΔE | Worst metric (pt) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 18.6 | committed clone (before) | 17 | 14 | 9 | 17/31 | 21/31 | 28/31 | 30/31 | 2/3 | 30/31 | 20.623 | 100.00 | 50.00 |
+| 18.6 | single catalog (6.1) | 0 | 31 | 9 | 0/31 | 21/31 | 29/31 | 31/31 | 0/3 | 31/31 | 99.424 | 100.00 | 50.00 |
+| 18.6 | per-major catalog (final) | 18 | 13 | 9 | 18/31 | 21/31 | 29/31 | 31/31 | 2/3 | 31/31 | 20.623 | 100.00 | 50.00 |
+| 26.5 | committed clone (before) | 0 | 31 | 9 | 0/31 | 0/31 | 23/31 | 21/31 | 0/3 | 24/31 | 98.532 | 99.30 | 39965.67 |
+| 26.5 | single catalog (6.1) | 0 | 31 | 9 | 0/31 | 4/31 | 21/31 | 21/31 | 0/3 | 21/31 | 99.965 | 99.30 | 39957.33 |
+| 26.5 | per-major catalog (final) | 0 | 31 | 9 | 0/31 | 4/31 | 21/31 | 21/31 | 0/3 | 21/31 | 57.225 | 99.30 | 39957.33 |
+| 27.0 | committed clone (before) | 0 | 31 | 9 | 0/31 | 0/31 | 23/31 | 0/31 | 0/3 | 24/31 | 98.357 | 99.38 | 889.67 |
+| 27.0 | single catalog (6.1) | 0 | 30 | 10 | 0/30 | 4/30 | 21/30 | 0/30 | 0/3 | 21/30 | 92.977 | 99.38 | 898.00 |
+| 27.0 | per-major catalog (final) | 0 | 31 | 9 | 0/31 | 4/31 | 21/31 | 0/31 | 0/3 | 21/31 | 92.977 | 99.38 | 898.00 |
+
+- **18.6 final**: 13x `initial pixels: 3.391% differ (limit 0.5%), max ΔE 28.53 (limit 2.0), 3766 px over the limit`
+- **26.5 final**: 29x `initial pixels: 30.280% differ (limit 0.5%), max ΔE 98.49 (limit 2.0), 3545 px over the limit`; 2x `driver: reference: the reference shows no clear button to tap`
+- **27.0 final**: 29x `initial pixels: 89.887% differ (limit 0.5%), max ΔE 98.14 (limit 2.0), 3826 px over the limit`; 2x `driver: reference: the reference shows no clear button to tap`
+
+   The regression is gone: 18.6 is back at the committed clone's level, 18 passes against 17
+   before (the one difference is the dropped-hardware-key flake of `ltr/hardware/type`, which
+   did not recur this time), with every comparator fraction equal to or better than the
+   baseline's (pixels 18/31, metrics 21/31, event log 29/31, accessibility 31/31, animation
+   2/3, state 31/31) and the same 13 RTL failures with the same first failure (`initial
+   pixels: 3.391% differ ... max ΔE 28.53`, `token.0.x` off by 50 pt); its colorsets are
+   `-18`, the values of `main`. 26.5 and 27.0 keep the metric gains of 6.1 (4/31 and 4/30 to
+   4/31 cells passing metrics, the empty-field cells; token cells still off by the 1 pt of the
+   medium-weight label) and now draw their own sampled colors: on 26.5 the differing pixels
+   fell from 99.97% (single catalog, iOS 27's colors) and 98.5% (committed clone) to 57.2% at
+   most, 30.3% in the content cells, because the 26.5 `searchFieldFill` solved from its own
+   pixels (0.99, 0.99, 0.99, 0.87) is closer to that version's glass than iOS 27's (0.98,
+   0.98, 0.98, 0.54); on 27.0 the pixel figures are those of 6.1 (92.98% at most) since its
+   colors are the same ones. Nothing passes on 26 or 27, as before: a flat fill, medium-weight
+   text and symbols and the accessibility order on 27 remain (6.1). Event log, state,
+   animation and accessibility are unchanged on all three versions.
+
+   Colors are now exactly what the samples say per major, and a new sample can no longer
+   change what an already sampled version draws: the `-17` and `-18` colorsets are held to
+   `main`'s values by the test, and `generate_ui_assets.py --check` holds every colorset to its
+   sample. The two simulators of the run were shut down by `matrix.py`; none is booted.
 
 ## 7. The gate (`Tools/gate.py`) on the new results
 
@@ -779,7 +909,7 @@ runtimes rather than with results of an earlier build.
 | Finding | What was done | Proof |
 |---|---|---|
 | D35 (high): the recorded run does not meet 15.7 on the 12.5 matrix | Measured again on every bootable runtime (sections 5 to 7); the gate stays closed and the per-version verdicts are in section 7. The clone defects behind it are named per axis: RTL token order and height (5.1), Bold Text symbols (5.3), glyph rasterization at XS/XXXL (5.4), the AX5 glyph capture and token heights (5.3), half-pixel placement on 2x devices (5.3), the whole iOS 26/27 chrome (5.2, 6) | `Tools/gate.py ParityHost/Results --os <v>` rows of section 7; `Results/summary.md` |
-| D36 (high): no UIKit sample for iOS 15, 16, 26, 27 | iOS 26 (26.5) and 27 (27.0) sampled and installed, `sampledVersions` is `[17, 18, 26, 27]`, so 26 and 27 no longer fall back to 18. iOS 15 and 16 still fall back to 17 and cannot be sampled here (their simulator runtimes do not boot on macOS 27). 26.0.1, 26.1 and 26.2 run with the 26.5 sample and 18.0 to 18.5 with the 18.6 sample: for 18.x that is exact (4.1: every metric, color and flag identical across the five minors); for 26.0 to 26.2 it is unverified, since the sampler could sample them only after its change and only 26.5 and 27.0 were re-sampled; the matrix (5.2) shows 26.0 to 26.2 failing on the same geometry as 26.5. The glass colors differ between 26.5 and 27.0 (4.2) and the catalog carries 27's | 6.1 before/after cells; `generate_ui_assets.py --check` exit 0 on the committed tree |
+| D36 (high): no UIKit sample for iOS 15, 16, 26, 27 | iOS 26 (26.5) and 27 (27.0) sampled and installed, `sampledVersions` is `[17, 18, 26, 27]`, so 26 and 27 no longer fall back to 18. iOS 15 and 16 still fall back to 17 and cannot be sampled here (their simulator runtimes do not boot on macOS 27). 26.0.1, 26.1 and 26.2 run with the 26.5 sample and 18.0 to 18.5 with the 18.6 sample: for 18.x that is exact (4.1: every metric, color and flag identical across the five minors); for 26.0 to 26.2 it is unverified, since the sampler could sample them only after its change and only 26.5 and 27.0 were re-sampled; the matrix (5.2) shows 26.0 to 26.2 failing on the same geometry as 26.5. The glass colors differ between 26.5 and 27.0 (4.2); the catalog now carries every sampled major's colors as `<color>-<major>` and the product picks the nearest sampled major's, so iOS 17/18 keep theirs (6.2) | 6.1 and 6.2 before/after cells; `Findings_ParityColorsTests` (3 tests); `generate_ui_assets.py --check` exit 0 on the committed tree |
 | D28 (low): the gate decided with a deny-list | `gate.py` whitelists `pass`, validates each result (readable JSON, a `cell` that describes the path, a string status among the four), accepts `not-applicable` only for scripts the specification excludes (none), and closes on an empty `--os`/device selection | `python3 ParityHost/Tools/test_gate.py`: 7 tests, each of the four cases of the finding's probe (status `error`, `null`, `passed`, `not-applicable` on `type` cells) closes the gate, plus unreadable, misplaced, missing, empty selection; all-pass opens it |
 | D147 (medium): an interrupted run kept earlier results | `matrix.py` deletes the configuration's result files before launching it, and when the bundle stops early it writes every cell not dated at or after the run's start as not runnable (`keep_from`) | `python3 ParityHost/Tools/test_matrix.py`: 3 tests (an older pass is overwritten and this run's result kept; undated or unreadable results are overwritten; without `keep_from` every cell is written with its own identity) |
 | D226 (low): `summarize.py` skipped unreadable results silently | Collected and listed in a section of `summary.md`, counted in the first line, warned on stderr, exit 1 | run on `Results/` after the baseline: 0 such files |
