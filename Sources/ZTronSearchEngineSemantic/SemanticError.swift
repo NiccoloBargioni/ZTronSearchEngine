@@ -23,6 +23,9 @@ public enum SemanticError: Error, Sendable, Equatable {
     case io(String)
     /// The model on disk is larger than its budget (80 MB embedding, 60 MB reranker); it is not loaded.
     case modelOverBudget(bytes: Int64, budget: Int64)
+    /// Loaded, the model grew the process's resident memory past its budget (80 MB embedding,
+    /// 60 MB reranker, specification section 15.2); it was released again.
+    case modelResidentOverBudget(bytes: Int64, budget: Int64)
     /// The model cannot be loaded or does not expose the features the adapter needs.
     case modelUnavailable(String)
     /// No usable tokenizer files sit next to the model, or they cannot be read.
@@ -55,6 +58,8 @@ extension SemanticError: CustomStringConvertible, LocalizedError {
             return "file access failed: \(reason)"
         case .modelOverBudget(let bytes, let budget):
             return "the model takes \(bytes) bytes on disk, over its budget of \(budget) bytes; it was not loaded"
+        case .modelResidentOverBudget(let bytes, let budget):
+            return "the model took \(bytes) bytes of resident memory once loaded, over its budget of \(budget) bytes; it was released"
         case .modelUnavailable(let reason):
             return "the model is unavailable: \(reason)"
         case .tokenizerUnavailable(let reason):
@@ -76,8 +81,10 @@ public enum SemanticLimits: Sendable {
     public static let maximumDimensions = 384
     /// The input window of both models, in tokens.
     public static let tokenWindow = 128
-    /// On-disk budget of the embedding model (specification section 15.5).
+    /// Budget of the embedding model: on disk before it is loaded (specification sections 7.3
+    /// and 15.5) and resident once loaded (section 15.2, "Embedding model, loaded").
     public static let embeddingModelBudget: Int64 = 80 * 1024 * 1024
-    /// On-disk budget of the cross-encoder (specification section 15.5).
+    /// Budget of the cross-encoder: on disk before it is loaded (specification sections 7.4 and
+    /// 15.5) and resident once loaded (section 15.2, "Reranker model, loaded").
     public static let rerankerModelBudget: Int64 = 60 * 1024 * 1024
 }

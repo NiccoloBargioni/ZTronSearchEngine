@@ -89,6 +89,9 @@ struct SequenceModelLoader: Sendable {
     var model: @Sendable (
         _ modelURL: URL, _ computeUnits: ModelComputeUnits, _ features: ModelFeatureNames, _ sequenceLength: Int, _ role: Role
     ) throws -> any SequenceModelRunning
+    /// The resident memory of the process, read before and after a load to measure what the
+    /// model takes once loaded (specification section 15.2).
+    var residentFootprint: @Sendable () -> Int64 = { ProcessMemory.physicalFootprint() }
 
     /// Core ML, and the tokenizer files next to the compiled model.
     static let coreML = SequenceModelLoader(

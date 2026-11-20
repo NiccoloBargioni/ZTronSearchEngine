@@ -430,6 +430,10 @@ struct HNSWGraph: Sendable {
         guard slot == upperSlotCount, highest == maxLevel, deleted.population == deletedCount else {
             throw SemanticError.corruptFile("the sections of the graph file disagree with its header")
         }
+        // A bit past the last node would tombstone the next node inserted at runtime.
+        guard !deleted.hasBits(from: nodeCount) else {
+            throw SemanticError.corruptFile("the graph file tombstones a node it does not hold")
+        }
         if nodeCount == 0 {
             guard entryPoint == -1 else {
                 throw SemanticError.corruptFile("the graph file is empty but names an entry point")

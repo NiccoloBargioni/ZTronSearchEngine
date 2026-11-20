@@ -35,8 +35,12 @@ public actor CoreMLCrossEncoder: Reranking {
         public var features: ModelFeatureNames
         /// Where the tokenizer files are. `nil` looks next to the model.
         public var tokenizerDirectory: URL?
-        /// The most the model may take on disk, in bytes.
+        /// The most the model may take on disk, in bytes. Checked before anything is loaded.
         public var sizeBudget: Int64
+        /// The most the loaded model, with its tokenizer, may add to the process's resident
+        /// memory, in bytes (specification section 15.2). Measured as the growth of the physical
+        /// footprint across the load; a model over it is released again and refused.
+        public var residentBudget: Int64
 
         /// Creates a configuration; the window is at least one token.
         public init(
@@ -46,7 +50,8 @@ public actor CoreMLCrossEncoder: Reranking {
             sequenceLength: Int = SemanticLimits.tokenWindow,
             features: ModelFeatureNames = ModelFeatureNames(),
             tokenizerDirectory: URL? = nil,
-            sizeBudget: Int64 = SemanticLimits.rerankerModelBudget
+            sizeBudget: Int64 = SemanticLimits.rerankerModelBudget,
+            residentBudget: Int64 = SemanticLimits.rerankerModelBudget
         ) {
             self.modelURL = modelURL
             self.modelID = modelID
@@ -55,6 +60,7 @@ public actor CoreMLCrossEncoder: Reranking {
             self.features = features
             self.tokenizerDirectory = tokenizerDirectory
             self.sizeBudget = sizeBudget
+            self.residentBudget = residentBudget
         }
     }
 
@@ -93,6 +99,9 @@ public actor CoreMLCrossEncoder: Reranking {
     public private(set) var loadCount = 0
     /// How many calls the model has served. A rerank is one call, whatever the number of pairs.
     public private(set) var predictionCount = 0
+    /// What the last load added to the process's resident memory, in bytes: the model and its
+    /// tokenizer. `nil` before the first load.
+    public private(set) var residentFootprint: Int64?
 
     /// Always `false`: an uncalibrated model is never enabled under `.auto`.
     ///

@@ -36,11 +36,19 @@ public actor CoreMLEmbeddingProvider: EmbeddingProvider {
         /// Text put in front of every query. Some models are trained with one, e.g.
         /// `"query: "` for the multilingual-e5 family.
         public var queryPrefix: String
+        /// Text put in front of every item text embedded on device
+        /// (``SemanticIndex/embedMissing(_:locale:)``): the document form of an asymmetric
+        /// model, e.g. `"passage: "` for the multilingual-e5 family. Empty for symmetric models.
+        public var documentPrefix: String
         /// Where the tokenizer files are. `nil` looks next to the model
         /// (``TokenizerLoader/tokenizerDirectory(forModelAt:)``).
         public var tokenizerDirectory: URL?
-        /// The most the model may take on disk, in bytes.
+        /// The most the model may take on disk, in bytes. Checked before anything is loaded.
         public var sizeBudget: Int64
+        /// The most the loaded model, with its tokenizer, may add to the process's resident
+        /// memory, in bytes (specification section 15.2). Measured as the growth of the physical
+        /// footprint across the load; a model over it is released again and refused.
+        public var residentBudget: Int64
         /// Release the tokenizer together with the model. A 250,000-piece vocabulary takes a
         /// few megabytes and a moment to parse; keeping it shortens the reload.
         public var releasesTokenizerOnUnload: Bool
@@ -55,8 +63,10 @@ public actor CoreMLEmbeddingProvider: EmbeddingProvider {
             features: ModelFeatureNames = ModelFeatureNames(),
             pooling: EmbeddingPoolingStrategy = .automatic,
             queryPrefix: String = "",
+            documentPrefix: String = "",
             tokenizerDirectory: URL? = nil,
             sizeBudget: Int64 = SemanticLimits.embeddingModelBudget,
+            residentBudget: Int64 = SemanticLimits.embeddingModelBudget,
             releasesTokenizerOnUnload: Bool = true
         ) {
             self.modelURL = modelURL
@@ -67,8 +77,10 @@ public actor CoreMLEmbeddingProvider: EmbeddingProvider {
             self.features = features
             self.pooling = pooling
             self.queryPrefix = queryPrefix
+            self.documentPrefix = documentPrefix
             self.tokenizerDirectory = tokenizerDirectory
             self.sizeBudget = sizeBudget
+            self.residentBudget = residentBudget
             self.releasesTokenizerOnUnload = releasesTokenizerOnUnload
         }
     }
@@ -111,6 +123,9 @@ public actor CoreMLEmbeddingProvider: EmbeddingProvider {
     public private(set) var loadCount = 0
     /// How many calls the model has served. A rerank is one call, whatever the number of pairs.
     public private(set) var predictionCount = 0
+    /// What the last load added to the process's resident memory, in bytes: the model and, on
+    /// the first load, its tokenizer. `nil` before the first load.
+    public private(set) var residentFootprint: Int64?
 
     /// Encodes `text` into a unit-length vector, loading the model first when needed.
     ///

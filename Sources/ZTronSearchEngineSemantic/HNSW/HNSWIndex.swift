@@ -170,8 +170,12 @@ public actor HNSWIndex {
     /// Inserts many vectors.
     ///
     /// Every vector is validated before the first one is inserted, so a vector that does not
-    /// fit the space leaves the index unchanged. The work yields every 128 insertions and stops
-    /// between two insertions when the task is cancelled; what was inserted until then stays.
+    /// fit the space leaves the index unchanged. The work yields every 128 insertions and checks
+    /// for cancellation there. A batch long enough to be interrupted (more than 128 vectors) is
+    /// all or nothing: cancelled, or failed on a damaged graph file, it leaves the index exactly
+    /// as it was before the call. A shorter batch has no interruption point. Callers serialize
+    /// their changes, as ``SemanticIndex`` does: a change another caller makes while a batch
+    /// runs would be undone with it.
     ///
     /// - Returns: How many vectors were added or replaced; repeats of a stored vector do not count.
     @discardableResult
@@ -179,18 +183,33 @@ public actor HNSWIndex {
         for entry in vectors {
             try validate(entry.1)
         }
+        // The store and the graph are values: keeping them costs nothing until a row changes,
+        // and then one copy of the arrays that change, for the duration of the batch. A batch
+        // that cannot be interrupted keeps nothing, so a single incremental upsert never copies.
+        let checkpoint = vectors.count > Self.insertionCheckInterval ? (store: store, graph: graph) : nil
         var changed = 0
-        for (position, entry) in vectors.enumerated() {
-            if position > 0, position % 128 == 0 {
-                await Task.yield()
-                try Task.checkCancellation()
+        do {
+            for (position, entry) in vectors.enumerated() {
+                if position > 0, position % Self.insertionCheckInterval == 0 {
+                    await Task.yield()
+                    try Task.checkCancellation()
+                }
+                if try insert(entry.0, vector: entry.1) {
+                    changed += 1
+                }
             }
-            if try insert(entry.0, vector: entry.1) {
-                changed += 1
+        } catch {
+            if let checkpoint {
+                store = checkpoint.store
+                graph = checkpoint.graph
             }
+            throw error
         }
         return changed
     }
+
+    /// Bulk insertions and builds yield, and check for cancellation, every this many rows.
+    static let insertionCheckInterval = 128
 
     /// Removes the vector of `id`. Its node is tombstoned.
     ///
@@ -330,7 +349,7 @@ public actor HNSWIndex {
     private func linkPendingRows() async throws {
         graph.reserveCapacity(nodes: store.count)
         while graph.nodeCount < store.count {
-            if graph.nodeCount > 0, graph.nodeCount % 128 == 0 {
+            if graph.nodeCount > 0, graph.nodeCount % Self.insertionCheckInterval == 0 {
                 await Task.yield()
                 try Task.checkCancellation()
             }

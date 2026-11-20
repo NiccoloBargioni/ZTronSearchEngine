@@ -30,6 +30,11 @@ import ZTronSearchEngine
 ///
 /// Nothing but the small leading sections is touched when a file is opened: ids are sliced out
 /// of the blob on demand and found by binary search over the sorted ordinals.
+///
+/// Ids are compared as `SearchableID` compares them, by canonical equivalence: a row stored
+/// under one Unicode normalization form is found, replaced and removed under the other (NFC and
+/// NFD, the two forms hosts and pipelines produce). The spelling stored, and returned by
+/// searches, is the one the host used last for the id.
 public struct QuantizedVectorStore: Sendable {
     /// What a caller requires of a vector file before it will use it.
     public struct Expectation: Sendable, Hashable {
@@ -299,6 +304,10 @@ public struct QuantizedVectorStore: Sendable {
         let tombstones = Bitset(words: tombstoneWords)
         guard rowCount - tombstones.population == liveCount else {
             throw SemanticError.corruptFile("the tombstones of the vector file do not match its live count")
+        }
+        // A bit past the last row would tombstone the next row appended at runtime.
+        guard !tombstones.hasBits(from: rowCount) else {
+            throw SemanticError.corruptFile("the vector file tombstones a row it does not hold")
         }
         let quantization: VectorQuantization
         do {
@@ -687,9 +696,24 @@ public struct QuantizedVectorStore: Sendable {
     }
 
     /// Binary search over the sorted ordinals of the mapped file. Tombstones are not consulted.
+    ///
+    /// The spelling given is tried first; it is the only one a plain ASCII id has. A row the
+    /// file spells in the other normalization form is found through the NFC and NFD forms of
+    /// the id, so the two spellings `SearchableID` treats as one id are one row here too.
     private func baseOrdinal(of id: SearchableID) -> Int? {
         guard sortedCount > 0 else { return nil }
-        var key = id.rawValue
+        if let ordinal = baseOrdinal(ofSpelling: id.rawValue) { return ordinal }
+        guard !id.rawValue.utf8.allSatisfy({ $0 < 0x80 }) else { return nil }
+        for alternate in [id.rawValue.precomposedStringWithCanonicalMapping, id.rawValue.decomposedStringWithCanonicalMapping]
+        where !alternate.utf8.elementsEqual(id.rawValue.utf8) {
+            if let ordinal = baseOrdinal(ofSpelling: alternate) { return ordinal }
+        }
+        return nil
+    }
+
+    /// The row whose id is spelled exactly `spelling`, byte for byte.
+    private func baseOrdinal(ofSpelling spelling: String) -> Int? {
+        var key = spelling
         return key.withUTF8 { keyBytes in
             base.withUnsafeBytes { raw -> Int? in
                 var low = 0

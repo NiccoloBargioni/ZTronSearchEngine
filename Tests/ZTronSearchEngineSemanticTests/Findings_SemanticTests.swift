@@ -245,8 +245,8 @@ final class Findings_SemanticTests: XCTestCase {
         let matches = try await index.nearest(to: second, limit: 5)
         XCTAssertEqual(matches.filter { $0.id == composed }.count, 1, "one vector, returned once")
         XCTAssertEqual(matches.first?.id, composed)
-        let stored = try XCTUnwrap(await index.vector(for: composed))
-        XCTAssertEqual(VectorKernels.dot(stored, second), 1, accuracy: 0.01, "the replacement is what is stored")
+        let stored = await index.vector(for: composed)
+        XCTAssertEqual(VectorKernels.dot(try XCTUnwrap(stored), second), 1, accuracy: 0.01, "the replacement is what is stored")
         // Removing through either spelling removes the one vector.
         await index.remove([composed])
         contains = await index.contains(decomposed)
@@ -276,7 +276,8 @@ final class Findings_SemanticTests: XCTestCase {
         let store = try QuantizedVectorStore.build(from: entries, modelID: "fake-embedding-v1", dimensions: dimensions)
         try await store.write(to: directory.file("vectors.ztvec"))
         try Data([1, 2, 3]).write(to: directory.file("vectors.de.ztvec"))
-        let catalog = try XCTUnwrap(try await VectorSetCatalog.discover(in: directory.url))
+        let discovered = try await VectorSetCatalog.discover(in: directory.url)
+        let catalog = try XCTUnwrap(discovered)
         XCTAssertNil(catalog.base.graph)
         XCTAssertNotNil(catalog.localized["de"])
 
@@ -321,7 +322,8 @@ final class Findings_SemanticTests: XCTestCase {
         }
         try await ship(shared, as: "vectors")
         try await ship(shared + [italianOnly], as: "vectors.it")
-        let catalog = try XCTUnwrap(try await VectorSetCatalog.discover(in: directory.url))
+        let discovered = try await VectorSetCatalog.discover(in: directory.url)
+        let catalog = try XCTUnwrap(discovered)
 
         let index = try await SemanticIndex(provider: FakeEmbeddingProvider(dimensions: dimensions), catalog: catalog, languageTag: "en")
         var active = await index.activeLanguageTag
@@ -346,6 +348,257 @@ final class Findings_SemanticTests: XCTestCase {
         italianOnlyPresent = await index.contains("it-only")
         XCTAssertFalse(italianOnlyPresent)
     }
+
+    // MARK: C2-m03-semantic-01
+
+    /// The model budgets of specification section 15.2 (80 MB embedding, 60 MB reranker) are
+    /// resident memory once the model is loaded, not only bytes on disk. The on-disk check stays
+    /// as the guard before anything is loaded; the load itself is measured as the growth of the
+    /// process's physical footprint, and a model over its budget is released again and refused,
+    /// so the engine runs the channels it can afford (section 15.5). The audited adapters
+    /// compared file sizes only, while the iOS 15 conversion route expands 8-bit weights at load.
+    func test_C2_m03_semantic_01_aModelOverItsResidentBudgetIsReleasedAndRefused() async throws {
+        let megabyte: Int64 = 1_048_576
+        let tokenizer = try WordPieceTokenizer(vocabulary: WordPieceTokenizerTests.vocabulary)
+        let modelURL = URL(fileURLWithPath: "/models/Model.mlmodelc")
+        func loader(ballast: Int64, outputWidth: Int) -> SequenceModelLoader {
+            SequenceModelLoader(
+                footprint: { _ in 30 * megabyte },
+                tokenizer: { _, _ in tokenizer },
+                model: { _, _, _, _, _ in HeavyModel(ballast: Int(ballast), outputWidth: outputWidth) }
+            )
+        }
+        func embedding(residentBudget: Int64) -> CoreMLEmbeddingProvider.Configuration {
+            .init(modelURL: modelURL, modelID: "m", dimensions: 8, residentBudget: residentBudget)
+        }
+
+        // 48 MB resident, 30 MB on disk, against a resident budget of 16 MB: refused and released.
+        let heavy = CoreMLEmbeddingProvider(configuration: embedding(residentBudget: 16 * megabyte), loader: loader(ballast: 48 * megabyte, outputWidth: 8))
+        do {
+            _ = try await heavy.encode("the cat", locale: nil)
+            XCTFail("a model over its resident budget must be refused")
+        } catch let error as SemanticError {
+            guard case .modelResidentOverBudget(let bytes, let budget) = error else { return XCTFail("unexpected \(error)") }
+            XCTAssertGreaterThanOrEqual(bytes, 48 * megabyte)
+            XCTAssertEqual(budget, 16 * megabyte)
+        }
+        var isLoaded = await heavy.isLoaded
+        XCTAssertFalse(isLoaded, "the model is released")
+        let loads = await heavy.loadCount
+        XCTAssertEqual(loads, 0)
+        var measured = await heavy.residentFootprint
+        XCTAssertGreaterThanOrEqual(measured ?? 0, 48 * megabyte, "the measurement is reported even when the model is refused")
+
+        // The same model under the default budget loads, and what it took is reported.
+        let fits = CoreMLEmbeddingProvider(configuration: embedding(residentBudget: SemanticLimits.embeddingModelBudget), loader: loader(ballast: 48 * megabyte, outputWidth: 8))
+        _ = try await fits.encode("the cat", locale: nil)
+        isLoaded = await fits.isLoaded
+        XCTAssertTrue(isLoaded)
+        measured = await fits.residentFootprint
+        let footprint = try XCTUnwrap(measured)
+        XCTAssertGreaterThanOrEqual(footprint, 48 * megabyte)
+        XCTAssertLessThan(footprint, 48 * megabyte + 64 * megabyte, "the growth of the load, not the whole process")
+        XCTAssertEqual(CoreMLEmbeddingProvider.Configuration(modelURL: modelURL, modelID: "m", dimensions: 8).residentBudget, 80 * megabyte)
+
+        // The cross-encoder has the same guard, at 60 MB by default.
+        let reranker = CoreMLCrossEncoder(
+            configuration: .init(modelURL: modelURL, modelID: "r", residentBudget: 16 * megabyte),
+            loader: loader(ballast: 48 * megabyte, outputWidth: 1)
+        )
+        do {
+            _ = try await reranker.scores(query: "the cat", passages: ["the mat"])
+            XCTFail("a reranker over its resident budget must be refused")
+        } catch let error as SemanticError {
+            guard case .modelResidentOverBudget(let bytes, let budget) = error else { return XCTFail("unexpected \(error)") }
+            XCTAssertGreaterThanOrEqual(bytes, 48 * megabyte)
+            XCTAssertEqual(budget, 16 * megabyte)
+        }
+        let rerankerLoaded = await reranker.isLoaded
+        XCTAssertFalse(rerankerLoaded)
+        XCTAssertEqual(CoreMLCrossEncoder.Configuration(modelURL: modelURL, modelID: "r").residentBudget, 60 * megabyte)
+
+        // The measurement itself: memory that is touched counts, memory that is released does not.
+        let before = ProcessMemory.physicalFootprint()
+        XCTAssertGreaterThan(before, 0)
+        var ballast = [UInt8](repeating: 0xA5, count: Int(32 * megabyte))
+        ballast[ballast.count / 2] = 0x5A
+        let during = ProcessMemory.physicalFootprint()
+        XCTAssertGreaterThanOrEqual(during - before, 30 * megabyte, "touched pages count")
+        ballast.removeAll()
+        XCTAssertTrue(ballast.isEmpty)
+    }
+
+    // MARK: C2-m03-semantic-09
+
+    /// `tokenizer.json` files that use features this package does not implement are refused,
+    /// with every such feature named, and a file that asks for no normalization gets none. The
+    /// audited loader ignored `byte_fallback`, gave a WordPiece file without a normalizer BERT's
+    /// uncased normalization, reproduced `Nmt` with NFKC and threw on the first unknown feature
+    /// only.
+    func test_C2_m03_semantic_09_unsupportedTokenizerFeaturesAreRefusedByName() throws {
+        let vocabulary = #"[["<s>", 0], ["<pad>", 0], ["</s>", 0], ["<unk>", 0], ["▁a", -1.0], ["<0xC3>", -2.0]]"#
+        let unsupported = #"""
+        {"model": {"type": "Unigram", "unk_id": 3, "byte_fallback": true, "vocab": \#(vocabulary)},
+         "normalizer": {"type": "Sequence", "normalizers": [{"type": "NFKC"}, {"type": "Mystery"}]},
+         "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false},
+         "post_processor": {"type": "ByteLevel"}}
+        """#
+        do {
+            _ = try TokenizerLoader.tokenizer(fromTokenizerJSON: Data(unsupported.utf8))
+            XCTFail("a file with unsupported features must be refused")
+        } catch let error as SemanticError {
+            guard case .tokenizerUnavailable(let reason) = error else { return XCTFail("unexpected \(error)") }
+            for feature in ["byte_fallback", "normalizer 'Mystery'", "pre-tokenizer 'ByteLevel'", "post-processor 'ByteLevel'"] {
+                XCTAssertTrue(reason.contains(feature), "'\(reason)' names \(feature)")
+            }
+        }
+        // Without those features the same vocabulary loads.
+        let supported = #"""
+        {"model": {"type": "Unigram", "unk_id": 3, "byte_fallback": false, "vocab": \#(vocabulary)},
+         "normalizer": {"type": "NFKC"},
+         "pre_tokenizer": {"type": "Metaspace", "replacement": "▁", "prepend_scheme": "always", "split": true}}
+        """#
+        XCTAssertNoThrow(try TokenizerLoader.tokenizer(fromTokenizerJSON: Data(supported.utf8)))
+
+        // A WordPiece file without a normalizer applies none: the case and the accents stay.
+        let pieces = WordPieceTokenizerTests.vocabulary.enumerated().map { #""\#($0.element)": \#($0.offset)"# }.joined(separator: ",")
+        let plain = #"""
+        {"normalizer": null, "pre_tokenizer": {"type": "BertPreTokenizer"},
+         "post_processor": {"type": "BertProcessing", "sep": ["[SEP]", 3], "cls": ["[CLS]", 2]},
+         "model": {"type": "WordPiece", "unk_token": "[UNK]", "continuing_subword_prefix": "##", "vocab": {\#(pieces)}}}
+        """#
+        let wordPiece = try TokenizerLoader.tokenizer(fromTokenizerJSON: Data(plain.utf8))
+        XCTAssertEqual(wordPiece.tokenize("café"), [34, 35], "caf + ##é: the accent stays")
+        XCTAssertEqual(wordPiece.tokenize("Hello"), [36], "the case stays")
+        XCTAssertEqual(wordPiece.tokenize("CAFÉ"), [1])
+
+        // An `Nmt` normalizer cleans control characters and whitespace without NFKC.
+        let nmt = try TokenizerLoader.tokenizer(fromTokenizerJSON: TokenizerLoaderTests.unigramTokenizerJSON(normalizer: #"{"type":"Nmt"}"#))
+        XCTAssertEqual(nmt.tokenize("hello\u{7}\u{00A0}world"), [5, 6])
+        XCTAssertNotEqual(nmt.tokenize("ｈｅｌｌｏ"), [5], "no compatibility decomposition")
+    }
+
+    // MARK: C2-m03-semantic-10
+
+    /// Items embedded on device are encoded as documents, with the model's document prefix;
+    /// queries keep the query prefix. The audited `embedMissing` encoded items through
+    /// `encodeQuery`, so they carried the query prefix of an asymmetric model.
+    func test_C2_m03_semantic_10_itemsEmbeddedOnDeviceGetTheDocumentPrefix() async throws {
+        let tokenizer = try WordPieceTokenizer(vocabulary: WordPieceTokenizerTests.vocabulary)
+        let recorder = InputRecorder()
+        let provider = CoreMLEmbeddingProvider(
+            configuration: .init(
+                modelURL: URL(fileURLWithPath: "/models/Model.mlmodelc"), modelID: "m", dimensions: 8,
+                queryPrefix: "hello , ", documentPrefix: "world . "
+            ),
+            loader: SequenceModelLoader(
+                footprint: { _ in 1 },
+                tokenizer: { _, _ in tokenizer },
+                model: { _, _, _, _, _ in RecordingModel(recorder) }
+            )
+        )
+        let index = try SemanticIndex(provider: provider)
+        let embedded = try await index.embedMissing([("item", "the cat")])
+        XCTAssertEqual(embedded, ["item"])
+        _ = try await index.encodeQuery("the cat", locale: nil)
+        let rows = recorder.rows
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.first, tokenizer.encode("world . the cat").inputIDs, "an item is encoded as a document")
+        XCTAssertEqual(rows.last, tokenizer.encode("hello , the cat").inputIDs, "a query is encoded as a query")
+
+        // A provider without a document form of its own encodes items like queries.
+        let symmetric = FakeEmbeddingProvider(dimensions: 8)
+        let asDocument = try await symmetric.encodeDocument("the cat", locale: nil)
+        let asQuery = try await symmetric.encode("the cat", locale: nil)
+        XCTAssertEqual(asDocument, asQuery)
+    }
+
+    // MARK: C2-m03-semantic-14
+
+    /// Every `Scripts/...` path the semantic sources and scripts mention exists, and the
+    /// cross-encoder's truncation doc describes the rule the code applies. The audited docs
+    /// pointed at `Scripts/convert_*.py`, `Scripts/requirements.txt` and
+    /// `Scripts/test_vocabulary_pruning.py`, none of which exists.
+    func test_C2_m03_semantic_14_documentedScriptPathsExist() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let documents = [
+            "Sources/ZTronSearchEngineSemantic/CoreML/CoreMLEmbeddingProvider.swift",
+            "Sources/ZTronSearchEngineSemantic/CoreML/CoreMLCrossEncoder.swift",
+            "Scripts/semantic/convert_embedding_model.py",
+            "Scripts/semantic/convert_cross_encoder.py",
+            "Scripts/semantic/ztron_conversion.py",
+            "Scripts/semantic/test_vocabulary_pruning.py",
+            "README.md",
+        ]
+        let pattern = try NSRegularExpression(pattern: #"Scripts/[A-Za-z0-9_./-]+\.(?:py|txt|sh)"#)
+        var mentions = 0
+        for document in documents {
+            let text = try String(contentsOf: root.appendingPathComponent(document), encoding: .utf8)
+            for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                let path = String(text[Range(match.range, in: text)!])
+                mentions += 1
+                XCTAssertTrue(
+                    FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path),
+                    "\(document) mentions \(path), which does not exist"
+                )
+            }
+        }
+        XCTAssertGreaterThan(mentions, 4, "the docs do name the scripts")
+        let crossEncoder = try String(contentsOf: root.appendingPathComponent(documents[1]), encoding: .utf8)
+        XCTAssertFalse(crossEncoder.contains("the passage giving way when the pair is too long"), "PairTruncation cuts the longer text first")
+    }
+}
+
+/// A stand-in model that holds `ballast` bytes of touched memory, the way weights expanded at
+/// load do, and answers every row with one unit vector of `outputWidth` components.
+private final class HeavyModel: SequenceModelRunning {
+    private let ballast: [UInt8]
+    private let outputWidth: Int
+
+    init(ballast: Int, outputWidth: Int) {
+        self.ballast = [UInt8](repeating: 0xA5, count: ballast)
+        self.outputWidth = outputWidth
+    }
+
+    func predict(_ batch: ModelInputBatch) throws -> [ModelOutputRow] {
+        var values = [Float](repeating: 0, count: outputWidth)
+        values[0] = Float(ballast.first ?? 1) / Float(ballast.first ?? 1)
+        return (0..<batch.rowCount).map { _ in ModelOutputRow(shape: [1, outputWidth], values: values) }
+    }
+}
+
+/// The token windows a model was given, in call order.
+private final class InputRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [[Int32]] = []
+
+    func record(_ row: [Int32]) {
+        lock.lock()
+        defer { lock.unlock() }
+        recorded.append(row)
+    }
+
+    var rows: [[Int32]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+}
+
+/// A model that records its input and answers with a fixed unit vector of 8 components.
+private final class RecordingModel: SequenceModelRunning {
+    private let recorder: InputRecorder
+
+    init(_ recorder: InputRecorder) {
+        self.recorder = recorder
+    }
+
+    func predict(_ batch: ModelInputBatch) throws -> [ModelOutputRow] {
+        (0..<batch.rowCount).map { row in
+            recorder.record(Array(batch.inputIDs(row: row)))
+            return ModelOutputRow(shape: [1, 8], values: [1, 0, 0, 0, 0, 0, 0, 0])
+        }
+    }
 }
 
 private extension Data {
@@ -355,7 +608,7 @@ private extension Data {
     }
 
     mutating func setWord(_ value: UInt64, at offset: Int) {
-        replaceSubrange(offset..<(offset + 8), with: withUnsafeBytes(of: value.littleEndian) { Array($0) })
+        replaceSubrange(offset..<(offset + 8), with: Swift.withUnsafeBytes(of: value.littleEndian) { Array($0) })
     }
 }
 

@@ -70,6 +70,9 @@ public actor SemanticIndex: SemanticSearching {
 
     private var isChanging = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    /// Vector sets opened, or built, since the index was created: a diagnostic for tests. A
+    /// locale switch that keeps the set in use does not count.
+    private(set) var vectorSetLoadCount = 0
 
     // MARK: Creation
 
@@ -120,11 +123,13 @@ public actor SemanticIndex: SemanticSearching {
         configuration: Configuration = .default
     ) async throws {
         try Self.checkDimensions(of: provider)
-        let loaded = try await Self.load(
-            catalog, languageTag: languageTag,
-            expecting: .init(modelID: provider.modelID, dimensions: provider.dimensions),
-            hnsw: configuration.hnsw
-        )
+        let expectation = QuantizedVectorStore.Expectation(modelID: provider.modelID, dimensions: provider.dimensions)
+        let loaded: (index: HNSWIndex, languageTag: String?)
+        if let localized = try await Self.loadLocalized(catalog, languageTag: languageTag, expecting: expectation, hnsw: configuration.hnsw) {
+            loaded = (localized.index, localized.languageTag)
+        } else {
+            loaded = (try await Self.open(catalog.base, expecting: expectation, hnsw: configuration.hnsw), nil)
+        }
         self.provider = provider
         self.modelID = provider.modelID
         self.dimensions = provider.dimensions
@@ -132,6 +137,7 @@ public actor SemanticIndex: SemanticSearching {
         self.catalog = catalog
         self.index = loaded.index
         self.activeSet = loaded.languageTag
+        self.vectorSetLoadCount = 1
     }
 
     // MARK: SemanticSearching
@@ -168,7 +174,8 @@ public actor SemanticIndex: SemanticSearching {
     ///
     /// Every vector is checked before the first one is stored: a vector of the wrong length or
     /// without direction throws and changes nothing. Vectors are scaled to unit length, and an
-    /// item whose vector is already stored costs nothing, so repeating an upsert is free.
+    /// item whose vector is already stored costs nothing, so repeating an upsert is free. An
+    /// upsert is all or nothing: cancelled part-way, it stores none of its vectors.
     public func upsert(_ vectors: [SearchableID: [Float]]) async throws {
         guard !vectors.isEmpty else { return }
         var entries: [(SearchableID, [Float])] = []
@@ -190,17 +197,21 @@ public actor SemanticIndex: SemanticSearching {
     }
 
     /// Removes the vectors of `ids`. They stop being returned from the next search on.
+    ///
+    /// Every id is recorded as removed, whether or not the set in use holds it: an item that
+    /// only another locale's set holds stays removed after the switch to that set.
     public func remove(_ ids: [SearchableID]) async {
         guard !ids.isEmpty else { return }
         await exclusively {
-            guard let index else { return }
-            let removed = await index.remove(contentsOf: ids)
-            for id in removed {
+            if let index {
+                await index.remove(contentsOf: ids)
+            }
+            for id in ids {
                 provisionalVectors[id] = nil
             }
             if tracksRuntimeChanges {
-                upsertedAtRuntime.subtract(removed)
-                removedAtRuntime.formUnion(removed)
+                upsertedAtRuntime.subtract(ids)
+                removedAtRuntime.formUnion(ids)
             }
         }
     }
@@ -208,33 +219,42 @@ public actor SemanticIndex: SemanticSearching {
     /// Switches to the vector set shipped for a locale, with base fallback.
     ///
     /// Vectors added or removed at runtime are carried over to the new set. When the set
-    /// cannot be loaded the current one stays in use; the failure is logged.
+    /// cannot be loaded the current one stays in use; the failure is logged. A switch that
+    /// resolves to the set already in use, including the base set when a locale's own set is
+    /// missing or unusable, loads nothing.
     public func setLocale(_ languageTag: String) async {
         guard let catalog, !catalog.localized.isEmpty else { return }
         await exclusively {
             guard catalog.resolve(languageTag).languageTag != activeSet else { return }
+            let expectation = QuantizedVectorStore.Expectation(modelID: modelID, dimensions: dimensions)
             do {
-                let loaded = try await Self.load(
-                    catalog, languageTag: languageTag,
-                    expecting: .init(modelID: modelID, dimensions: dimensions),
-                    hnsw: configuration.hnsw
-                )
-                guard loaded.languageTag != activeSet else { return }
-                if let index, !upsertedAtRuntime.isEmpty {
-                    let carried = await index.vectors(for: upsertedAtRuntime.sorted())
-                    try await loaded.index.insert(contentsOf: carried)
+                if let localized = try await Self.loadLocalized(catalog, languageTag: languageTag, expecting: expectation, hnsw: configuration.hnsw) {
+                    try await install(localized.index, as: localized.languageTag)
+                } else if activeSet != nil {
+                    // The locale has no usable set of its own: the base set it is, and only a
+                    // switch away from another set needs to load it.
+                    try await install(try await Self.open(catalog.base, expecting: expectation, hnsw: configuration.hnsw), as: nil)
                 }
-                if !removedAtRuntime.isEmpty {
-                    await loaded.index.remove(contentsOf: removedAtRuntime.sorted())
-                }
-                index = loaded.index
-                activeSet = loaded.languageTag
             } catch {
                 Logger.semantic.error(
                     "cannot switch to the vector set of '\(languageTag, privacy: .public)': \(String(describing: error), privacy: .public)"
                 )
             }
         }
+    }
+
+    /// Makes a freshly loaded set the one in use, carrying the runtime changes over to it.
+    private func install(_ loaded: HNSWIndex, as languageTag: String?) async throws {
+        if let index, !upsertedAtRuntime.isEmpty {
+            let carried = await index.vectors(for: upsertedAtRuntime.sorted())
+            try await loaded.insert(contentsOf: carried)
+        }
+        if !removedAtRuntime.isEmpty {
+            await loaded.remove(contentsOf: removedAtRuntime.sorted())
+        }
+        index = loaded
+        activeSet = languageTag
+        vectorSetLoadCount += 1
     }
 
     /// Releases the embedding model. It loads again on the next ``encodeQuery(_:locale:)``.
@@ -378,34 +398,42 @@ public actor SemanticIndex: SemanticSearching {
         return VectorKernels.normalized(vector)
     }
 
-    /// Loads the set for a locale: the per-locale set when it is usable, else the base set.
-    private static func load(
+    /// Opens the files of a vector set, building the graph when the set ships without one.
+    private static func open(
+        _ files: VectorSetCatalog.Files,
+        expecting expectation: QuantizedVectorStore.Expectation,
+        hnsw: HNSWConfiguration
+    ) async throws -> HNSWIndex {
+        let store = try QuantizedVectorStore.open(files.vectors, expecting: expectation)
+        if let graph = files.graph {
+            return try HNSWIndex(store: store, graphAt: graph, efSearch: hnsw.efSearch, efEntry: hnsw.efEntry)
+        }
+        return try await HNSWIndex.build(over: store, configuration: hnsw)
+    }
+
+    /// Loads the per-locale set a locale resolves to.
+    ///
+    /// - Returns: `nil` when the locale resolves to the base set, or when its own set is
+    ///   unusable (logged): the base set is wanted then, and the caller decides whether it
+    ///   already has it.
+    private static func loadLocalized(
         _ catalog: VectorSetCatalog,
         languageTag: String?,
         expecting expectation: QuantizedVectorStore.Expectation,
         hnsw: HNSWConfiguration
-    ) async throws -> (index: HNSWIndex, languageTag: String?) {
-        func open(_ files: VectorSetCatalog.Files) async throws -> HNSWIndex {
-            let store = try QuantizedVectorStore.open(files.vectors, expecting: expectation)
-            if let graph = files.graph {
-                return try HNSWIndex(store: store, graphAt: graph, efSearch: hnsw.efSearch, efEntry: hnsw.efEntry)
-            }
-            return try await HNSWIndex.build(over: store, configuration: hnsw)
-        }
-
+    ) async throws -> (index: HNSWIndex, languageTag: String)? {
         let resolution = catalog.resolve(languageTag)
-        if let tag = resolution.languageTag {
-            do {
-                return (try await open(resolution.files), tag)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                Logger.semantic.error(
-                    "vector set '\(tag, privacy: .public)' is unusable, falling back to the base set: \(String(describing: error), privacy: .public)"
-                )
-            }
+        guard let tag = resolution.languageTag else { return nil }
+        do {
+            return (try await open(resolution.files, expecting: expectation, hnsw: hnsw), tag)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            Logger.semantic.error(
+                "vector set '\(tag, privacy: .public)' is unusable, falling back to the base set: \(String(describing: error), privacy: .public)"
+            )
+            return nil
         }
-        return (try await open(catalog.base), nil)
     }
 
     /// Runtime changes only need tracking when there is another set to carry them to.
