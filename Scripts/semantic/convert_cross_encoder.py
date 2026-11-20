@@ -5,7 +5,7 @@ The result is what ``CoreMLCrossEncoder`` loads (specification section 7.4): a m
 cross-encoder exported with 8-bit weights, 6 layers or fewer, a 128-token window per
 (query, passage) pair, that fits 60 MB on disk after vocabulary pruning.
 
-    python3 Scripts/convert_cross_encoder.py \\
+    python3 Scripts/semantic/convert_cross_encoder.py \\
         --model <a multilingual cross-encoder with at most 6 layers> \\
         --output-dir Models --name Reranker \\
         --prune-vocab-corpus corpus.en.txt corpus.it.txt corpus.ja.txt
@@ -25,8 +25,10 @@ classifier, which the adapter turns into a margin.
 is an open question of the specification (section 17). The script refuses a deeper model
 unless ``--allow-deep`` is given, and refuses any model that ends up over the budget.
 
-Requirements: see Scripts/requirements.txt. The first run downloads the model from the
-Hugging Face hub unless ``--model`` is a local directory or ``--local-files-only`` is given.
+Requirements: see Scripts/semantic/requirements.txt (exact pins). The first run downloads the
+model from the Hugging Face hub unless ``--model`` is a local directory or ``--local-files-only``
+is given; pin what is downloaded with ``--revision <commit hash>``, which becomes part of the
+model id the Swift side records in its vector files.
 """
 
 from __future__ import annotations
@@ -114,6 +116,10 @@ def parse_arguments(argv=None):
     parser.add_argument("--verification-tolerance", type=float, default=0.5)
     parser.add_argument("--skip-verification", action="store_true")
     parser.add_argument("--local-files-only", action="store_true", help="never contact the Hugging Face hub")
+    parser.add_argument("--revision", default=None,
+                        help="commit hash, tag or branch of the Hugging Face repository to convert; recorded in the "
+                             "manifest and in the model id. Omitted, the main branch is converted, which is not "
+                             "reproducible: pin a commit hash for anything that ships")
     return parser.parse_args(argv)
 
 
@@ -123,10 +129,11 @@ def main(argv=None) -> int:
     transformers = common.require("transformers")
 
     tokenizer = transformers.AutoTokenizer.from_pretrained(
-        arguments.model, use_fast=True, local_files_only=arguments.local_files_only
+        arguments.model, use_fast=True, local_files_only=arguments.local_files_only, revision=arguments.revision
     )
     classifier = transformers.AutoModelForSequenceClassification.from_pretrained(
-        arguments.model, torchscript=True, local_files_only=arguments.local_files_only
+        arguments.model, torchscript=True, local_files_only=arguments.local_files_only,
+        revision=arguments.revision
     ).eval()
 
     layers = int(classifier.config.num_hidden_layers)
@@ -161,12 +168,17 @@ def main(argv=None) -> int:
         else:
             verify(mlmodel, scorer, tokenizer, names, arguments.verification_tolerance)
 
-        artifact = common.save_and_compile(mlmodel, extension, arguments.output_dir, arguments.name)
+        # Everything is written into the work directory first and published only once every
+        # check has passed: a conversion over its budget leaves the previous run's files alone.
+        staging = os.path.join(work_directory, "out")
+        artifact = common.save_and_compile(mlmodel, extension, staging, arguments.name)
         size = common.enforce_budget(artifact, int(arguments.budget_mb * 1024 * 1024), "the cross-encoder")
-        tokenizer_directory = common.write_tokenizer(tokenizer, arguments.output_dir, arguments.name)
+        tokenizer_directory = common.write_tokenizer(tokenizer, staging, arguments.name)
+        artifact, tokenizer_directory = common.publish([artifact, tokenizer_directory], arguments.output_dir)
 
     parameters = {
         "source": arguments.model,
+        "revision": arguments.revision,
         "format": arguments.model_format,
         "weights": "int8-linear",
         "sequence_length": common.SEQUENCE_LENGTH,

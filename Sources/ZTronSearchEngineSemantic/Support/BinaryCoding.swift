@@ -247,4 +247,13 @@ struct Bitset: Sendable, Equatable {
     var population: Int {
         words.reduce(0) { $0 + $1.nonzeroBitCount }
     }
+
+    /// `true` when a bit at index `count` or above is set: a file whose words tombstone rows
+    /// that do not exist.
+    func hasBits(from count: Int) -> Bool {
+        let word = count >> 6
+        guard word < words.count else { return false }
+        if words[word] >> UInt64(count & 63) != 0 { return true }
+        return words[(word + 1)...].contains { $0 != 0 }
+    }
 }

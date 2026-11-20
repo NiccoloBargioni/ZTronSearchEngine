@@ -154,6 +154,9 @@ struct HNSWWorkspace: Sendable {
         nodes = []
     }
 
+    /// Heap entries held at the moment, for tests: how much the lists have grown.
+    var entryCapacity: Int { entries.count }
+
     /// Runs `body` with scratch memory large enough for `nodeCount` nodes and searches of `ef`.
     mutating func withScratch<Value>(
         quantization: VectorQuantization,

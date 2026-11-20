@@ -13,8 +13,9 @@ public protocol CalibrationEnvironment: Sendable {
     func physicalMemory() async -> UInt64
     /// When the last memory warning was received, if one was.
     func lastMemoryWarning() async -> Date?
-    /// Identifies the app version, the app build and the OS version. A verdict is only reused
-    /// under the fingerprint it was measured with, so an app or OS update measures again.
+    /// Identifies the app version, the app build, the OS version and the device model. A verdict
+    /// is only reused under the fingerprint it was measured with, so an app or OS update, or a
+    /// restore onto another device, measures again.
     func fingerprint() async -> String
 }
 
@@ -50,18 +51,43 @@ public struct LiveCalibrationEnvironment: CalibrationEnvironment {
         await memoryWarnings.lastWarning()
     }
 
-    /// The main bundle's version and build, and the OS version string, build number included.
+    /// The main bundle's version and build, the OS version string, build number included, and
+    /// the device model.
     public func fingerprint() async -> String {
         Self.fingerprint(
             appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
             appBuild: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
-            systemVersion: ProcessInfo.processInfo.operatingSystemVersionString
+            systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+            deviceModel: Self.deviceModel
         )
     }
 
-    /// The fingerprint of an app version, an app build and an OS version.
+    /// The fingerprint of an app version, an app build and an OS version, without a device
+    /// model: what verdicts written before the model was recorded carry, so they are measured
+    /// again once.
     public static func fingerprint(appVersion: String?, appBuild: String?, systemVersion: String) -> String {
         "app \(appVersion ?? "-") (\(appBuild ?? "-")), os \(systemVersion)"
+    }
+
+    /// The fingerprint of an app version, an app build, an OS version and a device model.
+    public static func fingerprint(appVersion: String?, appBuild: String?, systemVersion: String, deviceModel: String?) -> String {
+        fingerprint(appVersion: appVersion, appBuild: appBuild, systemVersion: systemVersion) + ", device \(deviceModel ?? "-")"
+    }
+
+    /// The hardware model (`iPhone8,1`; on a Mac `Mac14,2`), from `sysctl`; `nil` when the
+    /// kernel does not answer.
+    public static var deviceModel: String? {
+        #if os(macOS)
+        let key = "hw.model"
+        #else
+        let key = "hw.machine"
+        #endif
+        var size = 0
+        guard sysctlbyname(key, nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctlbyname(key, &buffer, &size, nil, 0) == 0 else { return nil }
+        let model = String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
+        return model.isEmpty ? nil : model
     }
 }
 
