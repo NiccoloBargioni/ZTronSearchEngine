@@ -46,6 +46,25 @@ private extension CatalogFilter {
     var label: String { value.uppercased() }
 }
 
+
+private extension View {
+    /// `onChange` in the form each OS has: the two-parameter closure from iOS 17 and macOS 14,
+    /// the one-parameter closure below (the package floor is iOS 15; the test target builds for
+    /// macOS 14, where the old form is deprecated and would warn).
+    func onValueChange<Value: Equatable>(of value: Value, perform action: @escaping (Value) -> Void) -> some View {
+        if #available(iOS 17, macOS 14, *) {
+            return AnyView(onChange(of: value) { _, new in action(new) })
+        } else {
+            return AnyView(legacyOnChange(of: value, perform: action))
+        }
+    }
+
+    @available(iOS, deprecated: 17.0) @available(macOS, deprecated: 14.0)
+    func legacyOnChange<Value: Equatable>(of value: Value, perform action: @escaping (Value) -> Void) -> some View {
+        onChange(of: value, perform: action)
+    }
+}
+
 /// One test per finding of the verification (Verification/REPORT.md, cycle-1 and cycle-2
 /// summaries), named after the finding's id. Each asserts what the specification or the sampled
 /// UIKit behaviour (`ParityHost/Samples/ios-18.json`) requires, so it failed on the audited
@@ -75,8 +94,8 @@ final class Findings_UITests: XCTestCase {
                 .editingPolicy { _ in allowsEditing }
                 .onSearchFieldEvent { host.events.append($0) }
                 .onEditingChanged { host.editing.append($0) }
-                .onChange(of: host.wantsFocus) { wanted in if focused != wanted { focused = wanted } }
-                .onChange(of: focused) { now in host.focused = now }
+                .onValueChange(of: host.wantsFocus) { wanted in if focused != wanted { focused = wanted } }
+                .onValueChange(of: focused) { now in host.focused = now }
                 .frame(width: 360)
         }
     }

@@ -924,7 +924,9 @@ final class Findings_MLXTests: XCTestCase {
         XCTAssertEqual(try ModelFileDigest(contentsOf: snapshot.appendingPathComponent("config.json")).byteCount, 937)
     }
 
+    #if os(macOS)
     /// Runs `Scripts/pin-qwen3-asset.swift` on the snapshot: it must write the pinned manifest.
+    /// macOS only: the script runs as a child process, and iOS has no `Process`.
     func test_D167_thePinScriptAcceptsASnapshotOfSymbolicLinks() throws {
         let snapshot = try symbolicLinkSnapshot(of: localCopy())
         let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -946,6 +948,7 @@ final class Findings_MLXTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0, messages)
         XCTAssertEqual(try ModelAssetManifest(contentsOf: output), Qwen3Asset.pinnedManifest)
     }
+    #endif
 
     // MARK: - D245: byte counts whose sum does not fit
 

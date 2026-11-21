@@ -215,7 +215,11 @@ final class Findings_SemanticTests: XCTestCase {
         let composed = SearchableID("caf\u{E9}")
         let decomposed = SearchableID("cafe\u{301}")
         XCTAssertEqual(composed, decomposed, "one id to Swift collections")
-        XCTAssertNotEqual(Array(composed.rawValue.utf8), Array(decomposed.rawValue.utf8))
+        // The two spellings differ as strings. `SearchableID` folds both to NFC at construction
+        // (report #21), and the store keys its rows by NFC as well, so a file written by a tool
+        // that spells an id decomposed is still one row to a host that spells it composed.
+        XCTAssertNotEqual(Array("caf\u{E9}".utf8), Array("cafe\u{301}".utf8))
+        XCTAssertEqual(Array(composed.rawValue.utf8), Array(decomposed.rawValue.utf8), "SearchableID normalizes to NFC at construction")
         let dimensions = 16
         var generator = SeededGenerator(seed: 8)
         let first = generator.unitVector(dimensions)

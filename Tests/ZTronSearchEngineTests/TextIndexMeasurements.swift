@@ -28,14 +28,13 @@ final class TextIndexMeasurements: XCTestCase {
         return Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
     }
 
+    /// The 1, 5 and 15 minute load averages, as `uptime` prints them; `getloadavg` exists on
+    /// every Apple platform, so this test target still builds for the iOS Simulator.
     private func uptime() -> String {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/uptime")
-        let pipe = Pipe()
-        task.standardOutput = pipe
-        try? task.run()
-        task.waitUntilExit()
-        return String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        var loads = [Double](repeating: 0, count: 3)
+        let count = getloadavg(&loads, 3)
+        guard count == 3 else { return "load averages: unavailable" }
+        return String(format: "load averages: %.2f %.2f %.2f", loads[0], loads[1], loads[2])
     }
 
     func test_measure_localeRebuildPhases() async throws {
