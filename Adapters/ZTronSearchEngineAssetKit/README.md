@@ -25,8 +25,10 @@ File references below are relative to the ZTronAssetKit checkout.
 > Does ZTronAssetKit provide resumable, checksum-verified background downloads, or does the
 > bridge own resume and verification?
 
-ZTronAssetKit owns verification and resume. The bridge owns neither. Background continuation
-exists in ZTronAssetKit, but not in a form this boundary can use together with progress.
+ZTronAssetKit owns verification and resume. The bridge owns neither; what it owns is a hold
+that keeps the engine's interest in the files of a fetch alive when no stream observes them, so
+that resume can happen (limit 1 below). Background continuation exists in ZTronAssetKit, but
+not in a form this boundary can use together with progress.
 
 | Property | Answer | Where |
 |---|---|---|
@@ -40,23 +42,41 @@ exists in ZTronAssetKit, but not in a form this boundary can use together with p
 
 Three limits follow, and sections 14.4 and 15.6 of the specification should be read with them.
 
-1. **Resume within a file holds only while the engine keeps the transfer's job.** When the last
-   caller withdraws, the engine cancels the transfer, and a cancel discards the partial
-   (`Sources/ZTronAssetModel/Transfer/TransferUpdate.swift:62-63`, `:84-85`,
-   `Sources/ZTronAssetSync/Engine/EngineJobs.swift:442-480`). A later job of the same process
-   does not look for an earlier partial; only a launch does (`EngineJobs.swift:167`). So when the
-   reader of a fetch stream is cancelled, or the fetch fails, and the fetch is started again in
-   the same process, the file that was in transit starts at zero. For the reference model that
-   file is `model.safetensors`, 968 MB of the 980 MB. Files that were stored are kept, so "a
-   resumed fetch never re-downloads a verified file" holds.
+1. **Resume within a file holds only while the engine keeps the transfer's job, so the bridge
+   keeps it.** When the last caller withdraws, the engine cancels the transfer, a cancel discards
+   the partial (`Sources/ZTronAssetModel/Transfer/TransferUpdate.swift:62-63`, `:84-85`,
+   `Sources/ZTronAssetSync/Engine/EngineJobs.swift:442-480`), and a later job of the same
+   process does not look for an earlier partial; only a launch does (`EngineJobs.swift:167`).
+   The bridge therefore registers a hold for the files that are not stored yet before it asks
+   for the first one (`AssetClient.prefetch`, `ModelAssetClient.hold`): a prefetch group's
+   interest is never answered on a parked lane and claims the content from the moment it is
+   registered (`Sources/ZTronAssetSync/Engine/EngineCommands.swift:216`). A fetch whose last
+   reader leaves also leaves its `resolve` requests with the engine until they are answered
+   (the engine defers a group's join behind its follow barrier and ends the claim meanwhile,
+   `joinMember`, so the requests bridge that window). The engine thus keeps the job, its partial
+   and its resume point when the reader of the stream is cancelled, when the lane is parked
+   (`.policy`) and when the device is offline, continues the transfer when it can, and a fetch
+   started again in the same process joins it and resumes with `Range` (`RealClientTests`,
+   `Findings_AssetKitTests`). The hold ends when the files are stored, when
+   the bytes must not be fetched again (`.checksum`), in `evict(_:)`, and after an `.offline`
+   the origin reported while the device's own path was satisfied (the engine keeps no resume
+   point on an offline failure and would answer every retry `.offline` until a path change,
+   `EngineJobs.swift`, `failFastJoiner`). `unobservedTransfers: .withdrawn` turns the hold off.
+   Files that were stored are kept either way, so "a resumed fetch never re-downloads a verified
+   file" holds.
 2. **Resume within a file needs a checksum in the catalog and a validator from the origin.** A
    sidecar is written only for an entry that publishes a checksum, and only when the response
    carried a strong `ETag` or a `Last-Modified` (`SessionDelegate+DataTasks.swift:355-367`).
+   The engine reads the sidecar after a pause and after a transient failure
+   (`Sources/ZTronAssetSync/Engine/EngineFailures.swift`, `resumePoint(after:)`), not after an
+   `.offline` failure: that attempt's bytes are kept on disk but the next attempt starts over.
 3. **"Downloads continue in the background through ZTronAssetKit's own session, and the engine
-   only observes progress" cannot be had as written.** The lanes that report progress run in the
-   foreground session. The one lane that may use the background session reports no byte
-   progress, and a transfer that continues a partial runs in the foreground session. See
-   "Download policy" for how a host chooses.
+   only observes progress" holds while the process runs, not while it is suspended.** With the
+   hold, a download goes on when nothing observes it, and `availability(of:)` reports it as
+   `.downloading` from the engine's events. What the bridge cannot offer is the background
+   `URLSession`: the lanes that report progress run in the foreground session, the one lane that
+   may use the background session reports no byte progress, and a transfer that continues a
+   partial runs in the foreground session. See "Download policy" for how a host chooses.
 
 What the bridge checks itself is small: that the blob ZTronAssetKit stored for an identifier is
 the blob the `ModelFile` names. That is a comparison of a file name and a size, not a hash.
@@ -79,9 +99,12 @@ let assets = AssetKitModelAssetProvider(
 let search = ZTronSearch(search: service, assets: assets, languageModel: runtime)
 ```
 
-The initializer also takes the root of the model directories and the mapping from a file to its
-catalog identifier. The provider needs nothing else from the host at run time: `ChatService`
-calls `availability(of:)`, `fetch(_:policy:)` and `evict(_:)`.
+The initializer also takes the root of the model directories, the mapping from a file to its
+catalog identifier, and `unobservedTransfers`: whether a download goes on when no stream
+observes it any more (`.continued`, the default, what section 14.4 asks for) or is withdrawn
+with its last stream (`.withdrawn`, at the price of resume within a file). The provider needs
+nothing else from the host at run time: `ChatService` calls `availability(of:)`,
+`fetch(_:policy:)` and `evict(_:)`.
 
 ## What the host publishes in its catalog
 
@@ -127,11 +150,13 @@ rejected, and `.missing`.
 that are not stored and verified (`AssetClient.resolve`, one call per file, on the lane of the
 policy), follows the client's events for byte progress and device conditions, verifies each URL
 it gets back, pins, links, and ends with `.available(directory)`. The byte count starts at the
-bytes already stored and never falls. Fetches of one asset under one policy share one session;
-when the last reader is gone the session is cancelled and every request is withdrawn.
+bytes already stored, or at what the engine reported while nothing observed, and never falls.
+Fetches of one asset under one policy share one session; when the last reader is gone the
+session is cancelled, and its requests and its hold on the files that are not stored stay with
+the engine until the files are stored (`AssetKitModelAssetProvider.UnobservedTransfers`).
 
-**`evict(_:)`** stops the fetches of the asset, removes its directory and its pins, and deletes
-its files with `AssetClient.purge(.scope(.identifiers(…)))`.
+**`evict(_:)`** stops the fetches of the asset, releases its holds, removes its directory and
+its pins, and deletes its files with `AssetClient.purge(.scope(.identifiers(…)))`.
 
 ### Verification
 
@@ -275,14 +300,23 @@ closure of its initializer (`AssetKitBridgeDiagnostic`) and to the unified log, 
 ## Limits, and what the host still decides
 
 - **A lane for `.wifiOnly`**, as above.
-- **Background continuation or progress.** Not both. With the bulk lane and
-  `HTTPSourceConfiguration.background = .enabled(…)` a transfer that starts from zero may
-  continue while the app is suspended; the fetch stream then reports whole files.
+- **Continuation while suspended, or progress.** Not both. While the process runs, a download
+  the engine started goes on whether or not a stream observes it (the hold, limit 1 of the open
+  question). While the app is suspended only the background session continues: with the bulk
+  lane and `HTTPSourceConfiguration.background = .enabled(…)` a transfer that starts from zero
+  may continue there; the fetch stream then reports whole files.
+- **A stopped download is `evict(_:)`.** A cancelled stream stops the observation, not the
+  transfer. A host that wants the bandwidth to stop with the stream passes
+  `unobservedTransfers: .withdrawn` to the provider and loses resume within a file.
 - **The catalog manifest follows the host's bulk policy, not the download policy.** A fetch of a
   model the applied catalog does not list makes the engine fetch the manifest first, with the
   bulk lane's permissions (`Sources/ZTronAssetSync/Engine/EngineManifest.swift:165`). With
   `bulkOnExpensive == true` that request, not the model, may use cellular.
-- **In-process retries lose the file in transit** (limit 1 of the open question).
+- **An `.offline` the origin reports on a satisfied path restarts the file in transit**, and so
+  does `unobservedTransfers: .withdrawn` (limit 1 of the open question). The hold also ends with
+  the lane's attempt cap (`RetryPolicy.maxAttemptsPerRun`, 4 on the prefetch and bulk lanes):
+  after that many failed attempts the engine drops the job for this run, and the partial waits
+  for the next launch.
 - **The prefetch and bulk lanes wait where the user-initiated lane fails.** On them the engine
   waits through an origin throttle (HTTP 429, up to `RetryPolicy.maxRetryAfter`) and through a
   thermal pause, and the fetch stream reports nothing meanwhile. On the user-initiated lane a
@@ -317,8 +351,9 @@ swift test
 
 - Unit tests drive the provider through a scripted `ModelAssetClient`
   (`Tests/…/Support/ScriptedAssetClient.swift`) and assert on its call log: every availability
-  state, progress, resume, both checksum paths, the error mapping, each policy and lane, device
-  conditions, cancellation, shared work, eviction, revisions and the directory.
+  state, progress, resume, the hold, both checksum paths, the error mapping, each policy and
+  lane, device conditions, cancellation, shared work, eviction, revisions and the directory.
+  `Findings_AssetKitTests` holds one test per finding of the verification, named after its id.
 - `RealClientTests` run the provider over a real `AssetClient`: ZTronAssetKit's engine, store,
   index and snapshot, with an origin in memory. ZTronAssetKit's HTTP transport accepts HTTPS
   origins only (`Sources/ZTronAssetTransport/Policy/TransportSecurity.swift:70-88`; the loopback
@@ -327,5 +362,8 @@ swift test
   `DeviceConditionsSource` protocols into the public `AssetEnvironment`, which is the seam the
   HTTP transport itself uses. They pin what the bridge takes on trust: that a blob is named by
   its SHA-256, that a `.wifiOnly` request carries `allowsExpensive == false`, that a parked lane
-  sends nothing, that a sync leaves `onDemand` entries alone, and that pins survive a relaunch.
-  No socket is opened.
+  sends nothing, that a sync leaves `onDemand` entries alone, that pins survive a relaunch, and
+  that a retry after leaving Wi-Fi continues the partial with a resume point instead of starting
+  the file over. The origin in memory resumes like the HTTP transport does over an origin that
+  sends a validator: a stopped transfer leaves its partial and a sidecar, and a request that
+  carries a resume point continues the partial. No socket is opened.

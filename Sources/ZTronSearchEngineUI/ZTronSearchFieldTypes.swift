@@ -56,6 +56,39 @@ public enum ZTronKeyboard: Sendable, Hashable {
     case asciiCapableNumberPad
 }
 
+/// The label of the keyboard's return key: `returnKeyType`, as a package enum.
+///
+/// The field applies the search key by default, as the sampled reference does
+/// (`UISearchBar.returnKeyType == .search`). The host overrides it with `.searchReturnKey(_:)`:
+/// SwiftUI's own `.submitLabel` cannot reach the field's inner input from outside, since the
+/// innermost value of that environment wins (C1-s04-ui-03).
+public enum ZTronReturnKey: Sendable, Hashable {
+    /// The default.
+    case search
+    case done
+    case go
+    case send
+    case join
+    case route
+    case `return`
+    case next
+    case `continue`
+
+    var submitLabel: SubmitLabel {
+        switch self {
+        case .search: return .search
+        case .done: return .done
+        case .go: return .go
+        case .send: return .send
+        case .join: return .join
+        case .route: return .route
+        case .return: return .return
+        case .next: return .next
+        case .continue: return .continue
+        }
+    }
+}
+
 /// What the field is used for, so the system can offer the right suggestions.
 public enum ZTronTextContent: Sendable, Hashable {
     case none
@@ -98,17 +131,26 @@ public struct ZTronTextChange: Sendable, Hashable {
     }
 
     /// The smallest change that turns `old` into `new`: what was typed, pasted or deleted.
+    ///
+    /// Measured in Unicode scalars, not in characters: `shouldChangeCharactersIn` reports the
+    /// UTF-16 range that was edited, so a keystroke that extends the previous grapheme (a
+    /// combining mark, a tone mark, the second half of a flag) is an insertion at the caret,
+    /// not a replacement of the grapheme (C2-m04-ui-10). A scalar is never split, so the range
+    /// never falls inside a surrogate pair.
     public static func between(_ old: String, _ new: String) -> ZTronTextChange {
-        let before = Array(old)
-        let after = Array(new)
+        let before = Array(old.unicodeScalars)
+        let after = Array(new.unicodeScalars)
         var prefix = 0
         while prefix < before.count, prefix < after.count, before[prefix] == after[prefix] { prefix += 1 }
         var suffix = 0
         while suffix < before.count - prefix, suffix < after.count - prefix,
               before[before.count - 1 - suffix] == after[after.count - 1 - suffix] { suffix += 1 }
-        let lower = old.index(old.startIndex, offsetBy: prefix)
-        let upper = old.index(old.endIndex, offsetBy: -suffix)
-        return ZTronTextChange(text: old, range: lower..<upper, replacement: String(after[prefix..<(after.count - suffix)]))
+        let scalars = old.unicodeScalars
+        let lower = scalars.index(scalars.startIndex, offsetBy: prefix)
+        let upper = scalars.index(scalars.endIndex, offsetBy: -suffix)
+        var replacement = String.UnicodeScalarView()
+        replacement.append(contentsOf: after[prefix..<(after.count - suffix)])
+        return ZTronTextChange(text: old, range: lower..<upper, replacement: String(replacement))
     }
 }
 

@@ -42,6 +42,8 @@ SPEC_INPUTS = ["software", "hardware"]
 SPEC_SCRIPTS = [
     "type", "backspace-select", "backspace-delete", "tap-select", "clear", "submit", "cancel", "text-to-token",
     "token-overflow", "focus-round-trip",
+    # The token scripts of section 16 that the ten above left out (C2-m04-ui-05).
+    "binding-insert", "binding-remove", "deletion-veto", "programmatic-conversion",
 ]
 SIMCTL_SIZE = {
     "XS": "extra-small", "L": "large", "XXXL": "extra-extra-extra-large",
@@ -150,19 +152,38 @@ def test_run_file(scratch):
     return sorted(frozen.glob("*.xctestrun"), key=lambda path: path.stat().st_mtime)[-1]
 
 
-def write_not_runnable(results, version, device, appearance, size, options, reason, only_missing=False):
-    """Records every cell of a configuration that could not run, with the reason.
-
-    With `only_missing`, cells that already have a result keep it: a run that was cut short
-    compared some cells before it stopped.
-    """
+def cell_paths(results, version, device, appearance, size, options):
+    """The result file of every cell of a configuration this run attempts."""
     for direction in options.directions:
         for keyboard in options.inputs:
             for script in options.scripts:
-                path = results / f"ios-{version}" / slug(device) / appearance / size / direction / keyboard / f"{script}.json"
-                if only_missing and path.exists():
+                yield results / f"ios-{version}" / slug(device) / appearance / size / direction / keyboard / f"{script}.json"
+
+
+def written_since(path, moment):
+    """Whether a result file was written by a run that started at `moment` or later."""
+    try:
+        date = datetime.datetime.fromisoformat(json.loads(path.read_text()).get("date", ""))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+    if date.tzinfo is None:
+        date = date.replace(tzinfo=datetime.timezone.utc)
+    return date >= moment
+
+
+def write_not_runnable(results, version, device, appearance, size, options, reason, keep_from=None):
+    """Records every cell of a configuration that could not run, with the reason.
+
+    With `keep_from`, cells whose result this run wrote (dated at or after that moment) keep
+    it: a run that was cut short compared some cells before it stopped. A result left by an
+    earlier run is overwritten, so a stale pass never stands in for a cell this run did not
+    reach.
+    """
+    for path in cell_paths(results, version, device, appearance, size, options):
+                if keep_from is not None and path.exists() and written_since(path, keep_from):
                     continue
                 path.parent.mkdir(parents=True, exist_ok=True)
+                direction, keyboard, script = path.parts[-3], path.parts[-2], path.stem
                 path.write_text(json.dumps({
                     "cell": {"os": version, "device": device, "appearance": appearance, "contentSize": size,
                              "direction": direction, "input": keyboard, "script": script},
@@ -198,7 +219,12 @@ def run_device(version, device, runtime, types, options, results, scratch, xctes
     for appearance in options.appearances:
         for size in options.sizes:
             started = datetime.datetime.now()
+            started_utc = datetime.datetime.now(datetime.timezone.utc)
             configuration = f"{label} / {appearance} / {size}"
+            # The results of an earlier run must not stand in for cells this run does not
+            # reach: every cell of the configuration starts without a result.
+            for path in cell_paths(results, version, device, appearance, size, options):
+                path.unlink(missing_ok=True)
             try:
                 configure(udid, appearance, size)
             except subprocess.SubprocessError as error:
@@ -251,7 +277,7 @@ def run_device(version, device, runtime, types, options, results, scratch, xctes
                 # and the cells it did not reach are recorded as not run.
                 reason = (f"the UI test bundle stopped before it reached this cell (xcodebuild exit {result.returncode}), "
                           f"see {run_directory / 'xcodebuild.log'}")
-                write_not_runnable(results, version, device, appearance, size, options, reason, only_missing=True)
+                write_not_runnable(results, version, device, appearance, size, options, reason, keep_from=started_utc)
                 summary = "the UI test bundle stopped before it finished"
             log(f"{configuration}: {summary} ({seconds:.0f} s)")
     if not options.keep_booted:

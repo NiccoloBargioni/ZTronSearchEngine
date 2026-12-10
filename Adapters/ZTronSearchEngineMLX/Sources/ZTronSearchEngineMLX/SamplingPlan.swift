@@ -116,7 +116,13 @@ public struct AssetGenerationConfig: Sendable, Hashable {
 ///    sets a temperature.
 /// 3. `top_k` and `repetition_penalty` exist only in the asset and are used whenever it has them.
 /// 4. `maxNewTokens` is the caller's budget and is never exceeded. The asset's `max_new_tokens`
-///    can only lower it, and only while the request still carries the default.
+///    can only lower it, and only while the request still carries the default. This is a
+///    deliberate reading of section 14.2's "the asset's `generation_config.json` wins": the
+///    budget is the room the chat service reserved for the reply inside the context window
+///    (14.2 "a 512-token reply", 14.3 rule 2), so an asset that raised it would overrun that
+///    room, and core's `GenerationOptions.maxNewTokens` is not optional, so an explicit 512
+///    cannot be told from the default. The asset wins for the sampling settings proper:
+///    temperature, top-p, top-k, repetition penalty and greedy decoding.
 /// 5. `seed` comes from the request alone; `nil` lets MLX seed the sampler from system entropy.
 ///
 /// A temperature of 0 selects the most likely token every time; top-p, top-k and the seed then
@@ -172,5 +178,31 @@ public struct SamplingPlan: Sendable, Hashable {
     /// leaving a window of `contextWindow` tokens.
     public func tokenBudget(promptTokens: Int, contextWindow: Int) -> Int {
         max(0, min(maxNewTokens, contextWindow - promptTokens))
+    }
+
+    // MARK: - What MLX takes
+
+    /// ``temperature`` as MLX samples with it: narrowed to `Float`, then made safe. A value too
+    /// large for `Float` becomes the largest finite one, so the scaled logits stay numbers and
+    /// sampling is near uniform, as such a temperature means. A positive value too small for
+    /// `Float` to invert, the subnormal range included, becomes 0: greedy decoding, which is what
+    /// such a temperature means, where MLX would otherwise scale the logits by infinity and pick
+    /// token 0 every time.
+    public var mlxTemperature: Float {
+        let narrowed = Float(temperature)
+        guard narrowed.isFinite else { return .greatestFiniteMagnitude }
+        guard narrowed > 0 else { return 0 }
+        guard narrowed >= .leastNormalMagnitude, (1 / narrowed).isFinite else { return 0 }
+        return narrowed
+    }
+
+    /// ``topP`` as MLX samples with it: narrowed to `Float`, then kept where the sampler reads a
+    /// nucleus. Below `Float.ulpOfOne` the complement `1 - topP` is 1 in `Float` and the nucleus
+    /// would be empty, so such a value becomes `Float.ulpOfOne`, the smallest nucleus: the most
+    /// likely token. 1 or more switches nucleus sampling off, as in ``topP``.
+    public var mlxTopP: Float {
+        let narrowed = Float(topP)
+        guard narrowed < 1 else { return 1 }
+        return max(narrowed, .ulpOfOne)
     }
 }

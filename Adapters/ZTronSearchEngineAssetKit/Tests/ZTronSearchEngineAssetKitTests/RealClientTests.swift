@@ -146,8 +146,10 @@ final class RealClientTests: XCTestCase {
             XCTAssertEqual(record.modelError, .policy)
             let requests = await host.origin.requests
             XCTAssertTrue(requests.isEmpty, "the engine parks the lane; nothing reaches the origin")
+            // The hold keeps the parked jobs, which the engine starts once Wi-Fi is back; the
+            // provider reports them as a download that has not received a byte (C2-m05-adapters-02).
             let availability = await host.provider.availability(of: model.asset)
-            XCTAssertEqual(availability, .missing)
+            XCTAssertEqual(availability, .downloading(bytes: 0, of: model.asset.totalBytes))
         }
     }
 
@@ -362,7 +364,11 @@ final class RealClientTests: XCTestCase {
         }
     }
 
-    func testCancellingTheReaderCancelsTheTransfer() async throws {
+    /// Before the fix of C2-m05-adapters-02 this test asserted the opposite: that the engine
+    /// cancelled the transfer once nobody waited for it. The provider now holds the file, so the
+    /// transfer goes on and the bytes are stored (`Findings_AssetKitTests`, C1-s05-chat-04).
+    /// With `unobservedTransfers: .withdrawn` the old behaviour is back.
+    func testCancellingTheReaderLeavesTheTransferToTheEngine() async throws {
         let model = ModelFixture.standard()
         let host = try await RealHost(for: self, publishing: [model])
         let weights = host.remotePath(of: "model.safetensors", in: model)
@@ -379,7 +385,30 @@ final class RealClientTests: XCTestCase {
             reading.cancel()
             _ = await outcome(of: reading)
 
-            // Nobody waits for the file any more: the engine cancels its transfer.
+            // Nobody waits for the file: the hold keeps its transfer, which finishes once the gate opens.
+            await host.origin.open(weights)
+            await host.origin.wait { $0.active == 0 }
+            let stops = await host.origin.stops
+            XCTAssertTrue(stops.isEmpty, "the transfer was neither paused nor cancelled: \(stops)")
+            let weightsStored = await host.waitUntilStored([model.identifier("model.safetensors")])
+            XCTAssertTrue(weightsStored)
+        }
+    }
+
+    func testWithdrawnTransfersAreCancelledWithTheReader() async throws {
+        let model = ModelFixture.standard()
+        let host = try await RealHost(for: self, unobservedTransfers: .withdrawn, publishing: [model])
+        let weights = host.remotePath(of: "model.safetensors", in: model)
+        await host.origin.gate(weights)
+
+        try await withTimeLimit {
+            let reading = Task { await collect(host.provider.fetch(model.asset, policy: .allowCellular)) }
+            await host.origin.wait { $0.waiting.contains(weights) && $0.active == 1 }
+
+            reading.cancel()
+            _ = await outcome(of: reading)
+
+            // Nobody waits for the file and nothing holds it: the engine cancels its transfer.
             await host.origin.wait { $0.active == 0 }
             let stops = await host.origin.stops
             XCTAssertEqual(stops.map(\.path), [weights])
@@ -472,6 +501,7 @@ struct RealHost: Sendable {
         for testCase: XCTestCase,
         network: NetworkPolicy = NetworkPolicy(),
         conditions initial: DeviceConditions = .wifi,
+        unobservedTransfers: AssetKitModelAssetProvider.UnobservedTransfers = .continued,
         publishing fixtures: [ModelFixture],
         reusing previous: RealHost? = nil
     ) async throws {
@@ -509,7 +539,9 @@ struct RealHost: Sendable {
 
         let log = DiagnosticLog()
         diagnostics = log
-        provider = AssetKitModelAssetProvider(client: client, directory: models, diagnostics: { log.record($0) })
+        provider = AssetKitModelAssetProvider(
+            client: client, directory: models, unobservedTransfers: unobservedTransfers, diagnostics: { log.record($0) }
+        )
 
         for fixture in fixtures {
             for file in fixture.asset.files {

@@ -140,11 +140,25 @@ public enum EmbeddingPooling: Sendable {
         guard tokenCount > 0 else {
             throw SemanticError.unexpectedModelOutput("the attention mask keeps no token")
         }
-        // pooled = weights (1 x sequence) * embeddings (sequence x hidden), then the mean.
+        // Padding rows are never read: a NaN or infinity the model left in a masked position
+        // would otherwise reach the sum as 0 * NaN. A window's mask is ones followed by zeros,
+        // so the product runs over the leading rows; any other mask adds its rows one by one.
         var pooled = [Float](repeating: 0, count: hiddenSize)
+        let kept = weights.firstIndex(of: 0) ?? sequenceLength
+        let isPrefix = weights[kept...].allSatisfy { $0 == 0 }
         pooled.withUnsafeMutableBufferPointer { buffer in
             guard let target = buffer.baseAddress else { return }
-            vDSP_mmul(weights, 1, tokenEmbeddings, 1, target, 1, 1, vDSP_Length(hiddenSize), vDSP_Length(sequenceLength))
+            tokenEmbeddings.withUnsafeBufferPointer { rows in
+                guard let base = rows.baseAddress else { return }
+                if isPrefix {
+                    // pooled = weights (1 x kept) * embeddings (kept x hidden)
+                    vDSP_mmul(weights, 1, base, 1, target, 1, 1, vDSP_Length(hiddenSize), vDSP_Length(kept))
+                } else {
+                    for row in 0..<sequenceLength where weights[row] != 0 {
+                        vDSP_vadd(target, 1, base + row * hiddenSize, 1, target, 1, vDSP_Length(hiddenSize))
+                    }
+                }
+            }
             vDSP_vsdiv(target, 1, &tokenCount, target, 1, vDSP_Length(hiddenSize))
         }
         return pooled

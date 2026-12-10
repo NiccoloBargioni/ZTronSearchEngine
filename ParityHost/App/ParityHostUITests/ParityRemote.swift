@@ -71,6 +71,35 @@ final class ParityRemote {
         timed { app.typeKey(key, modifierFlags: []) }
     }
 
+    /// Whether `absorbHardwareKeyboardAnnouncement` has run for this app process.
+    private(set) var hardwareKeyboardAnnounced = false
+
+    /// Types one hardware key into a focused field of a throwaway setup and expects nothing
+    /// of it. `ParityMatrixUITests.testPrepareHardwareKeyboard` provokes the simulator's
+    /// "keyboard detected" announcement once per simulator, which is enough on iOS 17 and 18;
+    /// on iOS 26 the announcement came again at the first key that reached a field of a later
+    /// app process, in an alert of the home screen that vanished within two seconds, and
+    /// XCUITest's interruption handling then failed to find it and ended the whole test
+    /// (26.0 and 26.5 in the run of 2026-11-19; 26.1 and 26.2 were spared). The first
+    /// hardware key of every app process therefore goes to a field nobody measures, under an
+    /// expected failure, before the first hardware cell.
+    func absorbHardwareKeyboardAnnouncement() {
+        guard !hardwareKeyboardAnnounced else { return }
+        hardwareKeyboardAnnounced = true
+        let options = XCTExpectedFailure.Options()
+        options.isStrict = false
+        XCTExpectFailure("the first hardware key of an app process may raise the system's keyboard announcement", options: options) {
+            do {
+                try send(.begin(FieldSetup()))
+                try perform(.tapField, on: .reference, input: .hardware)
+                try perform(.type("a"), on: .reference, input: .hardware)
+            } catch {
+                // The key was not delivered, or the app was interrupted: either way the
+                // announcement, if there was one, is over. The next cell starts afresh.
+            }
+        }
+    }
+
     /// The app stopped reporting itself idle. Before every event XCUITest waits for the app to
     /// be idle, a minute at most; now and then an app process gets into a state in which it
     /// never reports that again, and every event from then on costs that minute. The process
@@ -224,7 +253,7 @@ final class ParityRemote {
                 try pressHardwareKey("return", [XCUIKeyboardKey.return.rawValue, "\r", "\n", XCUIKeyboardKey.enter.rawValue], on: side, logged: state)
             case .software: try tapReturnKey()
             }
-        case .setFocus, .settle, .watchAnimation:
+        case .setFocus, .settle, .watchAnimation, .insertToken, .removeToken, .convertText:
             try send(.perform(side: side, step: step))
         }
     }

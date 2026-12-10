@@ -20,9 +20,15 @@ final class CloneModel: ObservableObject {
     /// invalidate the view under test.
     var events: [ParityEvent] = []
     var isFocused = false
+    /// What the public modifiers of the 12.3 map reported, each once per call, held to the
+    /// reference's callbacks at the end of the cell (D51).
     var submitCount = 0
     var cancelCount = 0
     var editingChanges: [Bool] = []
+    var selectionChanges = 0
+    var clearRequests = 0
+    var editingRequests: [ZTronEditingRequest] = []
+    var inputPolicyChecks = 0
     /// The frames of the field's parts, in the hosting view's coordinates.
     var parts: [ZTronSearchFieldPart: CGRect] = [:]
 
@@ -57,6 +63,7 @@ struct CloneScreen: View {
         .searchCancelButton(setup.cancelButton ? .automatic : .never)
         .clearButtonMode(model.clearButtonMode)
         .tokenDeletion(setup.allowsDeletingTokens ? .enabled : .disabled)
+        .onTokenDelete { (token: ParityToken) -> Bool in !setup.vetoedTokens.contains(token.text) }
         .textToToken { (typed: String) -> ParityToken? in
             setup.tokenLabel(for: typed).map { ParityToken(kind: .phrase($0), text: $0) }
         }
@@ -64,6 +71,12 @@ struct CloneScreen: View {
         .onEditingChanged { model.editingChanges.append($0) }
         .onSearchCancel { model.cancelCount += 1 }
         .onSubmit { model.submitCount += 1 }
+        // Every modifier of the 12.3 map is attached and counted; the policies allow everything,
+        // so the field behaves as without them, which the comparison then holds it to (D51).
+        .onSelectionChanged { _ in model.selectionChanges += 1 }
+        .onClear { model.clearRequests += 1; return true }
+        .editingPolicy { model.editingRequests.append($0); return true }
+        .textInputPolicy { _ in model.inputPolicyChecks += 1; return true }
         .onChange(of: model.wantsFocus) { wanted in
             if focused != wanted { focused = wanted }
         }
@@ -81,6 +94,30 @@ struct CloneScreen: View {
             MainActor.assumeIsolated { model.parts = parts }
         }
         .ignoresSafeArea()
+    }
+}
+
+/// How often each public modifier of the 12.3 map fired during a cell (D51).
+public struct ModifierCounts: Hashable, Sendable {
+    public var editingChanges: [Bool]
+    public var submitCount: Int
+    public var cancelCount: Int
+    public var selectionChanges: Int
+    public var clearRequests: Int
+    public var editingRequests: [ZTronEditingRequest]
+    public var inputPolicyChecks: Int
+
+    public init(
+        editingChanges: [Bool] = [], submitCount: Int = 0, cancelCount: Int = 0, selectionChanges: Int = 0, clearRequests: Int = 0,
+        editingRequests: [ZTronEditingRequest] = [], inputPolicyChecks: Int = 0
+    ) {
+        self.editingChanges = editingChanges
+        self.submitCount = submitCount
+        self.cancelCount = cancelCount
+        self.selectionChanges = selectionChanges
+        self.clearRequests = clearRequests
+        self.editingRequests = editingRequests
+        self.inputPolicyChecks = inputPolicyChecks
     }
 }
 
@@ -114,6 +151,18 @@ public final class CloneField {
     public var labels: [String] { model.tokens.map(\.text) }
     public var selectedLabels: [String] { model.tokens.filter { model.selection.contains($0.id) }.map(\.text) }
     public var isFocused: Bool { model.isFocused }
+    /// What the public modifiers reported, for holding them to the reference's callbacks
+    /// (section 16: every modifier in the 12.3 map fires exactly once per UIKit callback).
+    public var editingChanges: [Bool] { model.editingChanges }
+    public var submitCount: Int { model.submitCount }
+    public var cancelCount: Int { model.cancelCount }
+    public var modifierCounts: ModifierCounts {
+        ModifierCounts(
+            editingChanges: model.editingChanges, submitCount: model.submitCount, cancelCount: model.cancelCount,
+            selectionChanges: model.selectionChanges, clearRequests: model.clearRequests,
+            editingRequests: model.editingRequests, inputPolicyChecks: model.inputPolicyChecks
+        )
+    }
 
     public func clearLog() {
         model.events.removeAll()
@@ -122,6 +171,38 @@ public final class CloneField {
     /// Host-driven focus: the round trip through `.focused`.
     public func setFocus(_ focused: Bool) {
         model.wantsFocus = focused
+    }
+
+    // MARK: What a host does in code
+
+    // The field reports no event for a mutation the host makes through its bindings (section
+    // 12.3: tokens mutations have no delegate in UIKit either), so the host notes it in the
+    // parity log itself, as the reference's harness notes UIKit's token mutations.
+
+    /// The host inserts a token through the `tokens` binding.
+    public func insertToken(_ spec: ParityTokenSpec, at index: Int) {
+        model.tokens.insert(spec.cloneToken(index: model.tokens.count), at: min(index, model.tokens.count))
+        model.events.append(.tokensChanged(labels))
+    }
+
+    /// The host removes a token through the `tokens` binding.
+    public func removeToken(at index: Int) {
+        guard model.tokens.indices.contains(index) else { return }
+        model.tokens.remove(at: index)
+        model.events.append(.tokensChanged(labels))
+    }
+
+    /// The host converts the typed text into a token: it appends to `tokens` and clears
+    /// `text` inside `withAnimation` (section 12.2, rule 4).
+    public func convertText() {
+        let label = model.text
+        guard !label.isEmpty else { return }
+        let token = ParityToken(id: ParityTokenSpec.id(index: model.tokens.count), kind: .phrase(label), text: label)
+        model.events.append(.tokensChanged(labels + [label]))
+        withAnimation {
+            model.tokens.append(token)
+            model.text = ""
+        }
     }
 
     /// The text input SwiftUI built for the clone's `TextField`.

@@ -45,12 +45,28 @@ public actor SearchService<Schema: SearchSchema> {
     var readsInFlight: [TableKey: Int] = [:]
     var deferredChanges: [TableKey: [SearchDatabaseChange]] = [:]
     var persistTask: Task<Void, Never>?
+    /// The index revision last written to, or adopted from, the host database's index tables.
+    var databasePersistedRevision: UInt64?
     /// Bumped by every wholesale rebuild; a change batch read under an older value is dropped.
     var sourceRevision: UInt64 = 0
     var isReady: Bool
     var readyWaiters: [CheckedContinuation<Void, Never>] = []
     var maintenanceTasks: [Task<Void, Never>] = []
     var rebuildLock = AsyncLock()
+    /// Serializes every change to `storage`: a mutation holds it from its first write to the
+    /// strategy decision that follows, and a rebuild holds it while it installs its result, so no
+    /// mutation can slip between a snapshot of the documents and the swap that is built from it.
+    var mutationGate = AsyncLock()
+    /// Mutations that landed while a rebuild was reading its sources, in order; `nil` when no
+    /// rebuild is in that window. The rebuild replays them onto what it read before installing.
+    var rebuildJournal: [JournalEntry]?
+
+    enum JournalEntry: Sendable {
+        case upsert([AnySearchable<Schema.Kind>])
+        case remove([SearchableID])
+        /// A wholesale replacement of the memory items: `removed` are the ids it dropped.
+        case replace([AnySearchable<Schema.Kind>], removed: [SearchableID])
+    }
 
     // Query state.
     var generation: UInt64 = 0
@@ -200,10 +216,25 @@ public actor SearchService<Schema: SearchSchema> {
         guard !ids.isEmpty else { return }
         startObservers()
         forgetMemoryItems(ids)
+        journal(.remove(ids))
         for id in ids { scanEmbeddings[id] = nil }
+        await acquireMutationGate()
         await mutateDocuments(upserting: [], removing: ids)
+        mutationGate.release()
         await semantic?.remove(ids)
         schedulePersist()
+    }
+
+    /// Records a mutation for the rebuild in flight, if one is reading its sources.
+    func journal(_ entry: JournalEntry) {
+        rebuildJournal?.append(entry)
+    }
+
+    func acquireMutationGate() async {
+        if mutationGate.tryAcquire() { return }
+        await withCheckedContinuation { continuation in
+            mutationGate.enqueue(continuation)
+        }
     }
 
     /// Keeps the items so a locale change can project them again: the last item of an id wins.
@@ -242,8 +273,19 @@ public actor SearchService<Schema: SearchSchema> {
     func upsert(_ items: [AnySearchable<Schema.Kind>]) async {
         guard !items.isEmpty else { return }
         startObservers()
-        let projection = await project(items, languages: languages)
+        // The items are remembered and journaled before anything suspends: a rebuild that
+        // snapshots the memory items from here on sees them, and one that is already reading
+        // its sources replays them.
         rememberMemoryItems(items)
+        journal(.upsert(items))
+        var projected = languages
+        var projection = await project(items, languages: projected)
+        await acquireMutationGate()
+        if projected != languages {
+            // A locale change swapped the index while the items were projected under the old one.
+            projected = languages
+            projection = await project(items, languages: projected)
+        }
         await reportKindCollisions(projection.documents)
         if storage.isScan {
             scanEmbeddings.merge(projection.embeddings) { _, new in new }
@@ -251,6 +293,7 @@ public actor SearchService<Schema: SearchSchema> {
         await mutateDocuments(upserting: projection.documents, removing: [])
         await upsertVectors(projection.embeddings)
         await rebalanceStrategy()
+        mutationGate.release()
         schedulePersist()
     }
 
@@ -462,16 +505,15 @@ public actor SearchService<Schema: SearchSchema> {
     }
 
     private func snapshot(of state: Retained, from offset: Int, isFinal: Bool) async -> SearchSnapshot<Schema> {
-        let start = min(max(0, offset), state.documents.count)
-        let end = min(state.documents.count, start + max(0, state.query.limit))
-        let slice = state.documents[start..<end]
+        let page = SearchPipeline.page(count: state.documents.count, offset: offset, limit: state.query.limit)
+        let slice = state.documents[page.range]
         let descriptions = await describe(slice.map(\.id), matchTerms: state.matchTerms)
         return SearchSnapshot(
             query: state.query,
             generation: state.generation,
             phase: state.phase,
             hits: SearchPipeline.hits(slice, descriptions: descriptions, as: Schema.Kind.self),
-            nextCursor: isFinal && end < state.documents.count ? SearchCursor(offset: end) : nil,
+            nextCursor: isFinal ? page.nextCursor : nil,
             degraded: state.degraded,
             isFinal: isFinal,
             contextID: contextID
@@ -532,18 +574,30 @@ public actor SearchService<Schema: SearchSchema> {
     }
 
     private enum SemanticRace: Sendable {
-        case matches([SemanticMatch])
+        case resolved([RankedDocument])
         case vector([Float])
         case timeout
         case failed
         case cancelled
     }
 
+    /// How many times more neighbours a constrained query may ask for, at most, when fewer than
+    /// `semanticNeighbours` of them satisfy its hard constraints.
+    static var constrainedNeighbourCeiling: Int { 16 }
+
     /// Encodes the query and finds its neighbours under the hard cap.
     ///
     /// The work and the timer are unstructured on purpose: when the cap is breached the channel
     /// must be skipped at once, and a structured scope would wait for an inference that cannot
     /// be interrupted. Both tasks are cancelled before this method returns.
+    ///
+    /// The neighbour search cannot see the hard constraints (section 8 applies them before
+    /// retrieval; the boundary takes a vector and a count), so an indexed context asks for the
+    /// specification's `semanticNeighbours` and drops the neighbours that violate a constraint.
+    /// When that leaves fewer than `semanticNeighbours` of a constrained query and the channel
+    /// had more to give, it asks again for four times as many, up to
+    /// ``constrainedNeighbourCeiling`` times the bound: a query without constraints never asks
+    /// for more than the bound, and the hard cap bounds the rounds in time.
     private func semanticPhase(_ prepared: PreparedQuery) async -> SemanticOutcome {
         guard let semantic else { return .failed }
         noteModelUse()
@@ -551,22 +605,34 @@ public actor SearchService<Schema: SearchSchema> {
         let locale = Locale(identifier: prepared.language)
         let neighbours = configuration.limits.semanticNeighbours
         let phrases = prepared.parsed.phrases
-        // The neighbours come back without regard to the hard constraints, which are applied to
-        // them afterwards. A constrained query asks for more, so that what survives is still a
-        // list worth fusing; the work stays bounded.
-        let isConstrained = !prepared.constraints.isEmpty || !phrases.isEmpty
-        let requested = isConstrained ? min(neighbours * 4, max(neighbours, 200)) : neighbours
-        let wantsNeighbours = !storage.isScan
+        let constraints = prepared.constraints
+        let isConstrained = !constraints.isEmpty || !phrases.isEmpty
+        let ceiling = neighbours.multipliedReportingOverflow(by: Self.constrainedNeighbourCeiling)
+        let mostRequested = ceiling.overflow ? Int.max : ceiling.partialValue
+        let index: LexicalIndex?
+        if case .indexed(let current) = storage { index = current } else { index = nil }
         let cap = configuration.semanticHardCap
 
         let (stream, continuation) = AsyncStream<SemanticRace>.makeStream()
         let work = Task {
             do {
                 let vector = try await semantic.encodeQuery(text, locale: locale)
-                if wantsNeighbours {
-                    continuation.yield(.matches(try await semantic.nearest(to: vector, limit: requested)))
-                } else {
+                guard let index else {
                     continuation.yield(.vector(vector))
+                    continuation.finish()
+                    return
+                }
+                var requested = neighbours
+                while true {
+                    let matches = try await semantic.nearest(to: vector, limit: requested)
+                    let resolved = await index.resolve(matches, constraints: constraints, phrases: phrases, limit: neighbours)
+                    let exhausted = matches.count < requested || requested >= mostRequested
+                    if !isConstrained || resolved.count >= neighbours || exhausted {
+                        continuation.yield(.resolved(resolved))
+                        break
+                    }
+                    try Task.checkCancellation()
+                    requested = min(requested.multipliedReportingOverflow(by: 4).overflow ? Int.max : requested * 4, mostRequested)
                 }
             } catch is CancellationError {
                 continuation.yield(.cancelled)
@@ -598,14 +664,9 @@ public actor SearchService<Schema: SearchSchema> {
         case .cancelled:
             work.cancel()
             return .cancelled
-        case .matches(let matches):
+        case .resolved(let documents):
             semanticBreaches = 0
-            switch storage {
-            case .indexed(let index):
-                return .documents(await index.resolve(matches, constraints: prepared.constraints, phrases: phrases, limit: neighbours))
-            case .scan(let engine):
-                return .documents(engine.resolve(matches, constraints: prepared.constraints, phrases: phrases, limit: neighbours, session: tokenizer))
-            }
+            return .documents(documents)
         case .vector(let vector):
             semanticBreaches = 0
             guard case .scan(let engine) = storage else { return .failed }
@@ -714,10 +775,14 @@ public actor SearchService<Schema: SearchSchema> {
         timer.cancel()
 
         switch first {
-        case .scores(let scores) where scores.count == passages.count:
+        case .scores(let scores) where scores.count == passages.count && scores.allSatisfy(\.isFinite):
             rerankBreaches = 0
             return .scores(scores)
-        case .scores, .failed:
+        case .scores(let scores):
+            let reason = scores.count == passages.count ? "the reranker answered a score that is not a number" : "the reranker answered \(scores.count) scores for \(passages.count) passages"
+            reporter.report(.channelDegraded(channel: .rerank, reason: reason))
+            return .failed
+        case .failed:
             reporter.report(.channelDegraded(channel: .rerank, reason: "the reranker failed"))
             return .failed
         case .cancelled:
@@ -814,9 +879,11 @@ public actor SearchService<Schema: SearchSchema> {
     // MARK: Suggestions
 
     /// Autocomplete proposals for a typed prefix: titles that continue it, then vocabulary
-    /// terms that complete its last word. Empty below the minimum query length.
+    /// terms that complete its last word. Empty below the minimum query length. A picker shows a
+    /// handful; whatever `limit` says, at most ``maximumSuggestions`` come back.
     public func suggestions(for prefix: String, limit: Int) async -> [SearchSuggestion] {
         let typed = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        let limit = min(limit, Self.maximumSuggestions)
         guard limit > 0, typed.count >= configuration.minimumQueryLength || typed.contains(where: ScriptClass.isUnspaced) else { return [] }
         let language = languages.active
         let tokens = tokenizer.tokenize(prefix, language: language).filter { $0.kind == .word }
@@ -865,6 +932,9 @@ public actor SearchService<Schema: SearchSchema> {
         }
         return suggestions
     }
+
+    /// The most suggestions one call returns, whatever limit it was asked for.
+    public static var maximumSuggestions: Int { 1_024 }
 
     /// `true` when `title` holds `words` consecutively, the last one possibly as a prefix.
     private static func continues(_ title: [String], _ words: [String], lastIsPrefix: Bool) -> Bool {
@@ -1013,13 +1083,15 @@ public actor SearchService<Schema: SearchSchema> {
         return output
     }
 
-    /// The last item of each id, in first-seen order.
-    static func lastOccurrences(_ items: [AnySearchable<Schema.Kind>]) -> [AnySearchable<Schema.Kind>] {
+    /// The last item of each id, in first-seen order. An id used twice is a programmer error
+    /// (section 4) and is reported, whatever the kinds of the two items.
+    static func lastOccurrences(_ items: [AnySearchable<Schema.Kind>], reporter: DiagnosticReporter) -> [AnySearchable<Schema.Kind>] {
         var positions: [SearchableID: Int] = [:]
         var unique: [AnySearchable<Schema.Kind>] = []
         unique.reserveCapacity(items.count)
         for item in items {
             if let position = positions[item.searchID] {
+                reporter.report(.duplicateID(id: item.searchID))
                 unique[position] = item
             } else {
                 positions[item.searchID] = unique.count
@@ -1029,9 +1101,9 @@ public actor SearchService<Schema: SearchSchema> {
         return unique
     }
 
-    /// An id that is already indexed under another kind is a collision across kinds.
+    /// An id that is already indexed under another kind is a collision across kinds. Every
+    /// batch is checked: one lookup per document, against ids the index already holds.
     private func reportKindCollisions(_ documents: [SearchDocument]) async {
-        guard documents.count <= 512 else { return }
         let stored: [String?]
         switch storage {
         case .indexed(let index): stored = await index.rawKinds(of: documents.map(\.id))

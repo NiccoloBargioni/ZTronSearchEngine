@@ -46,6 +46,9 @@ let package = Package(
             dependencies: [
                 "ZTronSearchEngineMLX",
                 .product(name: "ZTronSearchEngine", package: "ZTronSearchEngine"),
+                // The chat golden set, its harness and the golden corpus, for the grounded-answers
+                // measurement of specification section 15.6 against the real model.
+                .product(name: "ZTronSearchFixtures", package: "ZTronSearchEngine"),
                 .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
                 .product(name: "Hub", package: "swift-transformers"),
             ]

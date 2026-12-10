@@ -76,6 +76,7 @@ final class ParityMatrixUITests: XCTestCase {
                             )
                         }
                         guard let current = remote else { continue }
+                        if input == .hardware { current.absorbHardwareKeyboardAnnouncement() }
                         let summary = try current.run(cell, options: options)
                         ran += 1
                         if summary.status == .fail {

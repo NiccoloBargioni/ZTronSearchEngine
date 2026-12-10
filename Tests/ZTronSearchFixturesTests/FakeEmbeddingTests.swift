@@ -20,11 +20,15 @@ final class FakeEmbeddingTests: XCTestCase {
         XCTAssertEqual(FakeEmbeddingProvider(dimensions: 384).dimensions, 384)
         XCTAssertEqual(FakeEmbeddingProvider(dimensions: 10_000).dimensions, 384, "the specification caps the space at 384 dimensions")
         XCTAssertEqual(FakeEmbeddingProvider(dimensions: 1).dimensions, 8)
+        XCTAssertEqual(FakeEmbeddingProvider(dimensions: 100).dimensions, 96, "rounded down to a multiple of 16 so no two concepts coincide or oppose (D222)")
+        XCTAssertEqual(FakeEmbeddingProvider(dimensions: 15).dimensions, 8, "below 16 the space is the 8-dimensional minimum")
         XCTAssertNotEqual(FakeEmbeddingProvider(dimensions: 128).modelID, provider.modelID)
         XCTAssertFalse(provider.recognizesPartialWords)
 
-        for dimensions in [8, 64, 100, 128, 384] {
-            let sized = FakeEmbeddingProvider(dimensions: dimensions)
+        for requested in [8, 64, 100, 128, 384] {
+            let sized = FakeEmbeddingProvider(dimensions: requested)
+            // What the provider settled on (100 becomes 96), which every vector must honour.
+            let dimensions = sized.dimensions
             for text in ["Frozen Harbor Route", "porto ghiacciato", "凍った港のルート", "zzz qqq", "", "   ", "12 34", "!?"] {
                 let vector = sized.vector(for: text)
                 XCTAssertEqual(vector.count, dimensions)

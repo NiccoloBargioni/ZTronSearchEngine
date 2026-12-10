@@ -94,7 +94,7 @@ extension SearchService {
             }
         }
         let hasDatabase = !databaseSources.isEmpty
-        let items = lastOccurrences(context.memoryItems)
+        let items = lastOccurrences(context.memoryItems, reporter: reporter)
         let wantsIndex: Bool
         switch context.strategy {
         case .scan: wantsIndex = false
@@ -130,6 +130,7 @@ extension SearchService {
            let data = try? FileIO.map(indexFileURL(in: directory, contextID: context.id)),
            let segment = try? IndexSegment(data: data),
            (try? LexicalIndex.validate(segment, expecting: metadata)) != nil {
+            reportUnknownFilterRecords(segment.filters, reporter: reporter)
             setup.storage = .indexed(LexicalIndex(segment: segment, metadata: metadata))
             var embeddings: [SearchableID: [Float]] = [:]
             if semantic != nil {
@@ -175,27 +176,26 @@ extension SearchService {
         )
     }
 
-    /// A cheap identity of the memory items: ids, kinds, the size of their text and title, and
-    /// their modification dates. Edits that keep all of them need an explicit ``refresh()``.
-    /// The order of the items does not matter: a host may hand the same items in another order.
+    /// The identity of the memory items a persisted index file is checked against at the next
+    /// launch: a stable 64-bit digest of everything the projection reads from an item (id, kind,
+    /// text, title, keywords, caption, recognized text, language, every localization and every
+    /// filter record, and `updatedAt`), combined over the items so that their order does not
+    /// matter: a host may hand the same items in another order. Nothing in it is seeded per
+    /// process, so a file written by one launch validates against the same items in the next;
+    /// any edit the projection would see yields another fingerprint and a rebuild.
     static func fingerprint(of items: [AnySearchable<Schema.Kind>]) -> String {
-        var sum: UInt64 = 0
-        var mixed: UInt64 = 0
-        for item in items {
-            var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-            func mix(_ value: UInt64) {
-                hash ^= value
-                hash = hash &* 0x0000_0100_0000_01B3
-            }
-            mix(fnv1a(item.searchID.rawValue))
-            mix(fnv1a(item.searchKind.rawValue))
-            mix(UInt64(item.searchText.utf8.count))
-            if let title = (item.base as? any TitledSearchable)?.searchTitle { mix(UInt64(title.utf8.count)) }
-            if let date = (item.base as? any TemporalSearchable)?.updatedAt { mix(date.timeIntervalSinceReferenceDate.bitPattern) }
-            sum = sum &+ hash
-            mixed ^= hash &* 0x9E37_79B9_7F4A_7C15
+        let combined = ContentDigest.combine(items)
+        return String(items.count, radix: 16) + "-" + String(combined.sum, radix: 16) + "-" + String(combined.mixed, radix: 16)
+    }
+
+    /// Filter records of a persisted index that this build's `Schema.Filter` does not know
+    /// (section 4.1): each is logged once, under ``SearchDiagnostic/persistedIndexID``. A typed
+    /// query never produces such a record, so none of them matches; only the raw escape hatch of
+    /// a schema could, by equality on the record.
+    static func reportUnknownFilterRecords(_ records: [FilterRecord], reporter: DiagnosticReporter) {
+        for record in records where Schema.Filter(key: record.key, value: record.value) == nil {
+            reporter.report(.unknownFilter(id: SearchDiagnostic.persistedIndexID, record: record))
         }
-        return String(items.count, radix: 16) + "-" + String(sum, radix: 16) + "-" + String(mixed, radix: 16)
     }
 
     /// The file of an indexed context: keyed by its id and `projectionVersion`.
@@ -224,6 +224,8 @@ extension SearchService {
     }
 
     /// An `.automatic` context that outgrew the scan threshold moves to the indexed strategy.
+    /// The caller holds the mutation gate, so no document changes between the snapshot the
+    /// index is built from and the swap.
     func rebalanceStrategy() async {
         guard strategy == .automatic, case .scan(let engine) = storage, engine.count > configuration.scanThreshold else { return }
         let index = LexicalIndex()
@@ -231,7 +233,7 @@ extension SearchService {
             with: engine.documents,
             metadata: Self.indexMetadata(languages: languages, semantic: semantic, fingerprint: "")
         )
-        guard case .scan(let current) = storage, current.count == engine.count else { return }
+        guard case .scan = storage else { return }
         storage = .indexed(index)
         await upsertVectors(scanEmbeddings)
     }
@@ -239,11 +241,17 @@ extension SearchService {
     private func replaceMemory(_ items: [AnySearchable<Schema.Kind>]) async {
         startObservers()
         let previous = Set(memoryPositions.keys)
-        memoryItems = Self.lastOccurrences(items)
+        memoryItems = Self.lastOccurrences(items, reporter: reporter)
         memoryPositions = Self.positions(of: memoryItems)
-        let projection = await project(memoryItems, languages: languages)
-        let current = Set(projection.documents.map(\.id))
-        let removed = Array(previous.subtracting(current))
+        let removed = Array(previous.subtracting(memoryPositions.keys))
+        journal(.replace(memoryItems, removed: removed))
+        var projected = languages
+        var projection = await project(memoryItems, languages: projected)
+        await acquireMutationGate()
+        if projected != languages {
+            projected = languages
+            projection = await project(memoryItems, languages: projected)
+        }
         if databaseSources.isEmpty {
             scanEmbeddings = projection.embeddings
             await install(projection.documents, languages: languages)
@@ -253,6 +261,7 @@ extension SearchService {
             await mutateDocuments(upserting: projection.documents, removing: removed)
             await rebalanceStrategy()
         }
+        mutationGate.release()
         if !removed.isEmpty { await semantic?.remove(removed) }
         await upsertVectors(projection.embeddings)
         schedulePersist()
@@ -348,8 +357,11 @@ extension SearchService {
         sourceRevision &+= 1
         let revision = sourceRevision
 
-        if adoptingPersistedIndex, await adoptPersistedIndex(languages: target) {
-            return
+        if adoptingPersistedIndex {
+            // The persisted index answers queries from here on; the sources are still read below,
+            // and what differs from the index is upserted or removed (section 9.2, rule 4). A
+            // persisted index is a starting point, never a substitute for the rows.
+            _ = await adoptPersistedIndex(languages: target)
         }
 
         // The narrow scope needs an index to patch and the previous rows of every table.
@@ -359,6 +371,10 @@ extension SearchService {
             narrow = tables.count == tableCount && tables.allSatisfy(\.isKnown)
         }
 
+        // From the snapshot of the memory items to the swap, mutations are applied to the live
+        // storage and journaled; they are replayed onto what is read here before the swap.
+        rebuildJournal = []
+        defer { rebuildJournal = nil }
         let memory = await project(narrow ? await localizedMemoryItems() : memoryItems, languages: target)
         guard revision == sourceRevision else { return }
         var documents = memory.documents
@@ -402,12 +418,24 @@ extension SearchService {
             }
         }
 
+        // The swap. The gate keeps every mutation out between the replay and the install, and
+        // the journal is closed under it, so a mutation is either replayed here or applied to
+        // the installed result, never lost in between.
+        await acquireMutationGate()
+        defer { mutationGate.release() }
+        var embeddings = memory.embeddings
+        let journal = rebuildJournal ?? []
+        rebuildJournal = nil
+        if !journal.isEmpty {
+            await replay(journal, onto: &documents, removals: &removals, embeddings: &embeddings, languages: target)
+        }
+
         if narrow, case .indexed(let index) = storage {
             let metadata = Self.indexMetadata(languages: target, semantic: semantic, fingerprint: await contentFingerprint())
             guard revision == sourceRevision else { return }
             await index.mutate(upserting: documents, removing: removals, metadata: metadata)
         } else {
-            scanEmbeddings = memory.embeddings
+            scanEmbeddings = embeddings
             await install(documents, languages: target)
         }
         guard revision == sourceRevision else { return }
@@ -415,6 +443,55 @@ extension SearchService {
         languages = target
         await upsertVectors(memory.embeddings)
         await persistIndex()
+    }
+
+    /// Applies the mutations that landed while a rebuild read its sources to the document set
+    /// it read, in order: the last state of each id wins, journaled items are projected under
+    /// the rebuild's languages, and the embeddings follow the documents.
+    private func replay(
+        _ journal: [JournalEntry],
+        onto documents: inout [SearchDocument],
+        removals: inout [SearchableID],
+        embeddings: inout [SearchableID: [Float]],
+        languages target: ResolvedLanguages
+    ) async {
+        var upserts: [SearchableID: AnySearchable<Schema.Kind>] = [:]
+        var order: [SearchableID] = []
+        var removed = Set<SearchableID>()
+        func upsert(_ items: [AnySearchable<Schema.Kind>]) {
+            for item in items {
+                let id = item.searchID
+                removed.remove(id)
+                if upserts.updateValue(item, forKey: id) == nil { order.append(id) }
+            }
+        }
+        func remove(_ ids: [SearchableID]) {
+            for id in ids {
+                upserts[id] = nil
+                removed.insert(id)
+            }
+        }
+        for entry in journal {
+            switch entry {
+            case .upsert(let items):
+                upsert(items)
+            case .remove(let ids):
+                remove(ids)
+            case .replace(let items, let dropped):
+                remove(dropped)
+                upsert(items)
+            }
+        }
+        let touched = removed.union(upserts.keys)
+        documents.removeAll { touched.contains($0.id) }
+        removals.removeAll { upserts[$0] != nil }
+        removals.append(contentsOf: removed)
+        for id in removed { embeddings[id] = nil }
+        let items = order.compactMap { upserts[$0] }
+        guard !items.isEmpty else { return }
+        let projection = await project(items, languages: target)
+        documents.append(contentsOf: projection.documents)
+        embeddings.merge(projection.embeddings) { _, new in new }
     }
 
     private func markReady() {
@@ -440,6 +517,10 @@ extension SearchService {
     ) async throws -> [ReadRow] {
         let rowProjector = SearchRowProjector<Schema>(source: table, languages: languages, resolver: localizedStrings, reporter: reporter)
         let reporter = reporter
+        if localizedStrings == nil, table.fields.contains(where: \.isKeyed) {
+            // Section 9.2: `localizedStrings` is required when any field is a localized key.
+            reporter.report(.missingLocalizedStringResolver(table: table.name))
+        }
         var result: [ReadRow] = []
         try await SearchRowReader.forEachPage(of: table, on: connection, pageSize: configuration.databasePageSize, rowIDs: rowIDs) { rows, layout in
             var session = SearchRowProjector<Schema>.Session()
@@ -615,7 +696,10 @@ extension SearchService {
                 // An id that moved to another row is upserted, not removed.
                 let upserted = Set(rows.map(\.document.id))
                 removals.removeAll { upserted.contains($0) }
+                await acquireMutationGate()
                 await mutateDocuments(upserting: rows.map(\.document), removing: removals)
+                await rebalanceStrategy()
+                mutationGate.release()
                 if !removals.isEmpty { await semantic?.remove(removals) }
             } catch is CancellationError {
                 return
@@ -623,7 +707,6 @@ extension SearchService {
                 reporter.report(.databaseFailure(table: table.name, message: String(describing: error)))
             }
         }
-        await rebalanceStrategy()
         schedulePersist()
     }
 
@@ -634,7 +717,13 @@ extension SearchService {
     func schedulePersist() {
         guard case .indexed(let index) = storage else { return }
         let persists: Bool
-        if case .inMemory = indexStorage { persists = false } else { persists = contextID != .default }
+        switch indexStorage {
+        case .inMemory: persists = false
+        // A file is keyed by the context id, so only a named context has one.
+        case .files: persists = contextID != .default
+        // The table prefix names the index tables; the context id plays no part.
+        case .database: persists = true
+        }
         persistTask?.cancel()
         persistTask = Task { [weak self] in
             do {
@@ -660,8 +749,12 @@ extension SearchService {
                 guard contextID != .default else { return }
                 try await index.save(to: Self.indexFileURL(in: directory, contextID: contextID))
             case .database(let prefix):
-                guard let connection = databaseSources.first?.connection, let segment = await index.compactedSegment() else { return }
+                guard let connection = databaseSources.first?.connection else { return }
+                // Nothing is written when the tables already hold this state of the index.
+                let revision = await index.revision
+                guard revision != databasePersistedRevision, let segment = await index.compactedSegment() else { return }
                 try await DatabaseIndexStore(prefix: prefix).save(segment, on: connection)
+                databasePersistedRevision = revision
             }
         } catch {
             reporter.report(.persistenceFailed(message: String(describing: error)))
@@ -669,7 +762,8 @@ extension SearchService {
     }
 
     /// Starts from the index a previous run persisted, when it was written for the same
-    /// languages and model. The rows are then not read at all until something changes.
+    /// languages and model, so queries are answered at once; the caller then reads every source
+    /// and reconciles the index with what the sources hold now.
     private func adoptPersistedIndex(languages target: ResolvedLanguages) async -> Bool {
         guard strategy != .scan else { return false }
         let expected = Self.indexMetadata(languages: target, semantic: semantic, fingerprint: "")
@@ -694,11 +788,183 @@ extension SearchService {
         // A persisted index only stands in for an indexed context.
         let adoptedCount = await index.count
         guard strategy == .indexed || adoptedCount > configuration.scanThreshold else { return false }
+        if case .database = indexStorage { databasePersistedRevision = await index.revision }
+        Self.reportUnknownFilterRecords(await index.storedFilterRecords(), reporter: reporter)
         storage = .indexed(index)
         languages = target
         tables = databaseSources.enumerated().flatMap { sourceIndex, source in
             source.tables.indices.map { TableState(source: sourceIndex, table: $0) }
         }
         return true
+    }
+}
+
+/// A stable 64-bit digest of what the projection reads from an item. FNV-1a over the UTF-8
+/// bytes, every field introduced by a tag byte and its length so that fields cannot run into
+/// one another, finished with a 64-bit mixer. Never `Hasher`, which is seeded per process.
+enum ContentDigest {
+    private static let offset: UInt64 = 0xcbf2_9ce4_8422_2325
+    private static let prime: UInt64 = 0x0000_0100_0000_01B3
+
+    @inline(__always)
+    private static func mix(_ hash: inout UInt64, _ byte: UInt8) {
+        hash ^= UInt64(byte)
+        hash = hash &* prime
+    }
+
+    @inline(__always)
+    private static func mix(_ hash: inout UInt64, _ value: UInt64) {
+        var value = value
+        for _ in 0..<8 {
+            mix(&hash, UInt8(truncatingIfNeeded: value))
+            value >>= 8
+        }
+    }
+
+    private static func add(_ hash: inout UInt64, tag: UInt8, _ string: String) {
+        mix(&hash, tag)
+        var copy = string
+        copy.withUTF8 { bytes in
+            mix(&hash, UInt64(bytes.count))
+            for byte in bytes { mix(&hash, byte) }
+        }
+    }
+
+    private static func add(_ hash: inout UInt64, tag: UInt8, _ strings: [String]) {
+        mix(&hash, tag)
+        mix(&hash, UInt64(strings.count))
+        for string in strings { add(&hash, tag: tag, string) }
+    }
+
+    /// SplitMix64's finalizer: spreads the FNV state over all 64 bits.
+    static func finalize(_ value: UInt64) -> UInt64 {
+        var z = value
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+
+    /// The order-independent combination of every item's digest: a sum and an xor of re-mixed
+    /// values. Items are digested in parallel chunks when there are many; the combination is
+    /// the same whichever order the chunks finish in, and the fingerprint sits on the
+    /// synchronous `init(context:)` path, where every core counts towards the cold-start budget.
+    struct Combined: Sendable {
+        var sum: UInt64 = 0
+        var mixed: UInt64 = 0
+
+        mutating func add(_ hash: UInt64) {
+            sum = sum &+ hash
+            mixed ^= ContentDigest.finalize(hash ^ 0x9E37_79B9_7F4A_7C15)
+        }
+
+        mutating func add(_ other: Combined) {
+            sum = sum &+ other.sum
+            mixed ^= other.mixed
+        }
+    }
+
+    /// Below this many items the digest runs on the calling thread alone.
+    static let parallelThreshold = 8_192
+
+    static func combine<Kind: SearchItemKind>(_ items: [AnySearchable<Kind>]) -> Combined {
+        guard items.count >= parallelThreshold else { return digest(items, 0..<items.count) }
+        // One worker per core, each over its own slice. The caller's thread waits for them and
+        // then reads their results: the group's wait orders every read after the worker's write,
+        // and no closure crosses a concurrency boundary, so nothing unchecked is involved. The
+        // caller would have spent the same time digesting alone.
+        let workers = max(2, min(ProcessInfo.processInfo.activeProcessorCount, items.count / (parallelThreshold / 2)))
+        let chunkSize = (items.count + workers - 1) / workers
+        let group = DispatchGroup()
+        var threads: [DigestWorker] = []
+        for chunk in 0..<workers {
+            let start = chunk * chunkSize
+            let end = min(items.count, start + chunkSize)
+            guard start < end else { break }
+            let worker = DigestWorker(group: group) { digest(items, start..<end) }
+            group.enter()
+            worker.start()
+            threads.append(worker)
+        }
+        group.wait()
+        var combined = Combined()
+        for worker in threads { combined.add(worker.result) }
+        return combined
+    }
+
+    static func digest<Kind: SearchItemKind>(_ items: [AnySearchable<Kind>], _ range: Range<Int>) -> Combined {
+        var combined = Combined()
+        for index in range { combined.add(ContentDigest.digest(of: items[index])) }
+        return combined
+    }
+
+    /// One slice of the digest on a thread of its own; see ``combine(_:)``.
+    private final class DigestWorker: Thread {
+        private let work: () -> Combined
+        private let group: DispatchGroup
+        private(set) var result = Combined()
+
+        init(group: DispatchGroup, work: @escaping () -> Combined) {
+            self.work = work
+            self.group = group
+            super.init()
+            qualityOfService = .userInitiated
+        }
+
+        override func main() {
+            result = work()
+            group.leave()
+        }
+    }
+
+    static func digest<Kind: SearchItemKind>(of item: AnySearchable<Kind>) -> UInt64 {
+        var hash = offset
+        let base = item.base
+        add(&hash, tag: 1, item.searchID.rawValue)
+        add(&hash, tag: 2, item.searchKind.rawValue)
+        add(&hash, tag: 3, base.searchText)
+        if let titled = base as? any TitledSearchable { add(&hash, tag: 4, titled.searchTitle) }
+        if let keyworded = base as? any KeywordSearchable { add(&hash, tag: 5, keyworded.searchKeywords) }
+        if let captioned = base as? any CaptionedSearchable {
+            if let caption = captioned.searchCaption { add(&hash, tag: 6, caption) }
+            if let text = captioned.searchOCRText { add(&hash, tag: 7, text) }
+        }
+        if let localized = base as? any LocalizedSearchable {
+            if let language = localized.searchLanguage { add(&hash, tag: 8, language) }
+            let localizations = localized.searchLocalizations
+            mix(&hash, UInt8(9))
+            mix(&hash, UInt64(localizations.count))
+            for tag in localizations.keys.sorted() {
+                guard let localization = localizations[tag] else { continue }
+                add(&hash, tag: 10, tag)
+                if let title = localization.title { add(&hash, tag: 11, title) }
+                if let text = localization.text { add(&hash, tag: 12, text) }
+                add(&hash, tag: 13, localization.keywords)
+                if let caption = localization.caption { add(&hash, tag: 14, caption) }
+            }
+        }
+        if let filterable = base as? any FilterableSearchable {
+            let records = filterRecords(of: filterable)
+            mix(&hash, UInt8(15))
+            mix(&hash, UInt64(records.count))
+            for record in records {
+                add(&hash, tag: 16, record.key)
+                add(&hash, tag: 17, record.value)
+            }
+        }
+        if let temporal = base as? any TemporalSearchable {
+            mix(&hash, UInt8(18))
+            mix(&hash, temporal.updatedAt.timeIntervalSinceReferenceDate.bitPattern)
+        }
+        return finalize(hash)
+    }
+
+    /// The item's filter records in a fixed order (a set has none).
+    private static func filterRecords(of item: any FilterableSearchable) -> [FilterRecord] {
+        func open<Item: FilterableSearchable>(_ item: Item) -> [FilterRecord] {
+            var records = item.searchFilters.map { FilterRecord(key: $0.key, value: $0.value) }
+            records.sort { lhs, rhs in lhs.key == rhs.key ? lhs.value < rhs.value : lhs.key < rhs.key }
+            return records
+        }
+        return open(item)
     }
 }

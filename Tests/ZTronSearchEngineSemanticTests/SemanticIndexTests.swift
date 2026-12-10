@@ -644,6 +644,53 @@ final class SemanticIndexTests: XCTestCase {
         }
     }
 
+    /// The sum over `vectors` of the squared distance between each stored (quantized) vector
+    /// and its exact, normalized original.
+    private func reconstructionError(_ index: SemanticIndex, _ vectors: [SearchableID: [Float]]) async throws -> Float {
+        var total: Float = 0
+        for (id, vector) in vectors {
+            let stored = await index.vector(for: id)
+            total += VectorKernels.squaredDistance(try XCTUnwrap(stored, "\(id)"), VectorKernels.normalized(vector) ?? vector)
+        }
+        return total
+    }
+
+    /// The concurrent upserts of `testConcurrentChangesAndSearchesLeaveAConsistentIndex` cross the
+    /// refit threshold (6 + 8 x 60 vectors, threshold 256). Without `exclusively(_:)`'s change
+    /// queue, a `store()` that starts while another is suspended in `index.insert` reads
+    /// `provisionalVectors` before the other has written it back and overwrites it, so the
+    /// provisional sample never reaches the threshold and the set is never refitted: the count
+    /// that test checks is unaffected, the quantization of every vector stays the coarse
+    /// provisional one. Held here: the concurrent index reconstructs its vectors about as well as
+    /// the same upserts made one after another (within 1.5x). Port of the two-lens probe
+    /// `Probe_find_BG3_5`, which read 0.162 against 0.048 under the `sem_no_exclusive` mutation
+    /// (D192).
+    func testD192_concurrentUpsertsAcrossTheRefitThresholdStillRefit() async throws {
+        let batches = (0..<8).map { manyVectors(60, prefix: "batch\($0)") }
+        var all = catalogVectors()
+        for batch in batches { all.merge(batch) { first, _ in first } }
+
+        let sequential = try SemanticIndex(provider: FakeEmbeddingProvider(dimensions: dimensions))
+        try await sequential.upsert(catalogVectors())
+        for batch in batches { try await sequential.upsert(batch) }
+
+        let concurrent = try SemanticIndex(provider: FakeEmbeddingProvider(dimensions: dimensions))
+        try await concurrent.upsert(catalogVectors())
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for batch in batches {
+                group.addTask { try await concurrent.upsert(batch) }
+            }
+            try await group.waitForAll()
+        }
+
+        let count = await concurrent.count
+        XCTAssertEqual(count, 6 + 8 * 60)
+        let reference = try await reconstructionError(sequential, all)
+        let observed = try await reconstructionError(concurrent, all)
+        print("SEMANTIC reconstruction error after the refit threshold: sequential \(reference), concurrent \(observed)")
+        XCTAssertLessThan(observed, reference * 1.5, "the concurrent upserts were never refitted: error \(observed) against \(reference) sequentially")
+    }
+
     // MARK: Boundary
 
     func testItIsInjectedIntoCoreThroughTheSemanticSearchingBoundary() async throws {

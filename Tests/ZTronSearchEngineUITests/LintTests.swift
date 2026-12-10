@@ -10,6 +10,10 @@ final class LintTests: XCTestCase {
         SourceLint.swiftFiles(in: root.appendingPathComponent("Sources").appendingPathComponent(target))
     }
 
+    private func tests(_ target: String) -> [URL] {
+        SourceLint.swiftFiles(in: root.appendingPathComponent("Tests").appendingPathComponent(target))
+    }
+
     private func assertEmpty(_ findings: [SourceLint.Finding], _ message: String, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(findings.isEmpty, "\(message):\n" + findings.map(\.description).joined(separator: "\n"), file: file, line: line)
     }
@@ -73,6 +77,36 @@ final class LintTests: XCTestCase {
             SourceLint.uncheckedConcurrency(in: sources("ZTronSearchEngineSemantic"), allowing: ["HNSWWrapper.swift"]),
             "@unchecked Sendable outside the HNSW wrapper"
         )
+    }
+
+    /// Test code is held to the same rule, with documented exceptions only: the lock-guarded
+    /// recorders that stand in for synchronous boundaries (`RelevanceBlindSignals` in
+    /// `GoldenGates.swift`, `CountingResolver` in the service findings, `CallCounter` and
+    /// `InputRecorder` in the semantic findings; D64). Each of those files is allowed by name, and
+    /// every `@unchecked Sendable` in it must be matched by a doc comment that states the invariant
+    /// behind it. Any other `@unchecked Sendable` or `nonisolated(unsafe)` under Tests/ fails here.
+    func testNoUncheckedSendableInTestCodeBeyondTheOneDocumentedHelper() throws {
+        let documented: Set<String> = ["GoldenGates.swift", "Findings_ServiceContextTests.swift", "Findings_SemanticTests.swift"]
+        var seen: Set<String> = []
+        for target in ["ZTronSearchEngineTests", "ZTronSearchEngineUITests", "ZTronSearchFixturesTests", "ZTronSearchEngineSemanticTests"] {
+            let files = tests(target)
+            XCTAssertGreaterThan(files.count, 2, "\(target) has test files")
+            assertEmpty(
+                SourceLint.uncheckedConcurrency(in: files, allowing: documented),
+                "@unchecked Sendable or nonisolated(unsafe) in test code (\(target))"
+            )
+            for file in files where documented.contains(file.lastPathComponent) {
+                seen.insert(file.lastPathComponent)
+                let text = try String(contentsOf: file, encoding: .utf8)
+                // The invariant statement names `@unchecked Sendable` too, so it is not a declaration.
+                let invariants = text.components(separatedBy: "Invariant behind `@unchecked Sendable`").count - 1
+                let declarations = text.components(separatedBy: "@unchecked Sendable").count - 1 - invariants
+                XCTAssertGreaterThan(declarations, 0, "\(file.lastPathComponent) is allowed but declares nothing unchecked: drop it from the list")
+                XCTAssertEqual(invariants, declarations, "\(file.lastPathComponent): every @unchecked Sendable states the invariant behind it")
+                XCTAssertFalse(text.contains("nonisolated(unsafe)"), "\(file.lastPathComponent): nonisolated(unsafe) has no place in test code")
+            }
+        }
+        XCTAssertEqual(seen, documented, "every allowed file exists")
     }
 
     func testNothingBlocksTheCooperativePool() {
@@ -152,11 +186,15 @@ final class LintTests: XCTestCase {
     }
 
     func testThePackagesOwnScreensAttachTheModelsTheyRead() {
-        // Everything in the repository that builds screens: the parity host and the samples.
-        var files: [URL] = []
-        for directory in ["ParityHost", "Examples"] {
-            files += SourceLint.swiftFiles(in: root.appendingPathComponent(directory))
+        // Everything in the repository that builds screens: the parity host, and the fixture
+        // screens under Tests/LintFixtures, which hold a passing sample next to a failing one
+        // so that this run of the lint is known to be able to fail (C1-s04-ui-06).
+        for directory in ["ParityHost", "Tests/LintFixtures/Passing"] {
+            let files = SourceLint.swiftFiles(in: root.appendingPathComponent(directory))
+            XCTAssertFalse(files.isEmpty, "\(directory) holds no Swift source")
+            assertEmpty(SourceLint.unattachedEnvironmentObjects(in: files), "a screen in \(directory) reads a model that nothing attaches")
         }
-        assertEmpty(SourceLint.unattachedEnvironmentObjects(in: files), "a screen reads a model that nothing attaches")
+        let failing = SourceLint.swiftFiles(in: root.appendingPathComponent("Tests/LintFixtures/Failing"))
+        XCTAssertEqual(SourceLint.unattachedEnvironmentObjects(in: failing).count, 2, "the failing sample must fail the lint")
     }
 }

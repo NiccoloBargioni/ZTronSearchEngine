@@ -17,8 +17,10 @@ import ZTronSearchEngine
 /// - Levels come from a seeded, counter-based generator: the same vectors inserted in the same
 ///   order with the same seed give the same graph and the same results.
 /// - A search checks for task cancellation every 64 node visits (specification section 11,
-///   rule 4, asks for at least every 100). An insertion is never interrupted half-way; bulk
-///   insertions check between vectors.
+///   rule 4, asks for at least every 100). An insertion is never interrupted half-way, so that
+///   no node is left half-linked; a build, and a bulk insertion long enough to be interrupted,
+///   check before every insertion and yield every ``insertionCheckInterval`` of them, so a
+///   search on the actor waits for at most that many insertions.
 /// - The graph is written to a compact file and attached again without rebuilding; its link
 ///   sections are used in place from the memory-mapped file until the first change.
 ///
@@ -37,17 +39,23 @@ public actor HNSWIndex {
     private var store: QuantizedVectorStore
     private var graph: HNSWGraph
     private var workspace: HNSWWorkspace
+    /// Rows linked since the index was created, rolled-back ones included: a diagnostic for tests.
+    private(set) var linkedRowsTotal = 0
 
     // MARK: Creation
 
     /// An empty index for vectors that arrive at runtime.
+    ///
+    /// - Parameter modelFingerprint: The content fingerprint of the model, recorded in the
+    ///   vector file next to its id; 0 when unknown.
     public init(
         modelID: String,
         dimensions: Int,
         quantization: VectorQuantization,
-        configuration: HNSWConfiguration = .default
+        configuration: HNSWConfiguration = .default,
+        modelFingerprint: UInt64 = 0
     ) throws {
-        let store = try QuantizedVectorStore(modelID: modelID, dimensions: dimensions, quantization: quantization)
+        let store = try QuantizedVectorStore(modelID: modelID, dimensions: dimensions, quantization: quantization, modelFingerprint: modelFingerprint)
         self.init(store: store, graph: HNSWGraph(configuration: configuration))
     }
 
@@ -170,8 +178,12 @@ public actor HNSWIndex {
     /// Inserts many vectors.
     ///
     /// Every vector is validated before the first one is inserted, so a vector that does not
-    /// fit the space leaves the index unchanged. The work yields every 128 insertions and stops
-    /// between two insertions when the task is cancelled; what was inserted until then stays.
+    /// fit the space leaves the index unchanged. A batch longer than ``insertionCheckInterval``
+    /// (16) can be interrupted: it checks for cancellation before every insertion, yields every
+    /// 16, and is all or nothing: cancelled, or failed on a damaged graph file, it leaves the
+    /// index exactly as it was before the call. A shorter batch has no interruption point, and
+    /// no checkpoint to pay for. Callers serialize their changes, as ``SemanticIndex`` does: a
+    /// change another caller makes while a batch runs would be undone with it.
     ///
     /// - Returns: How many vectors were added or replaced; repeats of a stored vector do not count.
     @discardableResult
@@ -179,18 +191,37 @@ public actor HNSWIndex {
         for entry in vectors {
             try validate(entry.1)
         }
+        // The store and the graph are values: keeping them costs nothing until a row changes,
+        // and then one copy of the arrays that change, for the duration of the batch. A batch
+        // that cannot be interrupted keeps nothing, so a single incremental upsert never copies.
+        let checkpoint = vectors.count > Self.insertionCheckInterval ? (store: store, graph: graph) : nil
         var changed = 0
-        for (position, entry) in vectors.enumerated() {
-            if position > 0, position % 128 == 0 {
-                await Task.yield()
-                try Task.checkCancellation()
+        do {
+            for (position, entry) in vectors.enumerated() {
+                if checkpoint != nil {
+                    try Task.checkCancellation()
+                    if position > 0, position % Self.insertionCheckInterval == 0 {
+                        await Task.yield()
+                    }
+                }
+                if try insert(entry.0, vector: entry.1) {
+                    changed += 1
+                }
             }
-            if try insert(entry.0, vector: entry.1) {
-                changed += 1
+        } catch {
+            if let checkpoint {
+                store = checkpoint.store
+                graph = checkpoint.graph
             }
+            throw error
         }
         return changed
     }
+
+    /// Bulk insertions and builds yield every this many rows, and a batch longer than this can
+    /// be interrupted. Sixteen insertions take about 16 ms on the reference device: the most a
+    /// search on the actor waits.
+    public static let insertionCheckInterval = 16
 
     /// Removes the vector of `id`. Its node is tombstoned.
     ///
@@ -219,8 +250,11 @@ public actor HNSWIndex {
     ///
     /// - Parameters:
     ///   - query: A vector of ``dimensions`` finite values.
-    ///   - limit: Results wanted; 50 by default (specification section 10).
-    ///   - efSearch: Candidates to examine; `nil` uses the configured breadth. Never fewer than `limit`.
+    ///   - limit: Results wanted; 50 by default (specification section 10). A limit beyond
+    ///     the vectors stored, or beyond ``HNSWConfiguration/maximumSearchBreadth``, returns
+    ///     that many instead; it never widens the search past either.
+    ///   - efSearch: Candidates to examine; `nil` uses the configured breadth. Never fewer than
+    ///     `limit`, never more than ``HNSWConfiguration/maximumSearchBreadth``.
     /// - Throws: `CancellationError` when the task is cancelled,
     ///   ``SemanticError/dimensionMismatch(expected:found:)`` or
     ///   ``SemanticError/invalidVector(_:)`` for a query that does not fit the space.
@@ -231,7 +265,7 @@ public actor HNSWIndex {
     ) throws -> [SemanticMatch] {
         try Task.checkCancellation()
         try validate(query)
-        let breadth = min(max(1, efSearch ?? graph.configuration.efSearch), 4_096)
+        let breadth = min(max(1, efSearch ?? graph.configuration.efSearch), HNSWConfiguration.maximumSearchBreadth)
         let hits = try store.withRows { rows in
             try query.withUnsafeBufferPointer { values in
                 try graph.search(
@@ -279,10 +313,23 @@ public actor HNSWIndex {
         try await FileAccess.write(links, to: graphURL)
     }
 
-    /// A new index over the same vectors without tombstones: the store is compacted and the
-    /// graph rebuilt. Worth it once ``tombstoneCount`` is a sizeable share of ``nodeCount``.
-    public func compacted(configuration: HNSWConfiguration? = nil) async throws -> HNSWIndex {
-        try await HNSWIndex.build(over: store.compacted(), configuration: configuration ?? graph.configuration)
+    /// A new index over the same vectors without tombstones: the store is compacted, its
+    /// quantization refitted when the data allows (``QuantizedVectorStore/compacted(refitting:)``),
+    /// and the graph rebuilt. Worth it once ``tombstoneCount`` is a sizeable share of
+    /// ``nodeCount``.
+    ///
+    /// - Parameters:
+    ///   - minimumSampleCount: Live rows, and `vectors`, needed for the refit.
+    ///   - vectors: Raw vectors about to be inserted, taken into the refit
+    ///     (``QuantizedVectorStore/compacted(refitting:observing:)``).
+    public func compacted(
+        configuration: HNSWConfiguration? = nil,
+        refitting minimumSampleCount: Int = VectorQuantization.defaultMinimumSampleCount,
+        observing vectors: [[Float]] = []
+    ) async throws -> HNSWIndex {
+        try await HNSWIndex.build(
+            over: store.compacted(refitting: minimumSampleCount, observing: vectors), configuration: configuration ?? graph.configuration
+        )
     }
 
     // MARK: Internals
@@ -308,6 +355,7 @@ public actor HNSWIndex {
     /// already tombstoned is linked too, as a tombstoned node.
     private func linkNextRow() throws {
         let node = graph.nodeCount
+        linkedRowsTotal += 1
         try store.withRows { rows in
             try graph.insert(rows: rows, quantization: quantization, workspace: &workspace)
         }
@@ -323,13 +371,14 @@ public actor HNSWIndex {
         }
     }
 
-    /// Links the rows of a store the index was just created over, yielding regularly.
+    /// Links the rows of a store the index was just created over, yielding regularly. The index
+    /// is discarded when this throws, so cancellation is honoured before every row.
     private func linkPendingRows() async throws {
         graph.reserveCapacity(nodes: store.count)
         while graph.nodeCount < store.count {
-            if graph.nodeCount > 0, graph.nodeCount % 128 == 0 {
+            try Task.checkCancellation()
+            if graph.nodeCount > 0, graph.nodeCount % Self.insertionCheckInterval == 0 {
                 await Task.yield()
-                try Task.checkCancellation()
             }
             try linkNextRow()
         }
@@ -352,4 +401,8 @@ public actor HNSWIndex {
     func level(ofRow node: Int) -> Int {
         graph.level(of: node)
     }
+
+    /// Heap entries the workspace holds, for tests: scratch memory grows with the index and
+    /// the search breadth, never with the limit a caller asks for.
+    var scratchEntryCapacity: Int { workspace.entryCapacity }
 }

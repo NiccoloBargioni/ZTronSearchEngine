@@ -17,10 +17,14 @@ public struct FieldSetup: Codable, Hashable, Sendable {
     public var tokenSuffix: String?
     /// `allowsDeletingTokens` / `.tokenDeletion`.
     public var allowsDeletingTokens = true
+    /// Labels of the tokens whose deletion the host vetoes: `.onTokenDelete` on the clone. UIKit
+    /// has no per-token veto (section 12.3), so the reference turns `allowsDeletingTokens` off
+    /// when every token of the setup is vetoed; a script vetoes all of its tokens or none.
+    public var vetoedTokens: [String] = []
 
     public init(
         prompt: String = "Search", text: String = "", tokens: [ParityTokenSpec] = [], cancelButton: Bool = false,
-        tokenSuffix: String? = nil, allowsDeletingTokens: Bool = true
+        tokenSuffix: String? = nil, allowsDeletingTokens: Bool = true, vetoedTokens: [String] = []
     ) {
         self.prompt = prompt
         self.text = text
@@ -28,6 +32,14 @@ public struct FieldSetup: Codable, Hashable, Sendable {
         self.cancelButton = cancelButton
         self.tokenSuffix = tokenSuffix
         self.allowsDeletingTokens = allowsDeletingTokens
+        self.vetoedTokens = vetoedTokens
+    }
+
+    /// What the reference's `allowsDeletingTokens` is set to: off when deletion is off, or when
+    /// the host vetoes every token (UIKit's only way to say so).
+    public var referenceAllowsDeletingTokens: Bool {
+        guard allowsDeletingTokens else { return false }
+        return tokens.isEmpty || !tokens.allSatisfy { vetoedTokens.contains($0.label) }
     }
 
     /// The label of the token `typed` turns into, if the rule applies.

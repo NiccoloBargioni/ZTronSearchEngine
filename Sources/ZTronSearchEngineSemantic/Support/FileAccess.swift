@@ -59,6 +59,41 @@ enum FileAccess {
         return total
     }
 
+    /// A fingerprint of a file's content or, for a directory, of every regular file under it:
+    /// relative path, size and bytes, in path order. Walks and reads synchronously, memory-mapped,
+    /// so only for callers that already run off the cooperative pool. Never 0.
+    static func contentFingerprintBlocking(of url: URL) throws -> UInt64 {
+        let manager = FileManager.default
+        var isDirectory: ObjCBool = false
+        guard manager.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
+            throw SemanticError.io("\(url.lastPathComponent) does not exist")
+        }
+        var paths: [String] = []
+        if isDirectory.boolValue {
+            guard let enumerator = manager.enumerator(atPath: url.path) else {
+                throw SemanticError.io("cannot list \(url.lastPathComponent)")
+            }
+            while let relative = enumerator.nextObject() as? String {
+                var childIsDirectory: ObjCBool = false
+                let path = url.appendingPathComponent(relative).path
+                if manager.fileExists(atPath: path, isDirectory: &childIsDirectory), !childIsDirectory.boolValue {
+                    paths.append(relative)
+                }
+            }
+            paths.sort()
+        } else {
+            paths.append("")
+        }
+        var state = Fingerprint.mix(0x6D6F_6465_6C66_7072 ^ UInt64(paths.count))
+        for relative in paths {
+            let file = relative.isEmpty ? url : url.appendingPathComponent(relative)
+            let data = try map(file)
+            let content = data.withUnsafeBytes { Fingerprint.hash($0, seed: UInt64(data.count)) }
+            state = Fingerprint.mix(state ^ Fingerprint.hash(relative, seed: 0x7061_7468) ^ content)
+        }
+        return state == 0 ? 1 : state
+    }
+
     private static func fileSize(atPath path: String) throws -> Int64 {
         do {
             let attributes = try FileManager.default.attributesOfItem(atPath: path)

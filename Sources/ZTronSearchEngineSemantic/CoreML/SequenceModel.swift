@@ -89,6 +89,15 @@ struct SequenceModelLoader: Sendable {
     var model: @Sendable (
         _ modelURL: URL, _ computeUnits: ModelComputeUnits, _ features: ModelFeatureNames, _ sequenceLength: Int, _ role: Role
     ) throws -> any SequenceModelRunning
+    /// The resident memory of the process, read before and after a load to measure what the
+    /// model takes once loaded (specification section 15.2).
+    var residentFootprint: @Sendable () -> Int64 = { ProcessMemory.physicalFootprint() }
+    /// A fingerprint of the model's files (``EmbeddingProvider/modelFingerprint()``); `nil` for
+    /// a model that is not on disk, which has nothing to fingerprint and will not load either.
+    var fingerprint: @Sendable (_ modelURL: URL) throws -> UInt64? = { modelURL in
+        guard FileManager.default.fileExists(atPath: modelURL.path) else { return nil }
+        return try FileAccess.contentFingerprintBlocking(of: modelURL)
+    }
 
     /// Core ML, and the tokenizer files next to the compiled model.
     static let coreML = SequenceModelLoader(

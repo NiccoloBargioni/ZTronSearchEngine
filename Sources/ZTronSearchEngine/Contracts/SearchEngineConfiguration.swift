@@ -6,7 +6,9 @@ public enum SecondaryLanguages: Sendable, Hashable {
     case preferredLanguages
     /// Every language an item is localized in.
     case all
-    /// No secondary language. The base surface is still indexed when a localization shadows it.
+    /// No secondary language: `localizedAlt` stays empty. A base surface that a localization
+    /// shadows is only a fallback (section 5); it is indexed when a secondary language is the
+    /// base language, or under `.all`.
     case none
     /// An explicit list of BCP 47 tags, for hosts and tests that need a fixed set.
     case explicit([String])
@@ -22,22 +24,37 @@ public enum RerankingMode: Sendable, Hashable {
     case off
 }
 
-/// The bounded-work limits of specification section 10.
+/// The bounded-work limits of specification section 10. Every limit keeps its floor whatever is
+/// assigned to it: the clamps of the initializer hold on every path.
 public struct SearchLimits: Sendable, Hashable {
-    /// At most this many lexical candidates are scored.
-    public var lexicalCandidates: Int
-    /// Fuzzy correction candidates per token.
-    public var fuzzyCandidatesPerToken: Int
-    /// Vocabulary terms the final token may expand to.
-    public var prefixExpansions: Int
-    /// Neighbours the semantic channel brings into fusion. A query with hard constraints asks
-    /// the index for four times as many (200 at most), because the constraints are applied to
-    /// what comes back; the list fused is still this long at most.
-    public var semanticNeighbours: Int
-    /// Entries each channel may bring into fusion (3 channels x 200 = 600 entries).
-    public var fusionEntriesPerChannel: Int
-    /// Hits kept for paging.
-    public var retainedHits: Int
+    /// At most this many lexical candidates are scored; at least 1.
+    public var lexicalCandidates: Int {
+        didSet { lexicalCandidates = max(1, lexicalCandidates) }
+    }
+    /// Fuzzy correction candidates per token; 0 switches the fuzzy channel off.
+    public var fuzzyCandidatesPerToken: Int {
+        didSet { fuzzyCandidatesPerToken = max(0, fuzzyCandidatesPerToken) }
+    }
+    /// Vocabulary terms the final token may expand to; at least 1.
+    public var prefixExpansions: Int {
+        didSet { prefixExpansions = max(1, prefixExpansions) }
+    }
+    /// Neighbours the semantic channel brings into fusion; at least 1. The neighbour search
+    /// cannot see the hard constraints, so when fewer than this many of a constrained query's
+    /// neighbours satisfy them, the index is asked again for four times as many, up to 16 times
+    /// this value; a query without constraints never asks for more than this, and the list fused
+    /// is still this long at most.
+    public var semanticNeighbours: Int {
+        didSet { semanticNeighbours = max(1, semanticNeighbours) }
+    }
+    /// Entries each channel may bring into fusion (3 channels x 200 = 600 entries); at least 1.
+    public var fusionEntriesPerChannel: Int {
+        didSet { fusionEntriesPerChannel = max(1, fusionEntriesPerChannel) }
+    }
+    /// Hits kept for paging; at least 1.
+    public var retainedHits: Int {
+        didSet { retainedHits = max(1, retainedHits) }
+    }
 
     public init(
         lexicalCandidates: Int = 2_000,
@@ -63,7 +80,9 @@ public struct SearchLimits: Sendable, Hashable {
 public enum SearchDiagnostic: Sendable, Hashable {
     /// A document's stored kind is unknown to the running build; the document was dropped.
     case unknownKind(id: SearchableID, rawKind: String)
-    /// A stored filter record is unknown to the running build; the record was ignored.
+    /// A stored filter record is unknown to the running build; the record was ignored. Reported
+    /// at projection for the item that carries it, and once per distinct record when a persisted
+    /// index is adopted, with ``persistedIndexID`` as the id.
     case unknownFilter(id: SearchableID, record: FilterRecord)
     /// Programmer error: an item's `Filter` type differs from the schema's; its filters were dropped.
     case filterTypeMismatch(id: SearchableID, itemFilter: String, schemaFilter: String)
@@ -71,6 +90,10 @@ public enum SearchDiagnostic: Sendable, Hashable {
     case duplicateID(id: SearchableID)
     /// A localization key resolved to nothing; the field indexed nothing.
     case unresolvedLocalizationKey(key: String, table: String?, language: String)
+    /// Programmer error: a table declares a field as a localization key but the context has no
+    /// `localizedStrings` resolver (section 9.2: required when any field is a localized key).
+    /// Its keyed fields index nothing; its literal fields are indexed.
+    case missingLocalizedStringResolver(table: String)
     /// A persisted index was discarded and will be rebuilt.
     case indexDiscarded(reason: String)
     /// A channel was skipped for one snapshot.
@@ -92,10 +115,14 @@ public enum SearchDiagnostic: Sendable, Hashable {
     /// missed: call `refresh()` once the writes settle.
     case sourceChangedWhileReading(table: String)
 
+    /// The `id` of an ``unknownFilter(id:record:)`` found in a persisted index rather than on
+    /// one item.
+    public static let persistedIndexID = SearchableID("<persisted index>")
+
     /// `true` for the conditions the specification calls programmer errors (debug assertions).
     public var isProgrammerError: Bool {
         switch self {
-        case .filterTypeMismatch, .duplicateID: return true
+        case .filterTypeMismatch, .duplicateID, .missingLocalizedStringResolver: return true
         default: return false
         }
     }
@@ -122,24 +149,38 @@ public struct SearchEngineConfiguration: Sendable {
     public var semanticHardCap: TimeInterval
     /// Hard cap on the rerank stage; past it the fused order stands.
     public var rerankHardCap: TimeInterval
-    /// Consecutive breaches after which a channel is disabled for the session.
-    public var breachesBeforeDisable: Int
+    /// Consecutive breaches after which a channel is disabled for the session; at least 1.
+    public var breachesBeforeDisable: Int {
+        didSet { breachesBeforeDisable = max(1, breachesBeforeDisable) }
+    }
     /// Idle time after which the embedding model and the reranker unload.
     public var modelIdleUnload: TimeInterval
 
-    /// Queries shorter than this return an empty final snapshot. A query that carries tokens or
-    /// filters, or a character in a script without word spacing, is never too short.
-    public var minimumQueryLength: Int
-    /// Queries shorter than this skip the semantic and rerank phases.
-    public var minimumSemanticQueryLength: Int
-    /// The longest token must reach this length before the fuzzy channel runs.
-    public var minimumFuzzyTokenLength: Int
+    /// Queries shorter than this return an empty final snapshot; at least 1. A query that
+    /// carries tokens or filters, or a character in a script without word spacing, is never too
+    /// short.
+    public var minimumQueryLength: Int {
+        didSet { minimumQueryLength = max(1, minimumQueryLength) }
+    }
+    /// Queries shorter than this skip the semantic and rerank phases; at least 1.
+    public var minimumSemanticQueryLength: Int {
+        didSet { minimumSemanticQueryLength = max(1, minimumSemanticQueryLength) }
+    }
+    /// The longest token must reach this length before the fuzzy channel runs; at least 1.
+    public var minimumFuzzyTokenLength: Int {
+        didSet { minimumFuzzyTokenLength = max(1, minimumFuzzyTokenLength) }
+    }
 
     public var limits: SearchLimits
-    /// `.automatic` contexts scan up to this many documents and index above.
-    public var scanThreshold: Int
-    /// Rows per page when reading database sources.
-    public var databasePageSize: Int
+    /// `.automatic` contexts scan up to this many documents and index above; at least 0.
+    public var scanThreshold: Int {
+        didSet { scanThreshold = max(0, scanThreshold) }
+    }
+    /// Rows per page when reading database sources; at least 1 (a page of zero rows would
+    /// never advance).
+    public var databasePageSize: Int {
+        didSet { databasePageSize = max(1, databasePageSize) }
+    }
 
     /// Lets `NLLanguageRecognizer` hint the normalization locale for queries of 8 or more
     /// characters. Off by default: recognition costs more than the whole tokenization budget.

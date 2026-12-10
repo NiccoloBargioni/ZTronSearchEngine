@@ -13,11 +13,22 @@ public actor FakeLanguageModel: LocalLanguageModel {
 
     private var reply: [String]
     private var replies: [[String]] = []
+    private var replyPolicy: (@Sendable (GenerationRequest) -> [String])?
+    private var tokenCounter: (@Sendable (String) -> Int)?
     private var tokenDelay: UInt64 = 0
     private var firstTokenDelay: UInt64 = 0
     private var loadDelay: UInt64 = 0
     private var failsLoad = false
     private var failsAfterTokens: Int?
+    private var unloadCancelsGenerations = false
+    private var loadIgnoresCancellation = false
+    private var reportedGeneratedTokens: Int?
+    /// The generations running now, by the id their stream was created with.
+    private var generations: [UUID: Task<Void, Never>] = [:]
+    /// Streams dropped before their generation was launched.
+    private var terminatedEarly: Set<UUID> = []
+    /// Generations an `unload()` interrupted: they end normally with `.finished(.cancelled)`.
+    private var interruptedByUnload: Set<UUID> = []
 
     public private(set) var isLoaded = false
     public private(set) var loadCalls = 0
@@ -29,32 +40,57 @@ public actor FakeLanguageModel: LocalLanguageModel {
     private var active = 0
     public private(set) var maximumConcurrentGenerations = 0
 
-    /// - Parameter contextWindow: tokens the fake accepts per request; tokens are whitespace-separated words.
+    /// - Parameters:
+    ///   - contextWindow: tokens the fake accepts per request; tokens are whitespace-separated words.
+    ///   - templateOverhead: what the fake's "chat template" adds per message and per prompt;
+    ///     the core default unless a test says otherwise.
     public init(
         asset: ModelAsset = FakeModelAssetProvider.sampleAsset,
         contextWindow: Int = 4_096,
         minimumPhysicalMemory: Int64 = 6 * 1024 * 1024 * 1024,
         minimumOS: OperatingSystemVersion = OperatingSystemVersion(majorVersion: 17, minorVersion: 0, patchVersion: 0),
-        reply: [String] = ["Hello", " there", "."]
+        reply: [String] = ["Hello", " there", "."],
+        templateOverhead: ChatTemplateOverhead = .conservative
     ) {
         descriptor = LanguageModelDescriptor(
-            asset: asset, contextWindow: contextWindow, minimumPhysicalMemory: minimumPhysicalMemory, minimumOS: minimumOS
+            asset: asset, contextWindow: contextWindow, minimumPhysicalMemory: minimumPhysicalMemory, minimumOS: minimumOS,
+            templateOverhead: templateOverhead
         )
         self.reply = reply
     }
 
     // MARK: Scripting
 
-    /// The deltas every generation produces, unless a queued reply takes precedence.
+    /// The deltas every generation produces, unless a queued reply or a reply policy takes precedence.
     public func setReply(_ deltas: [String]) { reply = deltas }
 
-    /// Queues one reply per upcoming generation, in order.
+    /// Queues one reply per upcoming generation, in order. Queued replies win over the policy.
     public func queueReplies(_ deltas: [[String]]) { replies.append(contentsOf: deltas) }
+
+    /// Computes the deltas of a generation from its request, for example by reading the sources
+    /// block of the system prompt (``GroundedOracle``). `nil` goes back to the fixed reply.
+    public func setReplyPolicy(_ policy: (@Sendable (GenerationRequest) -> [String])?) { replyPolicy = policy }
+
+    /// Replaces the whitespace-word token count, for example with one token per character to
+    /// stand in for a subword tokenizer on unspaced scripts. `nil` restores the default.
+    public func setTokenCounter(_ counter: (@Sendable (String) -> Int)?) { tokenCounter = counter }
 
     public func setTokenDelay(seconds: Double) { tokenDelay = UInt64(seconds * 1_000_000_000) }
     public func setFirstTokenDelay(seconds: Double) { firstTokenDelay = UInt64(seconds * 1_000_000_000) }
     public func setLoadDelay(seconds: Double) { loadDelay = UInt64(seconds * 1_000_000_000) }
     public func setFailsLoad(_ fails: Bool) { failsLoad = fails }
+    /// Whether `unload()` interrupts the generations in flight, as the MLX runtime does: their
+    /// streams then yield `.usage` and `.finished(.cancelled)` and end normally. Off by default.
+    public func setUnloadCancelsGenerations(_ cancels: Bool) { unloadCancelsGenerations = cancels }
+
+    /// Whether a load runs for its whole delay however the calling task is cancelled, as a
+    /// runtime that cannot abort reading its weights (MLX) does. Off by default: the fake's load
+    /// then honours cancellation through `Task.sleep`.
+    public func setLoadIgnoresCancellation(_ ignores: Bool) { loadIgnoresCancellation = ignores }
+
+    /// The token count `.usage` reports for every generation instead of the number of deltas,
+    /// for a runtime that delivers several tokens in one delta. `nil` restores the count of deltas.
+    public func setReportedGeneratedTokens(_ count: Int?) { reportedGeneratedTokens = count }
     /// A generation throws after this many deltas. `nil` = never.
     public func setFailsAfterTokens(_ count: Int?) { failsAfterTokens = count }
     public func resetRequests() { requests = [] }
@@ -63,7 +99,17 @@ public actor FakeLanguageModel: LocalLanguageModel {
 
     public func load(from directory: URL) async throws {
         loadCalls += 1
-        if loadDelay > 0 { try await Task.sleep(nanoseconds: loadDelay) }
+        if loadDelay > 0 {
+            if loadIgnoresCancellation {
+                // Reading the weights cannot be aborted: wait the delay out in slices.
+                let deadline = DispatchTime.now().uptimeNanoseconds + loadDelay
+                while DispatchTime.now().uptimeNanoseconds < deadline {
+                    try? await Task.sleep(nanoseconds: 5_000_000)
+                }
+            } else {
+                try await Task.sleep(nanoseconds: loadDelay)
+            }
+        }
         if failsLoad { throw Failure("load failed") }
         loadedDirectories.append(directory)
         isLoaded = true
@@ -72,11 +118,18 @@ public actor FakeLanguageModel: LocalLanguageModel {
     public func unload() async {
         unloadCalls += 1
         isLoaded = false
+        if unloadCancelsGenerations {
+            for (id, task) in generations {
+                interruptedByUnload.insert(id)
+                task.cancel()
+            }
+        }
     }
 
-    /// Whitespace-separated words: deterministic and easy to reason about in budget tests.
+    /// Whitespace-separated words, unless ``setTokenCounter(_:)`` installed another count:
+    /// deterministic and easy to reason about in budget tests.
     public func countTokens(_ text: String) async -> Int {
-        Self.tokens(in: text)
+        tokenCounter?(text) ?? Self.tokens(in: text)
     }
 
     public nonisolated static func tokens(in text: String) -> Int {
@@ -85,39 +138,9 @@ public actor FakeLanguageModel: LocalLanguageModel {
 
     public nonisolated func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
         let (stream, continuation) = AsyncThrowingStream<GenerationEvent, Error>.makeStream()
-        let task = Task {
-            let script = await self.begin(request)
-            var generated = 0
-            do {
-                guard script.isLoaded else { throw Failure("generate called before load") }
-                if script.firstTokenDelay > 0 { try await Task.sleep(nanoseconds: script.firstTokenDelay) }
-                var stop = StopReason.endOfTurn
-                for delta in script.deltas {
-                    try Task.checkCancellation()
-                    if let limit = script.failsAfterTokens, generated >= limit { throw Failure("generation failed") }
-                    if generated >= request.options.maxNewTokens {
-                        stop = .maxTokens
-                        break
-                    }
-                    continuation.yield(.delta(delta))
-                    generated += 1
-                    if script.tokenDelay > 0 { try await Task.sleep(nanoseconds: script.tokenDelay) }
-                }
-                continuation.yield(.usage(prompt: script.promptTokens, generated: generated))
-                continuation.yield(.finished(stop))
-                await self.end(cancelled: false)
-                continuation.finish()
-            } catch is CancellationError {
-                continuation.yield(.usage(prompt: script.promptTokens, generated: generated))
-                continuation.yield(.finished(.cancelled))
-                await self.end(cancelled: true)
-                continuation.finish(throwing: CancellationError())
-            } catch {
-                await self.end(cancelled: false)
-                continuation.finish(throwing: error)
-            }
-        }
-        continuation.onTermination = { _ in task.cancel() }
+        let id = UUID()
+        Task { await self.launch(id, request, continuation) }
+        continuation.onTermination = { _ in Task { await self.terminate(id) } }
         return stream
     }
 
@@ -128,6 +151,64 @@ public actor FakeLanguageModel: LocalLanguageModel {
         let failsAfterTokens: Int?
         let promptTokens: Int
         let isLoaded: Bool
+        /// What `.usage` reports as generated, when it is not the number of deltas.
+        let reportedGenerated: Int?
+    }
+
+    private typealias Continuation = AsyncThrowingStream<GenerationEvent, Error>.Continuation
+
+    /// Starts a generation on the actor, so that an `unload()` that interrupts generations never
+    /// misses one between its stream being created and its task being known.
+    private func launch(_ id: UUID, _ request: GenerationRequest, _ continuation: Continuation) {
+        let script = begin(request)
+        let task = Task { await self.run(id, script, request, continuation) }
+        generations[id] = task
+        if terminatedEarly.remove(id) != nil { task.cancel() }
+    }
+
+    private func terminate(_ id: UUID) {
+        if let task = generations[id] {
+            task.cancel()
+        } else {
+            terminatedEarly.insert(id)
+        }
+    }
+
+    private func run(_ id: UUID, _ script: Script, _ request: GenerationRequest, _ continuation: Continuation) async {
+        var generated = 0
+        do {
+            guard script.isLoaded else { throw Failure("generate called before load") }
+            if script.firstTokenDelay > 0 { try await Task.sleep(nanoseconds: script.firstTokenDelay) }
+            var stop = StopReason.endOfTurn
+            for delta in script.deltas {
+                try Task.checkCancellation()
+                if let limit = script.failsAfterTokens, generated >= limit { throw Failure("generation failed") }
+                if generated >= request.options.maxNewTokens {
+                    stop = .maxTokens
+                    break
+                }
+                continuation.yield(.delta(delta))
+                generated += 1
+                if script.tokenDelay > 0 { try await Task.sleep(nanoseconds: script.tokenDelay) }
+            }
+            continuation.yield(.usage(prompt: script.promptTokens, generated: script.reportedGenerated ?? generated))
+            continuation.yield(.finished(stop))
+            _ = end(id, cancelled: false)
+            continuation.finish()
+        } catch is CancellationError {
+            continuation.yield(.usage(prompt: script.promptTokens, generated: script.reportedGenerated ?? generated))
+            continuation.yield(.finished(.cancelled))
+            // A generation the runtime's own unload interrupted ends normally, as MLX's does; one
+            // whose consumer went away ends with the error.
+            if end(id, cancelled: true) {
+                continuation.finish()
+            } else {
+                continuation.finish(throwing: CancellationError())
+            }
+        } catch {
+            _ = end(id, cancelled: false)
+            continuation.finish(throwing: error)
+        }
     }
 
     private func begin(_ request: GenerationRequest) -> Script {
@@ -135,16 +216,21 @@ public actor FakeLanguageModel: LocalLanguageModel {
         requests.append(request)
         active += 1
         maximumConcurrentGenerations = max(maximumConcurrentGenerations, active)
-        let deltas = replies.isEmpty ? reply : replies.removeFirst()
+        let deltas = replies.isEmpty ? (replyPolicy?(request) ?? reply) : replies.removeFirst()
+        let counter = tokenCounter ?? { Self.tokens(in: $0) }
         return Script(
             deltas: deltas, tokenDelay: tokenDelay, firstTokenDelay: firstTokenDelay, failsAfterTokens: failsAfterTokens,
-            promptTokens: request.messages.reduce(0) { $0 + Self.tokens(in: $1.content) }, isLoaded: isLoaded
+            promptTokens: request.messages.reduce(0) { $0 + counter($1.content) }, isLoaded: isLoaded,
+            reportedGenerated: reportedGeneratedTokens
         )
     }
 
-    private func end(cancelled: Bool) {
+    /// Bookkeeping at the end of a generation; `true` when an `unload()` interrupted it.
+    private func end(_ id: UUID, cancelled: Bool) -> Bool {
         active -= 1
+        generations[id] = nil
         if cancelled { cancelledGenerations += 1 }
+        return interruptedByUnload.remove(id) != nil
     }
 }
 
@@ -173,6 +259,7 @@ public actor FakeModelAssetProvider: ModelAssetProviding {
 
     public nonisolated let directory: URL
     private var available: Bool
+    private var availabilityOverride: ModelAssetAvailability?
     private var verifiedBytes: Int64 = 0
     private var lastProgress: Int64 = 0
     private var scripts: [[Step]] = []
@@ -205,12 +292,18 @@ public actor FakeModelAssetProvider: ModelAssetProviding {
 
     public func setStepDelay(seconds: Double) { stepDelay = UInt64(seconds * 1_000_000_000) }
 
+    /// What `availability(of:)` answers instead of what the fake holds, for example the
+    /// `.failed(.offline)` a provider reports after an earlier fetch failed. `nil` restores the
+    /// fake's own answer. Fetching is not affected.
+    public func setAvailabilityOverride(_ availability: ModelAssetAvailability?) { availabilityOverride = availability }
+
     public func downloadedBytes() -> Int64 { verifiedBytes }
 
     // MARK: Boundary
 
     public func availability(of asset: ModelAsset) async -> ModelAssetAvailability {
         availabilityCalls += 1
+        if let availabilityOverride { return availabilityOverride }
         if available { return .available(directory) }
         if isFetching { return .downloading(bytes: verifiedBytes, of: asset.totalBytes) }
         return .missing

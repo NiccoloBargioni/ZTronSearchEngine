@@ -23,7 +23,9 @@ public final class ZTronSearchResultsModel<Schema: SearchSchema>: ObservableObje
         Dictionary(grouping: hits, by: \.kind)
     }
 
-    /// The query the published hits answer.
+    /// The query being searched: set when a search starts. The published hits answer it once a
+    /// snapshot of it arrived (`phase` is then not `nil`); until then they are the previous
+    /// query's, and `isLoading` is `true` (D207).
     public private(set) var query = SearchQuery<Schema>(text: "")
 
     private enum Backend {
@@ -34,6 +36,16 @@ public final class ZTronSearchResultsModel<Schema: SearchSchema>: ObservableObje
     private let backend: Backend
     /// Bumped by every change of query: the model's own generation.
     private var revision: UInt64 = 0
+    /// The configured page size (`pageSize`), kept apart from the query so that `reset()` and
+    /// a restarted search keep it (C2-m04-ui-02).
+    private var pageLimit = SearchQuery<Schema>(text: "").limit
+    /// How the current query was started, so that it can be started again the same way.
+    private var trigger: SearchTrigger = .typing
+    /// A query was started since init or the last reset.
+    private var hasStarted = false
+    /// The current query was already run once more after its stream ended without a final
+    /// snapshot (C1-s04-ui-13).
+    private var retriedAfterEarlyEnd = false
     private var searchTask: Task<Void, Never>?
     private var pageTask: Task<Void, Never>?
     /// Generation of the service snapshot the cursor belongs to.
@@ -64,7 +76,7 @@ public final class ZTronSearchResultsModel<Schema: SearchSchema>: ObservableObje
     /// generation. Returns early when the query did not change, so re-renders cost nothing.
     public func update(text: String, tokens: [ZTronSearchToken<Schema>]) {
         var next = SearchQuery<Schema>(text: text, tokens: tokens)
-        next.limit = query.limit
+        next.limit = pageLimit
         guard next != query else { return }
         start(next, trigger: .typing)
     }
@@ -74,34 +86,49 @@ public final class ZTronSearchResultsModel<Schema: SearchSchema>: ObservableObje
         start(query, trigger: .submit)
     }
 
-    /// Hits per page. Changing it takes effect with the next query.
+    /// Hits per page. Changing it runs the current query again at the new size: every snapshot
+    /// of a stream carries the limit it was started with, so the one in flight could never
+    /// publish at the new size, and an idle query shows the old page. `reset()` keeps the size.
     public var pageSize: Int {
-        get { query.limit }
-        set { query.limit = max(1, newValue) }
+        get { pageLimit }
+        set {
+            let size = max(1, newValue)
+            guard size != pageLimit else { return }
+            pageLimit = size
+            guard hasStarted else { return }
+            var next = query
+            next.limit = size
+            start(next, trigger: trigger)
+        }
     }
 
-    /// Cancels everything in flight and clears the results.
+    /// Cancels everything in flight and clears the results. Cancelling the stream's task ends
+    /// the service's search for it; the service itself is left alone, so a second model over
+    /// the same service keeps its stream and its paging cursor (D203).
     public func reset() {
         revision &+= 1
         searchTask?.cancel()
         searchTask = nil
         cancelPaging()
         query = SearchQuery<Schema>(text: "")
+        query.limit = pageLimit
+        hasStarted = false
+        retriedAfterEarlyEnd = false
         hits = []
         phase = nil
         degraded = []
         error = nil
         hasMore = false
         isLoading = false
-        if case .service(let service) = backend {
-            Task { await service.cancel() }
-        }
     }
 
-    private func start(_ next: SearchQuery<Schema>, trigger: SearchTrigger) {
+    private func start(_ next: SearchQuery<Schema>, trigger: SearchTrigger, isRetry: Bool = false) {
         revision &+= 1
         let revision = revision
         query = next
+        self.trigger = trigger
+        hasStarted = true
+        if !isRetry { retriedAfterEarlyEnd = false }
         searchTask?.cancel()
         // A query change cancels any page in flight and clears the cursor.
         cancelPaging()
@@ -146,8 +173,28 @@ public final class ZTronSearchResultsModel<Schema: SearchSchema>: ObservableObje
         apply(snapshot, revision: revision)
     }
 
+    /// Ends the current stream as if the service had finished it without a final snapshot.
+    /// For tests of the UI boundary.
+    func streamEndedForTesting() {
+        streamEnded(revision: revision)
+    }
+
+    /// The stream of the current query finished while the model was still loading: no final
+    /// snapshot came. The service does that when it cancels on its own (a locale change) or
+    /// swallows a lexical failure, and what is published then belongs to an earlier query or
+    /// phase. The query is run once more; if that ends early too, nothing stale is left on
+    /// screen as settled (C1-s04-ui-13).
     private func streamEnded(revision: UInt64) {
         guard revision == self.revision, isLoading else { return }
+        if !retriedAfterEarlyEnd {
+            retriedAfterEarlyEnd = true
+            start(query, trigger: trigger, isRetry: true)
+            return
+        }
+        if !hits.isEmpty { hits = [] }
+        if phase != nil { phase = nil }
+        if !degraded.isEmpty { degraded = [] }
+        cancelPaging()
         isLoading = false
     }
 
@@ -231,12 +278,19 @@ public final class ZTronSuggestionsModel<Schema: SearchSchema>: ObservableObject
     /// Calls made to the service; none are made below the minimum query length.
     public private(set) var requestCount = 0
 
-    /// - Parameter debounce: suggestions share the lexical timer, 120 ms.
+    /// The most suggestions one page may ask for, and the longest the model waits before it
+    /// asks: bounds that keep a careless configuration (`.max` for "no limit", `.infinity`) from
+    /// overflowing the page arithmetic or the timer (D208).
+    public static var maximumPageSize: Int { 10_000 }
+    public static var maximumDebounce: TimeInterval { 3600 }
+
+    /// - Parameter debounce: suggestions share the lexical timer, 120 ms. Not a number counts
+    ///   as the default; a value past ``maximumDebounce`` as that maximum.
     public init(service: SearchService<Schema>, minimumQueryLength: Int = 2, pageSize: Int = 10, debounce: TimeInterval = 0.120) {
         self.service = service
         self.minimumQueryLength = max(1, minimumQueryLength)
-        self.pageSize = max(1, pageSize)
-        self.debounce = max(0, debounce)
+        self.pageSize = min(max(1, pageSize), Self.maximumPageSize)
+        self.debounce = debounce.isNaN ? 0.120 : min(max(0, debounce), Self.maximumDebounce)
     }
 
     deinit {
@@ -267,7 +321,8 @@ public final class ZTronSuggestionsModel<Schema: SearchSchema>: ObservableObject
     private func load(pages target: Int, delay: TimeInterval) {
         let revision = revision
         let prefix = prefix
-        let limit = pageSize * target
+        let (product, overflow) = pageSize.multipliedReportingOverflow(by: target)
+        let limit = overflow ? Self.maximumPageSize * Self.maximumPageSize : product
         let service = service
         task = Task { [weak self] in
             if delay > 0 {

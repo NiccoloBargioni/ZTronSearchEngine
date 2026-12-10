@@ -12,12 +12,17 @@ enum TextNormalizer: Sendable, Hashable {
     case strip(left: Bool, right: Bool)
     case replaceString(String, with: String)
     case replaceRegex(String, with: String)
+    /// SentencePiece's rules for whitespace and control characters alone, without NFKC: the
+    /// `Nmt` normalizer of `tokenizer.json`, and what ``sentencePiece`` applies after NFKC.
+    case nmt
     /// SentencePiece's default normalization (`nmt_nfkc`), which `tokenizer.json` carries as a
     /// precompiled character map.
     ///
     /// The map is not interpreted. It is reproduced by what it was compiled from: Unicode NFKC,
-    /// followed by SentencePiece's rules for whitespace and control characters. The two agree
-    /// except on a handful of rare code points where SentencePiece deviates from NFKC.
+    /// followed by SentencePiece's rules for whitespace and control characters (``nmt``). The
+    /// two agree except on a handful of rare code points where SentencePiece deviates from
+    /// NFKC. A model compiled with another map (`nmt_nfkc_cf`, which also case-folds) cannot be
+    /// told apart from this one; ``TokenizerLoader`` documents that.
     case sentencePiece
     /// The normalization of BERT tokenizers.
     case bert(cleanText: Bool, handleChineseCharacters: Bool, stripAccents: Bool, lowercase: Bool)
@@ -54,8 +59,10 @@ enum TextNormalizer: Sendable, Hashable {
                 in: text, range: NSRange(text.startIndex..., in: text),
                 withTemplate: NSRegularExpression.escapedTemplate(for: content)
             )
+        case .nmt:
+            return Self.nmtNormalized(text.unicodeScalars)
         case .sentencePiece:
-            return Self.sentencePieceNormalized(text)
+            return Self.nmtNormalized(text.precomposedStringWithCompatibilityMapping.unicodeScalars)
         case .bert(let cleanText, let handleChineseCharacters, let stripAccents, let lowercase):
             var result = text
             if cleanText { result = Self.bertCleaned(result) }
@@ -88,9 +95,9 @@ enum TextNormalizer: Sendable, Hashable {
         return String(scalars)
     }
 
-    private static func sentencePieceNormalized(_ text: String) -> String {
+    private static func nmtNormalized(_ text: String.UnicodeScalarView) -> String {
         var scalars = String.UnicodeScalarView()
-        for scalar in text.precomposedStringWithCompatibilityMapping.unicodeScalars {
+        for scalar in text {
             switch scalar.value {
             case 0x09, 0x0A, 0x0C, 0x0D, 0x1680, 0x200B...0x200F, 0x2028, 0x2029, 0x2581, 0xFEFF, 0xFFFD:
                 // Tabs, line breaks, zero-width characters, the metaspace marker itself and the

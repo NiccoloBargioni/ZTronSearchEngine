@@ -65,9 +65,11 @@ public enum RelevanceMetrics {
     }
 
     /// The share of results that satisfy the hard constraints of a query, in `0...1`: the gate
-    /// for filter and kind tokens is exactly `1`. An empty list violates nothing and scores `1`.
-    public static func precision(_ ranked: [SearchableID], allowed: Set<SearchableID>) -> Double {
-        guard !ranked.isEmpty else { return 1 }
+    /// for filter and kind tokens is exactly `1`. Precision is undefined on an empty list (there is
+    /// nothing to be precise about), so the result is `nil`: a gate decides what an empty list
+    /// means, and for a query with judged relevant items it is a miss, not a pass.
+    public static func precision(_ ranked: [SearchableID], allowed: Set<SearchableID>) -> Double? {
+        guard !ranked.isEmpty else { return nil }
         return Double(ranked.filter(allowed.contains).count) / Double(ranked.count)
     }
 

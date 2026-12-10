@@ -79,6 +79,30 @@ public struct SearchFieldLanguages: Sendable, Hashable, Codable {
             localizedAlt: Array(repeating: language, count: localizedAltCount)
         )
     }
+
+    /// The tag of a single-valued surface; `localizedAlt` reads and writes nothing here.
+    subscript(role: SearchField) -> String? {
+        get {
+            switch role {
+            case .title: return title
+            case .text: return text
+            case .keywords: return keywords
+            case .caption: return caption
+            case .ocrText: return ocrText
+            case .localizedAlt: return nil
+            }
+        }
+        set {
+            switch role {
+            case .title: title = newValue
+            case .text: text = newValue
+            case .keywords: keywords = newValue
+            case .caption: caption = newValue
+            case .ocrText: ocrText = newValue
+            case .localizedAlt: break
+            }
+        }
+    }
 }
 
 /// The engine-side read model of an item (specification section 6).

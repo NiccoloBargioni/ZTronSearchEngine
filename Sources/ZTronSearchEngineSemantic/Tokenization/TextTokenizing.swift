@@ -97,7 +97,10 @@ public protocol TextTokenizing: Sendable {
     /// The token ids of `text`, without special tokens, padding or truncation.
     ///
     /// Text is always plain text: a special token spelled out in it (`[SEP]`, `</s>`) is
-    /// tokenized like any other characters, so a query cannot inject one.
+    /// tokenized like any other characters, so a query cannot inject one. The Hugging Face
+    /// tokenizers extract such spellings by default, so a pipeline that computes item vectors
+    /// with them must encode with `split_special_tokens=True` (or make sure no item text spells
+    /// a special token) for its vectors to agree with the ones this package embeds on device.
     func tokenize(_ text: String) -> [Int32]
     /// How texts are wrapped in special tokens.
     var template: SequenceTemplate { get }

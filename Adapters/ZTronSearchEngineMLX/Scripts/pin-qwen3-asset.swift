@@ -49,13 +49,15 @@ func hex<Bytes: Sequence>(_ bytes: Bytes) -> String where Bytes.Element == UInt8
 }
 
 /// Size, SHA-256 and Git blob id of a file, read once in 8 MB pieces.
+///
+/// The size is the one of the file the handle opened. For a symbolic link, the layout of a
+/// Hugging Face cache snapshot and of the directory the asset provider produces, that is the
+/// target's size, where `FileManager.attributesOfItem` would report the link's own.
 func digests(of url: URL) throws -> (byteCount: Int64, sha256: String, gitBlobSHA1: String) {
-    let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-    guard let size = (attributes[.size] as? NSNumber)?.int64Value else {
-        throw Failure(description: "cannot read the size of \(url.path)")
-    }
     let handle = try FileHandle(forReadingFrom: url)
     defer { try? handle.close() }
+    let size = Int64(try handle.seekToEnd())
+    try handle.seek(toOffset: 0)
 
     var sha256 = SHA256()
     var sha1 = Insecure.SHA1()

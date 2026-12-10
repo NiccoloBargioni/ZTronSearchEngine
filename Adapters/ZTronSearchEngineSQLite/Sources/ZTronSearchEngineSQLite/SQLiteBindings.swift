@@ -12,12 +12,15 @@ import ZTronSearchEngine
 //   Bytes that may contain one belong in a `.blob`.
 
 extension SearchBindingValue {
-    /// The engine's value for a value SQLite.swift bound or read. `nil` is SQL `NULL`.
+    /// The engine's value for a value SQLite.swift bound or read. A missing binding is SQL
+    /// `NULL`, `.null`.
     ///
     /// SQLite.swift maps exactly six Swift types to SQLite: `Int64`, `Double`, `String`, `Blob`,
     /// and `Int` and `Bool`, which it stores as integers. Its documentation forbids any other
-    /// conformance to `Binding`, and it traps when asked to bind one; so does this initializer.
-    public init(_ binding: (any Binding)?) {
+    /// conformance to `Binding`, and it traps when asked to bind one. This initializer answers
+    /// `nil` for such a value instead, so no public call of the adapter takes the process down;
+    /// inside an expression the adapter binds it as `NULL` (``SearchSQL/init(_:)``).
+    public init?(_ binding: (any Binding)?) {
         switch binding {
         case nil:
             self = .null
@@ -33,8 +36,8 @@ extension SearchBindingValue {
             self = .int(Int64(value))
         case let value as Bool:
             self = .int(value ? 1 : 0)
-        case .some(let other):
-            preconditionFailure("SQLite.swift cannot bind a value of type \(type(of: other)).")
+        case .some:
+            return nil
         }
     }
 

@@ -131,7 +131,11 @@ public enum SearchError: Error, Sendable, Hashable {
     case persistence(String)
     /// The database boundary reported a failure.
     case database(String)
-    /// A field is declared as a localization key but the context has no resolver.
+    /// A field is declared as a localization key but the context has no resolver. The engine
+    /// does not throw it: `SearchService.init(context:)` cannot fail, so the condition is
+    /// reported as the programmer-error diagnostic
+    /// ``SearchDiagnostic/missingLocalizedStringResolver(table:)`` instead. Kept for hosts that
+    /// surface the condition as an error of their own.
     case missingLocalizedStringResolver
     /// The operation needs a capability this service was built without.
     case unsupported(String)

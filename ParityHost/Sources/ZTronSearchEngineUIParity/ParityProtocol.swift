@@ -33,11 +33,20 @@ public enum ScriptStep: Codable, Hashable, Sendable {
     /// Record the field frame by frame for this many seconds, to time what the next steps
     /// animate.
     case watchAnimation(Double)
+    /// The host inserts a token in code: `insertToken(_:at:)` on the reference, the `tokens`
+    /// binding on the clone (section 16, "insert and remove through the binding").
+    case insertToken(ParityTokenSpec, at: Int)
+    /// The host removes a token in code: `removeToken(at:)` / the `tokens` binding.
+    case removeToken(at: Int)
+    /// The host converts the typed text into a token labelled with it:
+    /// `replaceTextualPortion(of:with:at:)` on the reference; on the clone the host appends to
+    /// `tokens` and clears `text` inside `withAnimation` (section 12.2, rule 4).
+    case convertText
 
     /// The step is performed inside the app, not by an input event.
     public var isPerformedInProcess: Bool {
         switch self {
-        case .setFocus, .settle, .watchAnimation: return true
+        case .setFocus, .settle, .watchAnimation, .insertToken, .removeToken, .convertText: return true
         case .tapField, .tapText, .type, .backspace, .submit, .tapToken, .tapTokenTrailingHalf, .tapClear, .tapCancel: return false
         }
     }

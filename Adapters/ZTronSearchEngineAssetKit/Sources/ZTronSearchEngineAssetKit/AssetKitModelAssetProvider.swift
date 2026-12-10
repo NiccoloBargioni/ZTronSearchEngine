@@ -44,10 +44,40 @@ public final class AssetKitModelAssetProvider: ModelAssetProviding {
     /// revision is another asset, stored and verified on its own.
     public typealias IdentifierMapping = @Sendable (_ asset: ModelAsset, _ file: ModelFile) -> AssetID
 
+    /// What becomes of a download when nothing observes it any more: the last stream of a fetch
+    /// was cancelled or dropped, or the fetch failed with the file still in transit.
+    public enum UnobservedTransfers: Sendable, Hashable {
+        /// The default, and what specification section 14.4 asks for: the download goes on
+        /// through ZTronAssetKit's own session, and the engine only observes. The provider holds
+        /// the files that are not stored yet for as long as a fetch of them has not completed,
+        /// so ZTronAssetKit keeps their jobs, partials and resume points when every waiter has
+        /// withdrawn or a lane is parked, continues them when the network or the lane allows,
+        /// and a retry resumes within the file (`availability(of:)` reports `.downloading`
+        /// meanwhile). The hold ends when the files are stored, when the bytes must not be
+        /// fetched again (`.checksum`), and in `evict(_:)`, which is how a host stops a download
+        /// for good. An `.offline` failure while the device's own network path is satisfied
+        /// releases the hold too: the engine would answer every retry `.offline` until a path
+        /// change, and reads no resume point on that failure.
+        case continued
+        /// Every request of the fetch is withdrawn when its last stream is gone or it fails. The
+        /// engine then discards the part of a file that was in transit, so a later fetch starts
+        /// that file again; stored files are kept. For a host that wants a cancelled stream to
+        /// stop the bandwidth at once, at the price of resume within a file.
+        case withdrawn
+    }
+
     private let store: ModelAssetStore
     private let directories: ModelDirectoryStore
     private let identifier: IdentifierMapping
+    private let unobservedTransfers: UnobservedTransfers
     private let coordinator = FetchCoordinator()
+    /// Per-asset eviction counter, bumped synchronously at the start of `evict(_:)`. A `fetch`
+    /// captures it, and the fetch's own task checks it before it does any work, so an `evict`
+    /// called right after `fetch`, before the fetch's attachment has registered its session,
+    /// still stops it (the attachment finds the counter changed and cancels).
+    private let evictionLock = NSLock()
+    /// Guarded by `evictionLock` on every access, which is why it is `nonisolated(unsafe)`.
+    nonisolated(unsafe) private var evictionGenerations: [ModelAsset: UInt64] = [:]
 
     /// Creates a provider over a started or not yet started client.
     ///
@@ -57,16 +87,20 @@ public final class AssetKitModelAssetProvider: ModelAssetProviding {
     ///     `Library/Caches/ZTronSearchEngineAssetKit/Models`. It must not lie inside
     ///     ZTronAssetKit's store, which deletes names it does not know.
     ///   - identifier: The mapping from a file to its catalog asset.
+    ///   - unobservedTransfers: Whether a download goes on when nothing observes it
+    ///     (`.continued`, the default) or is withdrawn (`.withdrawn`).
     ///   - diagnostics: Receives what `ModelAssetError` cannot say. Called from any thread.
     public init(
         client: any ModelAssetClient,
         directory: URL? = nil,
         identifier: @escaping IdentifierMapping = AssetKitModelAssetProvider.defaultIdentifier,
+        unobservedTransfers: UnobservedTransfers = .continued,
         diagnostics: (@Sendable (AssetKitBridgeDiagnostic) -> Void)? = nil
     ) {
         self.store = ModelAssetStore(client: client, diagnostics: DiagnosticReporter(sink: diagnostics))
         self.directories = ModelDirectoryStore(root: directory ?? ModelDirectoryStore.defaultRoot)
         self.identifier = identifier
+        self.unobservedTransfers = unobservedTransfers
     }
 
     /// The default mapping: `model/<asset id>@<revision>/<file name>`, for example
@@ -107,7 +141,9 @@ public final class AssetKitModelAssetProvider: ModelAssetProviding {
     /// - `.available(directory)`: the store holds every file, each blob is named by the file's
     ///   SHA-256 and has its size on disk, the directory holds a link per file, and the assets
     ///   are pinned. A directory that is already right is not touched.
-    /// - `.downloading`: something is missing and a fetch of this provider is running.
+    /// - `.downloading`: something is missing and a fetch of this provider is running, or a
+    ///   download the provider left to the engine goes on without a fetch
+    ///   (`UnobservedTransfers.continued`); the bytes are what the engine reported last.
     /// - `.missing`: something is missing or holds other bytes, and nothing is running. A
     ///   directory left from before is removed once one of its links is broken on disk.
     /// - `.failed(.checksum)`: the descriptor is unusable, or a fetch of this provider found that
@@ -180,10 +216,14 @@ public final class AssetKitModelAssetProvider: ModelAssetProviding {
     ///
     /// A file that is stored and verified is never requested again. Fetches of one asset under
     /// one policy share their work, and the last element reaches each of their streams.
-    /// Cancelling the task that reads a stream, or dropping the stream, detaches it; when no
-    /// stream is left, every request made of ZTronAssetKit is withdrawn. ZTronAssetKit then
-    /// discards the part of a file that was in transit, so a later fetch starts that file again;
-    /// stored files are kept.
+    /// Cancelling the task that reads a stream, or dropping the stream, detaches it. When no
+    /// stream is left, with `UnobservedTransfers.continued` (the default) the fetch's requests
+    /// and its hold on the files that are not stored yet stay with ZTronAssetKit: the engine
+    /// keeps the file in transit with its resume point, continues it when it can, and a later
+    /// fetch joins it instead of starting the file over; the same holds after a `.policy`,
+    /// `.diskFull` or device-offline failure. With `.withdrawn`, every request is withdrawn and
+    /// ZTronAssetKit discards the part of a file that was in transit, so a later fetch starts
+    /// that file again; stored files are kept either way.
     ///
     /// A reader that falls more than 128 elements behind skips the oldest ones; the last element
     /// is never skipped.
@@ -199,10 +239,19 @@ public final class AssetKitModelAssetProvider: ModelAssetProviding {
         }
         let coordinator = self.coordinator
         let key = FetchCoordinator.Key(asset: asset, policy: policy)
-        let operation = FetchOperation(plan: plan, policy: policy, store: store, directories: directories, coordinator: coordinator)
+        let operation = FetchOperation(
+            plan: plan, policy: policy, store: store, directories: directories, coordinator: coordinator, unobservedTransfers: unobservedTransfers
+        )
+        // The eviction counter as it stands now: the fetch's task refuses to do anything once it
+        // changes, so an `evict` that lands before the attachment below registers still stops it.
+        let generation = evictionGeneration(of: asset)
+        let isCurrent: @Sendable () -> Bool = { [weak self] in self?.evictionGeneration(of: asset) == generation }
         let attachment = Task {
-            await coordinator.attach(continuation, to: key) { report in
-                await operation.run(report: report)
+            await coordinator.attach(continuation, to: key) { report, session in
+                guard isCurrent() else {
+                    return .cancelled
+                }
+                return await operation.run(report: report, session: session)
             }
         }
         // Ordered after the attachment, so a stream dropped at once still releases what it began.
@@ -214,8 +263,9 @@ public final class AssetKitModelAssetProvider: ModelAssetProviding {
         return stream
     }
 
-    /// Stops every fetch of `asset`, removes its directory and its pins, and deletes its files
-    /// from ZTronAssetKit's store. Afterwards `availability(of:)` answers `.missing`.
+    /// Stops every fetch of `asset`, releases the holds that kept its downloads going, removes
+    /// its directory and its pins, and deletes its files from ZTronAssetKit's store. Afterwards
+    /// `availability(of:)` answers `.missing`. This is how a host stops a download for good.
     ///
     /// The files are deleted with `AssetClient.purge(.scope(.identifiers(…)))`. A purge ends a
     /// catalog sync that is running and makes the next one due
@@ -227,7 +277,13 @@ public final class AssetKitModelAssetProvider: ModelAssetProviding {
     /// - Throws: The `ModelAssetError` of a purge that failed, or `CancellationError` when the
     ///   caller was cancelled while the purge waited; the purge is committed all the same.
     public func evict(_ asset: ModelAsset) async throws {
-        await coordinator.cancelFetches(of: asset)
+        bumpEviction(of: asset)
+        // Cancel the running fetches and let them wind down before the store is touched: a file
+        // whose bytes the origin served but ZTronAssetKit has not published yet would otherwise
+        // be stored after the purge and come back as available.
+        for task in await coordinator.cancelFetches(of: asset) {
+            await task.value
+        }
         await coordinator.forgetRejection(of: asset)
         guard let plan = plan(for: asset) else {
             return
@@ -237,21 +293,52 @@ public final class AssetKitModelAssetProvider: ModelAssetProviding {
         guard !identifiers.isEmpty else {
             return
         }
-        do {
-            try await store.client.unpin(identifiers)
-        } catch {
-            store.diagnostics.report(.clientFailed(.unpin, error, reportedAs: nil))
-        }
-        if let error = await store.purge(identifiers) {
-            guard let reported = ModelAssetError(error) else {
-                throw CancellationError()
+        // The purge runs in a task of its own so it commits even when the caller's task is
+        // cancelled: the documented guarantee is that the files are deleted all the same.
+        let store = self.store
+        let failure = await Task { () -> ModelAssetError? in
+            do {
+                try await store.client.unpin(identifiers)
+            } catch let error as AssetError {
+                store.diagnostics.report(.clientFailed(.unpin, error, reportedAs: nil))
+            } catch {
+                // `unpin` only throws `AssetError`; this case is unreachable.
             }
-            store.diagnostics.report(.clientFailed(.purge, error, reportedAs: reported))
-            throw reported
+            // Purge, then purge again while any file a late publication re-stored is still there,
+            // a bounded number of times.
+            for _ in 0..<4 {
+                if let error = await store.purge(identifiers) {
+                    guard let reported = ModelAssetError(error) else {
+                        return nil
+                    }
+                    store.diagnostics.report(.clientFailed(.purge, error, reportedAs: reported))
+                    return reported
+                }
+                if await store.client.locations(of: Array(identifiers)).isEmpty {
+                    break
+                }
+            }
+            return nil
+        }.value
+        if let failure {
+            throw failure
         }
+        try Task.checkCancellation()
     }
 
     // MARK: - Private
+
+    private func evictionGeneration(of asset: ModelAsset) -> UInt64 {
+        evictionLock.lock()
+        defer { evictionLock.unlock() }
+        return evictionGenerations[asset] ?? 0
+    }
+
+    private func bumpEviction(of asset: ModelAsset) {
+        evictionLock.lock()
+        defer { evictionLock.unlock() }
+        evictionGenerations[asset, default: 0] += 1
+    }
 
     /// The checked descriptor, or `nil` after reporting why it cannot be served.
     private func plan(for asset: ModelAsset) -> ModelAssetPlan? {

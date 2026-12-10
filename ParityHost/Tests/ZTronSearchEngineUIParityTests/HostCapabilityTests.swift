@@ -125,11 +125,19 @@ final class HostCapabilityTests: XCTestCase {
         }
         window.isHidden = true
 
-        // Whatever the bundle can do, it must say so consistently: a bundle that cannot render
-        // or cannot hear keys the way a user sends them cannot run the matrix.
-        XCTAssertEqual(capabilities.canRunTheMatrix, rendersSnapshots && delegate.asked && hasAccessibilityRuntime)
-        if !hasApplication {
-            XCTAssertFalse(capabilities.canRunTheMatrix, "a bundle without an application was found able to run the matrix: move the matrix here")
-        }
+        // The findings the README rests the arrangement on, each pinned to what was measured,
+        // so that a toolchain in which one changes is noticed (D215): a package test bundle has
+        // no application; `insertText` reaches neither the UIKit delegate nor the SwiftUI
+        // binding and raises no editing event; the accessibility runtime is not loaded; and
+        // `drawHierarchy`, which failed on iOS 17.5 ("Render server returned error"), renders
+        // from iOS 18.6 on, which changes nothing about the matrix (the delegate and the
+        // accessibility runtime are what it needs).
+        XCTAssertFalse(hasApplication, "a package test bundle runs without a UIApplication (README: the arrangement)")
+        XCTAssertFalse(delegate.asked, "insertText asks no delegate in a host-less bundle (README); it does now: the arrangement can change")
+        XCTAssertFalse(capabilities.deliversEditingEvents, "insertText raises no editingChanged in a host-less bundle (README)")
+        XCTAssertFalse(capabilities.reachesSwiftUIBindings, "insertText reaches no SwiftUI binding in a host-less bundle (README)")
+        XCTAssertFalse(hasAccessibilityRuntime, "the accessibility runtime is not loaded in a host-less bundle (README)")
+        XCTAssertEqual(rendersSnapshots, version.majorVersion >= 18, "drawHierarchy failed on iOS 17.5 and renders from iOS 18.6 (measured); a change is a change of the toolchain")
+        XCTAssertFalse(capabilities.canRunTheMatrix, "a bundle without an application was found able to run the matrix: move the matrix here")
     }
 }

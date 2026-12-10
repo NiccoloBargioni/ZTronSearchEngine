@@ -28,8 +28,13 @@ struct ScanEngine: Sendable {
     var documents: [SearchDocument] { batch.documents }
     var count: Int { batch.documents.count }
     var hasVectors: Bool { !vectorDocuments.isEmpty }
+    /// The (term, field, frequency) entries of every document: the scan's transposed postings.
+    var postingCount: Int { batch.entries.count }
 
-    init(documents: [SearchDocument], embeddings: [SearchableID: [Float]] = [:], session: TokenizerSession = .threadLocal) {
+    /// `vectorDimensions` is the width the semantic model produces; without it the first valid
+    /// vector sets the width. A vector of another width, with a non-finite value or with a zero
+    /// norm is skipped: it cannot be compared with anything.
+    init(documents: [SearchDocument], embeddings: [SearchableID: [Float]] = [:], vectorDimensions expected: Int? = nil, session: TokenizerSession = .threadLocal) {
         // Later duplicates replace earlier ones, as an upsert would.
         var unique: [SearchDocument] = []
         var seen: [SearchableID: Int] = [:]
@@ -78,11 +83,11 @@ struct ScanEngine: Sendable {
         }
         statistics = CorpusStatistics(documentCount: unique.count, totalFieldLengths: totals)
 
-        var dimensions = 0
+        var dimensions = expected ?? 0
         var rows: [Float] = []
         var rowDocuments: [Int] = []
         for (position, document) in unique.enumerated() {
-            guard let vector = embeddings[document.id], !vector.isEmpty else { continue }
+            guard let vector = embeddings[document.id], !vector.isEmpty, Self.isUsable(vector) else { continue }
             if dimensions == 0 { dimensions = vector.count }
             guard vector.count == dimensions else { continue }
             rows.append(contentsOf: Self.normalized(vector))
@@ -95,7 +100,13 @@ struct ScanEngine: Sendable {
 
     // MARK: Lexical and fuzzy, one pass
 
-    func search(_ request: LexicalRequest, session: TokenizerSession = .threadLocal) throws -> LexicalResponse {
+    /// `checkpoint` is the cooperative cancellation check of the scoring loop (specification
+    /// section 11, rule 4); tests count its calls.
+    func search(
+        _ request: LexicalRequest,
+        session: TokenizerSession = .threadLocal,
+        checkpoint: () throws -> Void = { try Task.checkCancellation() }
+    ) throws -> LexicalResponse {
         var response = LexicalResponse()
         response.phrases = request.parsed.phrases
         let documentCount = count
@@ -144,10 +155,15 @@ struct ScanEngine: Sendable {
             var clauseFuzzy = [Double](repeating: 0, count: plan.clauses.count)
 
             var entry = 0
+            // Cooperative cancellation at least every 1,000 postings (specification section 11,
+            // rule 4): the entries are the scan's postings, and every one walked counts.
+            var work = 0
+            try checkpoint()
             for document in 0..<documentCount {
                 let end = Int(batch.documentEnds[document])
-                if document % 256 == 0 { try Task.checkCancellation() }
                 if constrained && !allows(document, request.constraints) {
+                    work += end - entry
+                    if work >= 1_000 { try checkpoint(); work = 0 }
                     entry = end
                     continue
                 }
@@ -156,6 +172,8 @@ struct ScanEngine: Sendable {
                 while entry < end {
                     let packed = batch.entries[entry]
                     entry += 1
+                    work += 1
+                    if work >= 1_000 { try checkpoint(); work = 0 }
                     var link = head[Int(TokenizedBatch.term(of: packed))]
                     guard link >= 0 else { continue }
                     let field = TokenizedBatch.field(of: packed)
@@ -186,7 +204,7 @@ struct ScanEngine: Sendable {
                 touched.removeAll(keepingCapacity: true)
                 // Clause scores are added in query order.
                 for clause in 0..<plan.clauses.count {
-                    let bit: UInt64 = clause < 64 ? 1 << UInt64(clause) : 0
+                    let bit = QueryPlan<Int>.matchBit(clause)
                     if clauseLexical[clause] > 0 {
                         lexical[document] += clauseLexical[clause]
                         matchedLexical[document] |= bit
@@ -358,6 +376,16 @@ struct ScanEngine: Sendable {
             result.append(RankedDocument(id: document.id, rawKind: document.kind, updatedAt: document.updatedAt, score: Double(similarities[row])))
         }
         return result
+    }
+
+    /// Finite values and a norm above zero: what a dot product can rank.
+    static func isUsable(_ vector: [Float]) -> Bool {
+        var sumOfSquares: Float = 0
+        for value in vector {
+            guard value.isFinite else { return false }
+            sumOfSquares += value * value
+        }
+        return sumOfSquares > 0 && sumOfSquares.isFinite
     }
 
     static func normalized(_ vector: [Float]) -> [Float] {

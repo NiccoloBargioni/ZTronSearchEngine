@@ -19,11 +19,13 @@ this directory is the only place in the repository that imports UIKit.
 | `Results/`, `ReferenceSnapshots/` | generated | The per-cell results with `summary.md` / `summary.csv`, and the reference's snapshots per cell |
 
 A package test bundle without a host app was tried first, because it would have been the
-simplest arrangement. It cannot measure this (iOS 17.5, `xctest` process, no `UIApplication`):
-`drawHierarchy` fails ("Render server returned error"), text input reaches neither the UIKit
-delegate nor the SwiftUI binding (`insertText` raises no `shouldChangeCharactersIn` and no
-`editingChanged`), and the accessibility runtime is not loaded. `HostCapabilityTests` pins
-those findings, so a toolchain in which they change is noticed.
+simplest arrangement. It cannot measure this (`xctest` process, no `UIApplication`): text input
+reaches neither the UIKit delegate nor the SwiftUI binding (`insertText` raises no
+`shouldChangeCharactersIn` and no `editingChanged`), and the accessibility runtime is not
+loaded; `drawHierarchy` failed too on iOS 17.5 ("Render server returned error") and renders
+from iOS 18.6 on, which changes nothing, since the delegate and the accessibility runtime are
+what the matrix needs. `HostCapabilityTests` pins each of those findings to its measured value,
+so a toolchain in which one changes is noticed.
 
 Input injected from inside the app was rejected too: `insertText` on the reference raises
 `didChangeSelection` and `editingChanged` but not `shouldChangeCharactersIn`, so its log is
@@ -88,7 +90,8 @@ minutes (15 by default) and keeps what was compared until then.
 | Accessibility tree | identical | The content nodes of each field's tree, in order |
 | Text-to-token animation | same duration within one frame (16.7 ms), same final frame | A display-link recorder notes, every refresh, whether anything visible changed (place, size, opacity or fill of any layer that draws). The duration is the time from the first changed frame to the last, in whole frames; the raw time is kept as `rawDuration` |
 
-The caret of either field is masked (its rectangle plus one pixel). The tolerated deviations
+The caret of either field is masked (its rectangle plus one point, that is two pixels at 2x
+and three at 3x, since the two carets land on the pixel grid a shade apart). The tolerated deviations
 of section 12.5 are applied as follows, and each application is listed in the cell's result
 under `toleratedDeviations`:
 
@@ -126,7 +129,10 @@ It writes `Samples/ios-<major>.json`. Then:
     python3 Scripts/generate_ui_assets.py --check   # exit 1 when the generated files drift from the samples
 
 The generator is the only writer of `ZTronSearchFieldMetrics+Sampled.swift` and
-`Resources/Colors.xcassets`.
+`Resources/Colors.xcassets`. The catalog holds one colorset per color and sampled iOS major
+(`searchFieldFill-18`, `searchFieldFill-26`, ...); the field resolves the colorset of the
+nearest sampled major for the OS it runs on, as it does for the metrics, so a new sample
+never changes what an already sampled version draws.
 
 ## Running the matrix
 
@@ -146,9 +152,15 @@ the build it started with, and writes under `Results/`:
 
 `Tools/summarize.py [RESULTS_DIR]` rewrites the summary: coverage per iOS version and device,
 passes per comparator with the worst numbers, the cells that could not run with the reason,
-and the failing cells. `Tools/gate.py RESULTS_DIR [--os ...] [--device ...]` exits 0 only when
-every cell of the matrix has a result and it is a pass (or not applicable); a failing cell, a
-cell that could not run and a cell that was never attempted all keep the gate closed.
+the failing cells, and the result files it could not read (it exits 1 when there are any).
+`Tools/gate.py RESULTS_DIR [--os ...] [--device ...]` exits 0 only when every cell of the
+matrix has a readable result that describes that cell and whose status is `pass`; a failing
+cell, a cell that could not run, a cell that was never attempted, a result with any other
+status, a result file that cannot be read, a `not-applicable` on a cell the specification does
+not exclude (today: any cell) and an empty selection all keep the gate closed.
+`python3 Tools/test_gate.py` and `python3 Tools/test_matrix.py` prove those rules and that a
+run which stops early never keeps an earlier run's results (every configuration starts without
+result files, and the cells it does not reach are written as not runnable).
 
 The package's own tests (comparators and host capabilities) run without the app:
 

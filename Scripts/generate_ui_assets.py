@@ -5,7 +5,7 @@ The search field's colors and metrics are sampled from UIKit by the parity host,
 from memory (specification section 12.4). The sampler (ParityHost/Tools/sample.sh) writes one
 JSON file per iOS major version into ParityHost/Samples/; this script turns them into
 
-  Sources/ZTronSearchEngineUI/Resources/Colors.xcassets
+  Sources/ZTronSearchEngineUI/Resources/Colors.xcassets   (one colorset per color and sampled major: <color>-<major>)
   Sources/ZTronSearchEngineUI/ZTronSearchFieldMetrics+Sampled.swift
 
 Usage: python3 Scripts/generate_ui_assets.py [--samples ParityHost/Samples] [--check]
@@ -135,12 +135,19 @@ def color_entry(components, appearance):
     return entry
 
 
-def catalog_files(sample):
+def catalog_files(samples):
+    """The asset catalog: one colorset per color and sampled iOS major, named `<color>-<major>`.
+
+    An asset catalog has no variant per OS version, so the version is part of the name and the
+    product picks the colorset of the nearest sampled major at run time
+    (`ZTronSearchColor.assetName(forMajorVersion:)`), the rule the metrics follow.
+    """
     files = {"Contents.json": json.dumps({"info": {"author": "xcode", "version": 1}}, indent=2) + "\n"}
-    for name in COLOR_NAMES:
-        colors = [color_entry(sample["colors"][name][appearance], appearance) for appearance in APPEARANCES]
-        contents = {"colors": colors, "info": {"author": "xcode", "version": 1}}
-        files[f"{name}.colorset/Contents.json"] = json.dumps(contents, indent=2) + "\n"
+    for version in sorted(samples):
+        for name in COLOR_NAMES:
+            colors = [color_entry(samples[version]["colors"][name][appearance], appearance) for appearance in APPEARANCES]
+            contents = {"colors": colors, "info": {"author": "xcode", "version": 1}}
+            files[f"{name}-{version}.colorset/Contents.json"] = json.dumps(contents, indent=2) + "\n"
     return files
 
 
@@ -195,6 +202,10 @@ def metrics_source(samples):
         "extension ZTronSearchFieldMetrics {",
         "    /// The iOS major versions the UIKit reference was sampled on, ascending.",
         f"    static let sampledVersions: [Int] = [{', '.join(str(version) for version in versions)}]",
+        "",
+        "    /// The iOS major versions the asset catalog has a colorset of every color for, as",
+        "    /// `<color>-<major>`: the same versions, written by the same generator run.",
+        f"    static let sampledColorVersions: [Int] = [{', '.join(str(version) for version in versions)}]",
         "",
         "    /// Metrics sampled from the UIKit reference on an iOS major version, by content size.",
         "    static func sampled(forMajorVersion version: Int) -> [ContentSize: ZTronSearchFieldMetrics]? {",
@@ -262,21 +273,15 @@ def main():
     if not samples:
         print("no samples found in", arguments.samples, file=sys.stderr)
         return 2
-    # An asset catalog has no variant per OS version, so it carries the colors of the newest
-    # sampled version; a version whose colors differ is reported.
-    newest = samples[max(samples)]
-    drift = sorted(version for version, sample in samples.items()
-                   if any(sample["colors"][name] != newest["colors"][name] for name in COLOR_NAMES))
-
     expected = {}
     catalog = ROOT / "Sources" / "ZTronSearchEngineUI" / "Resources" / "Colors.xcassets"
-    for relative, contents in catalog_files(newest).items():
+    for relative, contents in catalog_files(samples).items():
         expected[catalog / relative] = contents
     expected[ROOT / "Sources" / "ZTronSearchEngineUI" / "ZTronSearchFieldMetrics+Sampled.swift"] = metrics_source(samples)
+    # Any other colorset (an unsuffixed one of an earlier generator, or one of a sample that was
+    # removed) is drift: the product resolves only `<color>-<major>` names.
     unexpected = [path for path in catalog.rglob("Contents.json") if path not in expected] if catalog.exists() else []
 
-    if drift:
-        print(f"note: the colors sampled on iOS {drift} differ from those of iOS {max(samples)}, which the catalog carries")
     if arguments.check:
         stale = [str(path.relative_to(ROOT)) for path, contents in expected.items()
                  if not path.exists() or path.read_text() != contents]

@@ -7,9 +7,17 @@
 #   matrix    - runs the parity matrix, one job per iOS version and device, and fails when a
 #               cell is outside the thresholds of section 15.7.
 #
-# The matrix needs simulator runtimes for iOS 15.5, 16.4, 17.5, the latest 18.x and the current
-# beta. A runner whose macOS cannot boot one of them reports those cells as not runnable (the
-# result files say why) and the job fails, so a gap in the matrix is never mistaken for a pass.
+# The matrix needs simulator runtimes for iOS 15.5, 16.4, 17.5, 18.6 and 27.0. A runner whose
+# macOS cannot boot one of them reports those cells as not runnable (the result files say why)
+# and the job fails, so a gap in the matrix is never mistaken for a pass; the runtime check step
+# fails the cell before the matrix runs, with the missing runtime named (aging risk F1).
+#
+# Runner and Xcode are pinned (aging risk F2): `macos-26` with Xcode 26.6 selected by path. As of
+# GitHub's image README of 2026-11-02 the macos-26 image ships iOS 26.x simulator runtimes only,
+# and macos-15 ships 18.5, 18.6 and 26.0-26.2: none of the five versions of this matrix is
+# installed on a GitHub-hosted runner (27.0 needs the `xcode-27` preview image). Until a runner
+# with those runtimes is attached, every matrix cell fails at the runtime check, which is the
+# honest state of the gate.
 
 name: UI parity
 
@@ -17,8 +25,12 @@ on:
   pull_request:
     paths:
       - "Sources/ZTronSearchEngineUI/**"
+      # The parity host conforms to core protocols and is built by no other workflow (D228).
+      - "Sources/ZTronSearchEngine/**"
+      - "Package.swift"
       - "ParityHost/**"
       - "Scripts/generate_ui_assets.py"
+      - ".github/workflows/parity.yml"
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
@@ -27,10 +39,13 @@ concurrency:
   group: parity-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  XCODE_APP: /Applications/Xcode_26.6.app
+
 jobs:
   drift:
     name: Generated assets match the samples
-    runs-on: macos-latest
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - name: Check the generated metrics and colors
@@ -38,17 +53,23 @@ jobs:
 
   sample:
     name: Re-sample UIKit
-    runs-on: macos-latest
+    runs-on: macos-26
     needs: drift
     steps:
       - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: sudo xcode-select -s "$XCODE_APP" && xcodebuild -version
       - name: Sample every runnable iOS version
         run: ParityHost/Tools/sample.sh
+      # Every sampled value counts, not only the two generated files: older versions' colors,
+      # event profiles, final states, rects and defaults feed neither of them (D225). The
+      # sampling date changes on every run and is ignored.
       - name: Regenerate and compare
         run: |
           python3 Scripts/generate_ui_assets.py
           git diff --exit-code -- Sources/ZTronSearchEngineUI/Resources/Colors.xcassets \
             Sources/ZTronSearchEngineUI/ZTronSearchFieldMetrics+Sampled.swift
+          git diff -I '"date":' --exit-code -- ParityHost/Samples
       - name: Keep the samples
         if: always()
         uses: actions/upload-artifact@v4
@@ -58,7 +79,7 @@ jobs:
 
   matrix:
     name: Parity ${{ matrix.os }} / ${{ matrix.device }}
-    runs-on: macos-latest
+    runs-on: macos-26
     needs: drift
     timeout-minutes: 360
     strategy:
@@ -72,6 +93,15 @@ jobs:
           - "iPad (10th generation)"
     steps:
       - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: sudo xcode-select -s "$XCODE_APP" && xcodebuild -version
+      - name: Check that the iOS ${{ matrix.os }} simulator runtime is installed
+        run: |
+          if ! xcrun simctl list runtimes available | grep -q "iOS ${{ matrix.os }} "; then
+            echo "::error::The iOS ${{ matrix.os }} simulator runtime is not installed on this runner: the parity cells for iOS ${{ matrix.os }} / ${{ matrix.device }} cannot run here. The cell fails on purpose rather than skip. Runtimes available:"
+            xcrun simctl list runtimes available
+            exit 1
+          fi
       - name: Comparators (package tests)
         run: |
           cd ParityHost

@@ -51,6 +51,11 @@ struct HNSWGraph: Sendable {
     private(set) var maxLevel = -1
 
     private var levels: [UInt8] = []
+    /// Per node, how many bottom-layer blocks link to it: what keeps a node reachable. Kept
+    /// current once the links are in memory (computed when a mapped graph is first changed),
+    /// never persisted. Only the first node inserted may have none; the entry point reaches it
+    /// through the layers above.
+    private var inDegree: [UInt32] = []
     /// Per node, the first slot of its blocks above the bottom layer.
     private var upperOffsets: [UInt32] = []
     private var deleted = Bitset()
@@ -111,6 +116,7 @@ struct HNSWGraph: Sendable {
     mutating func reserveCapacity(nodes: Int) {
         materialize()
         levels.reserveCapacity(nodes)
+        inDegree.reserveCapacity(nodes)
         upperOffsets.reserveCapacity(nodes)
         layer0.reserveCapacity(nodes * (width0 + 1))
         deleted.reserve(nodes)
@@ -126,6 +132,7 @@ struct HNSWGraph: Sendable {
         let node = nodeCount
         let level = Self.level(forNode: node, configuration: configuration)
         levels.append(UInt8(level))
+        inDegree.append(0)
         upperOffsets.append(UInt32(upper.count))
         layer0.append(contentsOf: repeatElement(0, count: width0 + 1))
         if level > 0 {
@@ -148,9 +155,12 @@ struct HNSWGraph: Sendable {
         // the graph either way, so the entry point is settled before the failure is reported.
         let linking = Result {
             try workspace.withScratch(quantization: quantization, nodeCount: nodeCount, ef: configuration.efConstruction) { scratch in
-                try withMutableLinks { view, bottom, above in
+                try withMutableLinks { view, bottom, above, degrees in
                     var operation = HNSWOperation(graph: view, rows: rows, scratch: scratch, checksCancellation: false)
-                    try operation.link(node: node, level: level, entry: entry, top: top, layer0: bottom, upper: above, configuration: configuration)
+                    try operation.link(
+                        node: node, level: level, entry: entry, top: top,
+                        layer0: bottom, upper: above, inDegree: degrees, configuration: configuration
+                    )
                 }
             }
         }
@@ -175,6 +185,11 @@ struct HNSWGraph: Sendable {
 
     /// The nearest live nodes to a query, nearest first; ties are ordered by node number.
     ///
+    /// At most `limit` nodes come back, and never more than the live nodes or
+    /// ``HNSWConfiguration/maximumSearchBreadth``: the limit is clamped to both before it
+    /// widens the search, so a caller asking for everything (`Int.max`) gets every live node
+    /// and the scratch memory stays sized by the graph, not by the request.
+    ///
     /// - Parameter query: `dimensions` finite values.
     /// - Throws: `CancellationError` when the task is cancelled, or
     ///   ``SemanticError/corruptFile(_:)`` when a mapped graph file turns out to be damaged.
@@ -189,7 +204,8 @@ struct HNSWGraph: Sendable {
         guard entryPoint >= 0, liveCount > 0, limit > 0 else { return [] }
         let entry = entryPoint
         let top = maxLevel
-        let breadth = max(ef, limit)
+        let wanted = min(limit, liveCount, HNSWConfiguration.maximumSearchBreadth)
+        let breadth = min(max(ef, wanted), HNSWConfiguration.maximumSearchBreadth)
         let efEntry = configuration.efEntry
         var hits = try workspace.withScratch(quantization: quantization, nodeCount: nodeCount, ef: max(breadth, efEntry)) { scratch in
             try withView { view in
@@ -199,7 +215,7 @@ struct HNSWGraph: Sendable {
             }
         }
         hits.sort { $0.similarity > $1.similarity || ($0.similarity == $1.similarity && $0.node < $1.node) }
-        if hits.count > limit { hits.removeSubrange(limit...) }
+        if hits.count > wanted { hits.removeSubrange(wanted...) }
         return hits
     }
 
@@ -242,7 +258,7 @@ struct HNSWGraph: Sendable {
     }
 
     private mutating func withMutableLinks<Value>(
-        _ body: (HNSWGraphView, UnsafeMutablePointer<UInt32>, UnsafeMutablePointer<UInt32>?) throws -> Value
+        _ body: (HNSWGraphView, UnsafeMutablePointer<UInt32>, UnsafeMutablePointer<UInt32>?, UnsafeMutablePointer<UInt32>) throws -> Value
     ) rethrows -> Value {
         let nodeCount = self.nodeCount
         let width0 = self.width0
@@ -252,19 +268,22 @@ struct HNSWGraph: Sendable {
                 try deleted.words.withUnsafeBufferPointer { deletedBuffer in
                     try layer0.withUnsafeMutableBufferPointer { bottom in
                         try upper.withUnsafeMutableBufferPointer { above in
-                            let bottomBase = bottom.baseAddress.unsafelyUnwrapped
-                            return try body(
-                                HNSWGraphView(
-                                    nodeCount: nodeCount, width0: width0, width: width,
-                                    levels: levelBuffer.baseAddress.unsafelyUnwrapped,
-                                    upperOffsets: offsetBuffer.baseAddress.unsafelyUnwrapped,
-                                    deleted: deletedBuffer.baseAddress.unsafelyUnwrapped,
-                                    layer0: UnsafePointer(bottomBase),
-                                    upper: above.baseAddress.map { UnsafePointer($0) }
-                                ),
-                                bottomBase,
-                                above.baseAddress
-                            )
+                            try inDegree.withUnsafeMutableBufferPointer { degrees in
+                                let bottomBase = bottom.baseAddress.unsafelyUnwrapped
+                                return try body(
+                                    HNSWGraphView(
+                                        nodeCount: nodeCount, width0: width0, width: width,
+                                        levels: levelBuffer.baseAddress.unsafelyUnwrapped,
+                                        upperOffsets: offsetBuffer.baseAddress.unsafelyUnwrapped,
+                                        deleted: deletedBuffer.baseAddress.unsafelyUnwrapped,
+                                        layer0: UnsafePointer(bottomBase),
+                                        upper: above.baseAddress.map { UnsafePointer($0) }
+                                    ),
+                                    bottomBase,
+                                    above.baseAddress,
+                                    degrees.baseAddress.unsafelyUnwrapped
+                                )
+                            }
                         }
                     }
                 }
@@ -292,6 +311,20 @@ struct HNSWGraph: Sendable {
             }
         }
         self.mapped = nil
+        // The in-degrees of a mapped graph: counted from its bottom-layer blocks, once.
+        var degrees = [UInt32](repeating: 0, count: nodeCount)
+        layer0.withUnsafeBufferPointer { bottom in
+            guard let base = bottom.baseAddress else { return }
+            for node in 0..<nodeCount {
+                let block = base + node * (width0 + 1)
+                let count = min(Int(block[0]), width0)
+                for index in 0..<count {
+                    let neighbour = Int(block[index + 1])
+                    if neighbour < nodeCount { degrees[neighbour] &+= 1 }
+                }
+            }
+        }
+        inDegree = degrees
     }
 
     // MARK: Persistence
@@ -424,6 +457,10 @@ struct HNSWGraph: Sendable {
         guard slot == upperSlotCount, highest == maxLevel, deleted.population == deletedCount else {
             throw SemanticError.corruptFile("the sections of the graph file disagree with its header")
         }
+        // A bit past the last node would tombstone the next node inserted at runtime.
+        guard !deleted.hasBits(from: nodeCount) else {
+            throw SemanticError.corruptFile("the graph file tombstones a node it does not hold")
+        }
         if nodeCount == 0 {
             guard entryPoint == -1 else {
                 throw SemanticError.corruptFile("the graph file is empty but names an entry point")
@@ -448,6 +485,13 @@ struct HNSWGraph: Sendable {
     }
 
     // MARK: Inspection
+
+    /// How many bottom-layer blocks link to a node, for tests; `nil` while the links are still
+    /// served from the mapped file.
+    func inDegree(of node: Int) -> Int? {
+        guard node >= 0, node < inDegree.count else { return nil }
+        return Int(inDegree[node])
+    }
 
     /// The neighbours of a node on a layer.
     func neighbours(of node: Int, level: Int) -> [Int] {

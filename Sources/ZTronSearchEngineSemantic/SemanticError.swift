@@ -7,6 +7,9 @@ import Foundation
 public enum SemanticError: Error, Sendable, Equatable {
     /// A vector file or graph file was written for another embedding model.
     case modelMismatch(expected: String, found: String)
+    /// A vector file was written for other model content under the same model id: the
+    /// fingerprints of the model's files differ. Acted on like ``modelMismatch(expected:found:)``.
+    case modelContentMismatch(expected: UInt64, found: UInt64)
     /// A vector, or a file, does not have the number of dimensions the caller expects.
     case dimensionMismatch(expected: Int, found: Int)
     /// The embedding space has no dimensions, or more than ``SemanticLimits/maximumDimensions``.
@@ -23,6 +26,9 @@ public enum SemanticError: Error, Sendable, Equatable {
     case io(String)
     /// The model on disk is larger than its budget (80 MB embedding, 60 MB reranker); it is not loaded.
     case modelOverBudget(bytes: Int64, budget: Int64)
+    /// Loaded, the model grew the process's resident memory past its budget (80 MB embedding,
+    /// 60 MB reranker, specification section 15.2); it was released again.
+    case modelResidentOverBudget(bytes: Int64, budget: Int64)
     /// The model cannot be loaded or does not expose the features the adapter needs.
     case modelUnavailable(String)
     /// No usable tokenizer files sit next to the model, or they cannot be read.
@@ -39,6 +45,8 @@ extension SemanticError: CustomStringConvertible, LocalizedError {
         switch self {
         case .modelMismatch(let expected, let found):
             return "written for embedding model '\(found)', expected '\(expected)'"
+        case .modelContentMismatch(let expected, let found):
+            return "written for another build of the embedding model: content fingerprint \(String(found, radix: 16)), expected \(String(expected, radix: 16))"
         case .dimensionMismatch(let expected, let found):
             return "\(found) dimensions, expected \(expected)"
         case .unsupportedDimensions(let dimensions):
@@ -55,6 +63,8 @@ extension SemanticError: CustomStringConvertible, LocalizedError {
             return "file access failed: \(reason)"
         case .modelOverBudget(let bytes, let budget):
             return "the model takes \(bytes) bytes on disk, over its budget of \(budget) bytes; it was not loaded"
+        case .modelResidentOverBudget(let bytes, let budget):
+            return "the model took \(bytes) bytes of resident memory once loaded, over its budget of \(budget) bytes; it was released"
         case .modelUnavailable(let reason):
             return "the model is unavailable: \(reason)"
         case .tokenizerUnavailable(let reason):
@@ -71,13 +81,19 @@ extension SemanticError: CustomStringConvertible, LocalizedError {
 }
 
 /// Fixed limits of the semantic channel (specification sections 7.3 and 10).
+///
+/// The model budgets are binary megabytes (1,048,576 bytes), the unit the fixtures'
+/// `PerformanceBudget` and the conversion scripts use throughout the package; the specification
+/// writes "MB" without defining it. Read as decimal megabytes the budgets would be 4.9% tighter.
 public enum SemanticLimits: Sendable {
     /// Item and query vectors have at most this many dimensions.
     public static let maximumDimensions = 384
     /// The input window of both models, in tokens.
     public static let tokenWindow = 128
-    /// On-disk budget of the embedding model (specification section 15.5).
+    /// Budget of the embedding model: on disk before it is loaded (specification sections 7.3
+    /// and 15.5) and resident once loaded (section 15.2, "Embedding model, loaded").
     public static let embeddingModelBudget: Int64 = 80 * 1024 * 1024
-    /// On-disk budget of the cross-encoder (specification section 15.5).
+    /// Budget of the cross-encoder: on disk before it is loaded (specification sections 7.4 and
+    /// 15.5) and resident once loaded (section 15.2, "Reranker model, loaded").
     public static let rerankerModelBudget: Int64 = 60 * 1024 * 1024
 }

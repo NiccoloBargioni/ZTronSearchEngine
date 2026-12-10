@@ -49,7 +49,9 @@ public struct VectorSetCatalog: Sendable, Hashable {
     ///
     /// The chain is the one the engine uses for localized fields (section 5, rule 2): the exact
     /// tag, then the match `Bundle.preferredLocalizations(from:forPreferences:)` picks among the
-    /// sets of the same language, then the bare language, then the base set.
+    /// sets of the same language and script, then the bare language, then the base set. A set in
+    /// another script of the language (`zh-Hans` for `zh-Hant-TW`, `sr-Latn` for `sr-Cyrl`) is
+    /// not a match: its vectors describe other spellings, and the base set is the fallback.
     public func resolve(_ languageTag: String?) -> Resolution {
         guard let languageTag, !languageTag.isEmpty, !localized.isEmpty else {
             return Resolution(languageTag: nil, files: base)
@@ -63,9 +65,11 @@ public struct VectorSetCatalog: Sendable, Hashable {
             return Resolution(languageTag: exact, files: files)
         }
         // Apple's matcher answers with an arbitrary available localization when nothing
-        // matches, so its answer only counts when the language agrees.
+        // matches, so its answer only counts when the language and the script agree. Scripts
+        // are read from the tags as given: canonicalization drops a language's default script
+        // (`sr-Cyrl-RS` becomes `sr-RS`), which is the one piece of information needed here.
         for match in Bundle.preferredLocalizations(from: available, forPreferences: [wanted])
-        where Self.language(of: Self.canonical(match)) == wantedLanguage {
+        where Self.language(of: Self.canonical(match)) == wantedLanguage && Self.scriptsAgree(languageTag, match) {
             if let files = localized[match] {
                 return Resolution(languageTag: match, files: files)
             }
@@ -75,6 +79,28 @@ public struct VectorSetCatalog: Sendable, Hashable {
             return Resolution(languageTag: bare, files: files)
         }
         return Resolution(languageTag: nil, files: base)
+    }
+
+    /// The script a tag names or implies: its script subtag, or for Chinese the script its region
+    /// writes (Traditional in Taiwan, Hong Kong and Macao, Simplified elsewhere); `nil` when the
+    /// tag says nothing about it, which agrees with any script.
+    static func script(of tag: String) -> String? {
+        let subtags = tag.split(whereSeparator: { $0 == "-" || $0 == "_" }).map(String.init)
+        if subtags.count > 1, subtags[1].count == 4, subtags[1].allSatisfy(\.isLetter) {
+            return subtags[1].capitalized
+        }
+        guard subtags.first?.lowercased() == "zh" else { return nil }
+        let region = subtags.dropFirst().first { subtag in
+            (subtag.count == 2 && subtag.allSatisfy(\.isLetter)) || (subtag.count == 3 && subtag.allSatisfy(\.isNumber))
+        }
+        guard let region else { return nil }
+        return ["TW", "HK", "MO"].contains(region.uppercased()) ? "Hant" : "Hans"
+    }
+
+    /// `false` when both tags name or imply a script and the two differ.
+    static func scriptsAgree(_ lhs: String, _ rhs: String) -> Bool {
+        guard let left = script(of: lhs), let right = script(of: rhs) else { return true }
+        return left == right
     }
 
     /// Opens the vector file of the set for a locale, memory-mapped.

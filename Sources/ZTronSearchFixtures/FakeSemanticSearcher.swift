@@ -16,12 +16,14 @@ public enum FakeSemanticError: Error, Sendable, Hashable {
 /// Test hooks: an artificial delay before a query is encoded, a switch that makes encoding and
 /// neighbour search throw, and counters of the calls it received. All state lives in the actor.
 public actor FakeSemanticSearcher: SemanticSearching {
-    /// Identity of the embedding space: the provider's.
+    /// Identity of the embedding space: the embedding's.
     public nonisolated let modelID: String
-    /// Dimensions of every vector: the provider's.
+    /// Dimensions of every vector: the embedding's.
     public nonisolated let dimensions: Int
     /// The space queries are encoded in. Use it to embed the items to ``upsert(_:)``.
-    public nonisolated let provider: FakeEmbeddingProvider
+    public nonisolated let embedding: any FakeEmbedding
+    /// The lexicon-driven space, when that is the embedding the searcher was created with.
+    public nonisolated var provider: FakeEmbeddingProvider? { embedding as? FakeEmbeddingProvider }
 
     private var ids: [SearchableID] = []
     private var rows: [SearchableID: Int] = [:]
@@ -46,11 +48,16 @@ public actor FakeSemanticSearcher: SemanticSearching {
     /// Every tag passed to ``setLocale(_:)``, in order.
     public private(set) var localeTags: [String] = []
 
-    /// Creates an empty searcher over an embedding space.
+    /// Creates an empty searcher over the lexicon-driven embedding space.
     public init(provider: FakeEmbeddingProvider = FakeEmbeddingProvider()) {
-        self.provider = provider
-        self.modelID = provider.modelID
-        self.dimensions = provider.dimensions
+        self.init(embedding: provider)
+    }
+
+    /// Creates an empty searcher over any fake embedding space.
+    public init(embedding: any FakeEmbedding) {
+        self.embedding = embedding
+        self.modelID = embedding.modelID
+        self.dimensions = embedding.dimensions
     }
 
     // MARK: Test hooks
@@ -86,14 +93,14 @@ public actor FakeSemanticSearcher: SemanticSearching {
         rows[id] != nil
     }
 
-    /// Embeds items with ``provider`` and stores their vectors. Not counted as an upsert call.
+    /// Embeds items with ``embedding`` and stores their vectors. Not counted as an upsert call.
     public func index<Item: Searchable>(_ items: [Item]) {
-        store(provider.itemVectors(for: items))
+        store(embedding.itemVectors(for: items))
     }
 
     // MARK: SemanticSearching
 
-    /// Encodes a query with ``provider``. Waits for the delay first, and throws when asked to.
+    /// Encodes a query with ``embedding``. Waits for the delay first, and throws when asked to.
     /// The locale is not needed: every language shares the space.
     public func encodeQuery(_ text: String, locale: Locale?) async throws -> [Float] {
         encodeCallCount += 1
@@ -102,7 +109,7 @@ public actor FakeSemanticSearcher: SemanticSearching {
             try await Task.sleep(nanoseconds: encodeDelay)
         }
         if shouldThrow { throw FakeSemanticError.scripted }
-        return provider.queryVector(for: text)
+        return embedding.queryVector(for: text)
     }
 
     /// The `limit` stored vectors closest to `vector` by cosine, best first, found by comparing

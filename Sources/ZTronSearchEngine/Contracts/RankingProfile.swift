@@ -71,14 +71,19 @@ public struct SignalSpec: Sendable, Hashable {
 
 /// What the curation system may do to a result list.
 public struct EditorialPolicy: Sendable, Hashable {
-    /// Pins are limited per query so they cannot hide organic results. At most 3.
-    public var maximumPins: Int
+    /// Pins are limited per query so they cannot hide organic results. At most 3, whatever is
+    /// assigned: the ceiling holds on every path, not only in the initializer.
+    public var maximumPins: Int {
+        didSet { maximumPins = Self.clamped(pins: maximumPins) }
+    }
     public var appliesSuppressions: Bool
 
     public init(maximumPins: Int = 3, appliesSuppressions: Bool = true) {
-        self.maximumPins = min(max(0, maximumPins), EditorialPolicy.pinCeiling)
+        self.maximumPins = Self.clamped(pins: maximumPins)
         self.appliesSuppressions = appliesSuppressions
     }
+
+    private static func clamped(pins: Int) -> Int { min(max(0, pins), pinCeiling) }
 
     public static let pinCeiling = 3
     public static let `default` = EditorialPolicy()
@@ -86,15 +91,23 @@ public struct EditorialPolicy: Sendable, Hashable {
 
 /// The cross-encoder stage (specification section 7.4).
 public struct RerankSpec: Sendable, Hashable {
-    /// Hits reranked from the head of the semantic snapshot; at most 32.
-    public var topN: Int
-    /// Final score = `blend` x normalized cross-encoder score + (1 - `blend`) x normalized RRF score.
-    public var blend: Double
+    /// Hits reranked from the head of the semantic snapshot; 1 to 32, whatever is assigned.
+    public var topN: Int {
+        didSet { topN = Self.clamped(topN: topN) }
+    }
+    /// Final score = `blend` x normalized cross-encoder score + (1 - `blend`) x normalized RRF
+    /// score; 0...1, whatever is assigned.
+    public var blend: Double {
+        didSet { blend = Self.clamped(blend: blend) }
+    }
 
     public init(topN: Int = 16, blend: Double = 0.7) {
-        self.topN = min(max(1, topN), RerankSpec.topNCeiling)
-        self.blend = min(max(0, blend), 1)
+        self.topN = Self.clamped(topN: topN)
+        self.blend = Self.clamped(blend: blend)
     }
+
+    private static func clamped(topN: Int) -> Int { min(max(1, topN), topNCeiling) }
+    private static func clamped(blend: Double) -> Double { min(max(0, blend), 1) }
 
     public static let topNCeiling = 32
     public static let `default` = RerankSpec()

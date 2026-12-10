@@ -146,6 +146,12 @@ public struct SearchStringField: Sendable, Hashable {
         self.encoding = encoding
         self.separator = separator
     }
+
+    /// `true` when the value is, or may be per row, a key in a strings catalog.
+    var isKeyed: Bool {
+        if case .literal = encoding { return false }
+        return true
+    }
 }
 
 /// A column whose value becomes a typed filter through `Schema.Filter.init?(key:value:)`.

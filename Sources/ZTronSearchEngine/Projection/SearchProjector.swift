@@ -65,6 +65,8 @@ public struct SearchProjector: Sendable {
         let base = (item as? any ErasedSearchable)?.erasedBase ?? item
         let localized = base as? any LocalizedSearchable
         let baseLanguage = localized?.searchLanguage.map(LanguageTag.canonical)
+        // A row carries one tag per base surface: literal fields keep the tag the host declared.
+        let fieldLanguages = (base as? any FieldLanguageSearchable)?.searchFieldLanguages
         let localizations = localized?.searchLocalizations ?? [:]
         let available = localizations.keys.sorted()
 
@@ -79,13 +81,14 @@ public struct SearchProjector: Sendable {
         let activeChain = available.isEmpty ? [] : session.chain(available: available, preference: languages.active)
 
         var title = baseTitle
-        var titleLanguage = baseLanguage
+        var titleLanguage = fieldLanguages?.title ?? baseLanguage
         var text = baseText
-        var textLanguage = baseLanguage
+        var textLanguage = fieldLanguages?.text ?? baseLanguage
         var keywords = baseKeywords
-        var keywordsLanguage = baseLanguage
+        var keywordsLanguage = fieldLanguages?.keywords ?? baseLanguage
         var caption = baseCaption
-        var captionLanguage = baseLanguage
+        var captionLanguage = fieldLanguages?.caption ?? baseLanguage
+        let ocrLanguage = fieldLanguages?.ocrText ?? baseLanguage
         var winner: String?
         var alt: [String] = []
         var altLanguages: [String?] = []
@@ -106,34 +109,49 @@ public struct SearchProjector: Sendable {
             if let value = Self.nonEmpty(localization.caption) { caption = value; captionLanguage = canonical; winner = canonical }
         }
 
-        // A base surface shadowed by a localization stays reachable at low weight.
-        if title != baseTitle { appendAlt(baseTitle, baseLanguage) }
-        if text != baseText { appendAlt(baseText, baseLanguage) }
-        if keywords != baseKeywords, !baseKeywords.isEmpty { appendAlt(baseKeywords.joined(separator: ", "), baseLanguage) }
-        if caption != baseCaption { appendAlt(baseCaption, baseLanguage) }
+        // A base surface shadowed by a localization is a surface in the base language. It feeds
+        // `localizedAlt` when the policy covers that language: under `.all`, or when a second
+        // installed language is the base language. Otherwise the base surface is only a fallback
+        // (section 5): under `.none` nothing but the active locale's surfaces is indexed.
+        func covers(_ language: String?) -> Bool {
+            if languages.includesAllLanguages { return true }
+            guard let language else { return false }
+            return languages.secondary.contains { LanguageTag.sameLanguage($0, language) }
+        }
+        // Multi-valued surfaces stay one element per value, so a phrase never matches across
+        // two keywords (`SearchDocument.forEachSurface`).
+        if title != baseTitle, covers(fieldLanguages?.title ?? baseLanguage) { appendAlt(baseTitle, fieldLanguages?.title ?? baseLanguage) }
+        if text != baseText, covers(fieldLanguages?.text ?? baseLanguage) { appendAlt(baseText, fieldLanguages?.text ?? baseLanguage) }
+        if keywords != baseKeywords, covers(fieldLanguages?.keywords ?? baseLanguage) {
+            for keyword in baseKeywords where !keywords.contains(keyword) { appendAlt(keyword, fieldLanguages?.keywords ?? baseLanguage) }
+        }
+        if caption != baseCaption, covers(fieldLanguages?.caption ?? baseLanguage) { appendAlt(baseCaption, fieldLanguages?.caption ?? baseLanguage) }
 
-        // Secondary languages (section 5, rule 3).
+        // Secondary languages (section 5, rule 3): every surface of theirs that did not win a
+        // primary field. A tag the active chain also holds still counts when its surface lost
+        // (a `pt-BR` title next to the `pt-PT` one that won), so a query typed in it hits.
         if !available.isEmpty {
-            var consumed = Set(activeChain)
+            var taken = Set<String>()
             var secondaryTags: [String] = []
             for preference in languages.secondary {
-                for tag in session.chain(available: available, preference: preference) where consumed.insert(tag).inserted {
+                for tag in session.chain(available: available, preference: preference) where taken.insert(tag).inserted {
                     secondaryTags.append(tag)
                 }
             }
             if languages.includesAllLanguages {
-                for tag in available where consumed.insert(tag).inserted {
+                for tag in available where taken.insert(tag).inserted {
                     secondaryTags.append(tag)
                 }
             }
             for tag in secondaryTags {
                 guard let localization = localizations[tag] else { continue }
                 let canonical = LanguageTag.canonical(tag)
-                appendAlt(localization.title, canonical)
-                appendAlt(localization.text, canonical)
-                let localizedKeywords = localization.keywords.filter { Self.nonEmpty($0) != nil }
-                if !localizedKeywords.isEmpty { appendAlt(localizedKeywords.joined(separator: ", "), canonical) }
-                appendAlt(localization.caption, canonical)
+                if let value = Self.nonEmpty(localization.title), value != title { appendAlt(value, canonical) }
+                if let value = Self.nonEmpty(localization.text), value != text { appendAlt(value, canonical) }
+                for keyword in localization.keywords where Self.nonEmpty(keyword) != nil && !keywords.contains(keyword) {
+                    appendAlt(keyword, canonical)
+                }
+                if let value = Self.nonEmpty(localization.caption), value != caption { appendAlt(value, canonical) }
             }
         }
 
@@ -160,7 +178,7 @@ public struct SearchProjector: Sendable {
                 text: textLanguage,
                 keywords: keywordsLanguage,
                 caption: captionLanguage,
-                ocrText: baseLanguage,
+                ocrText: ocrLanguage,
                 localizedAlt: altLanguages
             )
         )

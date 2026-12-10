@@ -19,7 +19,8 @@ import ZTronSearchEngine
 /// Little-endian, sections padded to 8 bytes, the vectors to 64:
 ///
 ///     header (56 bytes)   magic "ZTVS", version, byte-order mark, dimensions, row count,
-///                         live count, model id length, rows digest, id blob length
+///                         live count, model id length, rows digest, id blob length,
+///                         model content fingerprint (0 when unknown)
 ///     model id            UTF-8
 ///     offsets, scales     2 x dimensions x Float32      quantization parameters
 ///     tombstones          ceil(rows / 64) x UInt64      one bit per row
@@ -28,8 +29,16 @@ import ZTronSearchEngine
 ///     sorted ordinals     live x UInt32                 live rows ordered by id, for lookup
 ///     vectors             rows x dimensions x Int8
 ///
-/// Nothing but the small leading sections is touched when a file is opened: ids are sliced out
-/// of the blob on demand and found by binary search over the sorted ordinals.
+/// Opening a file reads the header, the quantization parameters, the tombstones and the id
+/// tables, which are checked whole (ascending offsets inside the blob; every live row once in
+/// the sorted ordinals, in id order) so that a damaged table is refused instead of missing
+/// lookups and trapping at the next write. The vectors are not touched: ids are sliced out of
+/// the blob on demand and found by binary search over the sorted ordinals.
+///
+/// Ids are compared as `SearchableID` compares them, by canonical equivalence: a row stored
+/// under one Unicode normalization form is found, replaced and removed under the other (NFC and
+/// NFD, the two forms hosts and pipelines produce). The spelling stored, and returned by
+/// searches, is the one the host used last for the id.
 public struct QuantizedVectorStore: Sendable {
     /// What a caller requires of a vector file before it will use it.
     public struct Expectation: Sendable, Hashable {
@@ -37,11 +46,16 @@ public struct QuantizedVectorStore: Sendable {
         public var modelID: String
         /// The dimensions the file must hold.
         public var dimensions: Int
+        /// The content fingerprint of the model (``EmbeddingProvider/modelFingerprint()``). When
+        /// both this and the file's are known (not `nil`, not 0) they must agree; a file written
+        /// before fingerprints were recorded opens under any.
+        public var modelFingerprint: UInt64?
 
         /// Creates an expectation.
-        public init(modelID: String, dimensions: Int) {
+        public init(modelID: String, dimensions: Int, modelFingerprint: UInt64? = nil) {
             self.modelID = modelID
             self.dimensions = dimensions
+            self.modelFingerprint = modelFingerprint
         }
     }
 
@@ -63,6 +77,11 @@ public struct QuantizedVectorStore: Sendable {
 
     /// Identity of the embedding space the vectors belong to.
     public let modelID: String
+    /// Content fingerprint of the model the vectors were computed with
+    /// (``EmbeddingProvider/modelFingerprint()``); 0 when unknown. Files written before the
+    /// fingerprint was recorded, or for a provider without one, hold 0 and open under any model
+    /// of the same id.
+    public let modelFingerprint: UInt64
     /// Components per vector.
     public let dimensions: Int
     /// How the stored codes map to values.
@@ -89,6 +108,12 @@ public struct QuantizedVectorStore: Sendable {
     private let headerDigest: UInt64
     /// `true` until the first change after the store was built or opened.
     private var isPristine = true
+    /// Per dimension, the smallest and largest raw value the store was given, by ``build`` and
+    /// every ``upsert(_:vector:)``. Kept in memory only: a store opened from a file starts
+    /// without them. They let ``compacted(refitting:)`` refit the ranges to what was really
+    /// stored, clamped components included.
+    private var observedMinima: [Float]?
+    private var observedMaxima: [Float]?
 
     /// Rows that hold a current vector.
     public private(set) var liveCount: Int
@@ -109,7 +134,10 @@ public struct QuantizedVectorStore: Sendable {
     // MARK: Creation
 
     /// An empty store for vectors that arrive at runtime.
-    public init(modelID: String, dimensions: Int, quantization: VectorQuantization) throws {
+    ///
+    /// - Parameter modelFingerprint: The content fingerprint of the model, recorded in the file
+    ///   next to its id; 0 when unknown.
+    public init(modelID: String, dimensions: Int, quantization: VectorQuantization, modelFingerprint: UInt64 = 0) throws {
         guard (1...SemanticLimits.maximumDimensions).contains(dimensions) else {
             throw SemanticError.unsupportedDimensions(dimensions)
         }
@@ -117,6 +145,7 @@ public struct QuantizedVectorStore: Sendable {
             throw SemanticError.dimensionMismatch(expected: dimensions, found: quantization.dimensions)
         }
         self.modelID = modelID
+        self.modelFingerprint = modelFingerprint
         self.dimensions = dimensions
         self.quantization = quantization
         self.base = Data()
@@ -141,16 +170,26 @@ public struct QuantizedVectorStore: Sendable {
     ///   - dimensions: Components per vector; 1...384.
     ///   - quantization: Parameters to quantize with. `nil` fits them to `vectors`
     ///     (``VectorQuantization/fitted(to:dimensions:headroom:minimumSampleCount:)``).
-    /// - Throws: ``SemanticError/dimensionMismatch(expected:found:)`` or
-    ///   ``SemanticError/invalidVector(_:)`` for a vector that does not fit the space.
+    ///   - modelFingerprint: The content fingerprint of the model, recorded in the file next to
+    ///     its id; 0 when unknown.
+    /// - Throws: ``SemanticError/dimensionMismatch(expected:found:)`` for a vector, or a
+    ///   quantization, that does not have `dimensions` components, or
+    ///   ``SemanticError/invalidVector(_:)`` for a vector that is not finite. Nothing is
+    ///   encoded before every input has been checked.
     public static func build(
         from vectors: [(SearchableID, [Float])],
         modelID: String,
         dimensions: Int,
-        quantization: VectorQuantization? = nil
+        quantization: VectorQuantization? = nil,
+        modelFingerprint: UInt64 = 0
     ) throws -> QuantizedVectorStore {
         guard (1...SemanticLimits.maximumDimensions).contains(dimensions) else {
             throw SemanticError.unsupportedDimensions(dimensions)
+        }
+        // The encoder runs over the quantization's dimensions and the buffers below are sized
+        // by the space's: the two must agree before a single code is written.
+        if let quantization, quantization.dimensions != dimensions {
+            throw SemanticError.dimensionMismatch(expected: dimensions, found: quantization.dimensions)
         }
         // Last occurrence wins, at the position of the first.
         var rowOfID: [SearchableID: Int] = [:]
@@ -174,6 +213,8 @@ public struct QuantizedVectorStore: Sendable {
         var codes = [Int8](repeating: 0, count: ids.count * dimensions)
         var digest: UInt64 = 0
         var scratch = [Float](repeating: 0, count: dimensions)
+        var minima = [Float](repeating: .greatestFiniteMagnitude, count: dimensions)
+        var maxima = [Float](repeating: -.greatestFiniteMagnitude, count: dimensions)
         try codes.withUnsafeMutableBufferPointer { codeBuffer in
             try scratch.withUnsafeMutableBufferPointer { work in
                 guard let codeBase = codeBuffer.baseAddress, let workBase = work.baseAddress else { return }
@@ -186,17 +227,23 @@ public struct QuantizedVectorStore: Sendable {
                         let target = codeBase + row * dimensions
                         parameters.encode(valueBase, into: target, scratch: workBase)
                         digest ^= Self.rowHash(ordinal: row, codes: target, dimensions: dimensions)
+                        Self.observe(valueBase, minima: &minima, maxima: &maxima, dimensions: dimensions)
                     }
                 }
             }
         }
 
-        var staging = try QuantizedVectorStore(modelID: modelID, dimensions: dimensions, quantization: parameters)
+        var staging = try QuantizedVectorStore(modelID: modelID, dimensions: dimensions, quantization: parameters, modelFingerprint: modelFingerprint)
         staging.appendedCodes = codes
         staging.appendedIDs = ids
         staging.rowsDigest = digest
         staging.liveCount = ids.count
-        return try QuantizedVectorStore(data: staging.encoded())
+        var store = try QuantizedVectorStore(data: staging.encoded())
+        if !ids.isEmpty {
+            store.observedMinima = minima
+            store.observedMaxima = maxima
+        }
+        return store
     }
 
     /// Opens a vector file memory-mapped.
@@ -207,7 +254,8 @@ public struct QuantizedVectorStore: Sendable {
     /// - Parameters:
     ///   - url: The file to open.
     ///   - expectation: The model and dimensions the caller will search with.
-    /// - Throws: ``SemanticError/modelMismatch(expected:found:)`` or
+    /// - Throws: ``SemanticError/modelMismatch(expected:found:)``,
+    ///   ``SemanticError/modelContentMismatch(expected:found:)`` or
     ///   ``SemanticError/dimensionMismatch(expected:found:)`` when the file was written for
     ///   another space; ``SemanticError/corruptFile(_:)``,
     ///   ``SemanticError/unsupportedFormatVersion(found:supported:)`` or ``SemanticError/io(_:)``
@@ -221,6 +269,10 @@ public struct QuantizedVectorStore: Sendable {
             guard store.dimensions == expectation.dimensions else {
                 throw SemanticError.dimensionMismatch(expected: expectation.dimensions, found: store.dimensions)
             }
+            // Two known fingerprints must agree; an unknown one on either side cannot disagree.
+            if let expected = expectation.modelFingerprint, expected != 0, store.modelFingerprint != 0, store.modelFingerprint != expected {
+                throw SemanticError.modelContentMismatch(expected: expected, found: store.modelFingerprint)
+            }
         }
         return store
     }
@@ -232,6 +284,7 @@ public struct QuantizedVectorStore: Sendable {
         var rowCount = 0
         var liveCount = 0
         var rowsDigest: UInt64 = 0
+        var modelFingerprint: UInt64 = 0
         var offsets: [Float] = []
         var scales: [Float] = []
         var tombstoneWords: [UInt64] = []
@@ -265,7 +318,7 @@ public struct QuantizedVectorStore: Sendable {
                 throw SemanticError.corruptFile("the vector file declares an impossible id table")
             }
             idBlobLength = Int(blobLength)
-            _ = try reader.readUInt64()
+            modelFingerprint = try reader.readUInt64()
 
             modelID = try reader.readString(byteCount: modelIDLength)
             try reader.align(to: 8)
@@ -283,8 +336,16 @@ public struct QuantizedVectorStore: Sendable {
             guard reader.offset == raw.count else {
                 throw SemanticError.corruptFile("the vector file has \(raw.count - reader.offset) unexpected trailing bytes")
             }
-            let lastOffset = raw.loadUnaligned(fromByteOffset: idOffsetsStart + rowCount * 4, as: UInt32.self)
-            guard Int(UInt32(littleEndian: lastOffset)) == idBlobLength else {
+            // The id offsets ascend from 0 to the blob length: every id is a span inside the blob.
+            var previous: UInt32 = 0
+            for row in 0...rowCount {
+                let offset = UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: idOffsetsStart + row * 4, as: UInt32.self))
+                guard offset >= previous, Int(offset) <= idBlobLength, row > 0 || offset == 0 else {
+                    throw SemanticError.corruptFile("the id table of the vector file is inconsistent")
+                }
+                previous = offset
+            }
+            guard Int(previous) == idBlobLength else {
                 throw SemanticError.corruptFile("the id table of the vector file is inconsistent")
             }
         }
@@ -292,6 +353,32 @@ public struct QuantizedVectorStore: Sendable {
         let tombstones = Bitset(words: tombstoneWords)
         guard rowCount - tombstones.population == liveCount else {
             throw SemanticError.corruptFile("the tombstones of the vector file do not match its live count")
+        }
+        // A bit past the last row would tombstone the next row appended at runtime.
+        guard !tombstones.hasBits(from: rowCount) else {
+            throw SemanticError.corruptFile("the vector file tombstones a row it does not hold")
+        }
+        // The sorted ordinals name every live row once, in ascending id order, or the binary
+        // search over them is unsound.
+        try data.withUnsafeBytes { raw in
+            func span(_ row: Int) -> UnsafeRawBufferPointer {
+                let start = Int(UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: idOffsetsStart + row * 4, as: UInt32.self)))
+                let end = Int(UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: idOffsetsStart + (row + 1) * 4, as: UInt32.self)))
+                return UnsafeRawBufferPointer(rebasing: raw[(idBlobStart + start)..<(idBlobStart + end)])
+            }
+            var seen = Bitset(capacity: rowCount)
+            var last: UnsafeRawBufferPointer?
+            for index in 0..<liveCount {
+                let ordinal = Int(UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: sortedStart + index * 4, as: UInt32.self)))
+                guard ordinal < rowCount, !tombstones.contains(ordinal), seen.insert(ordinal) else {
+                    throw SemanticError.corruptFile("the sorted ordinals of the vector file are inconsistent")
+                }
+                let id = span(ordinal)
+                if let last, Self.compare(last, id) >= 0 {
+                    throw SemanticError.corruptFile("the sorted ordinals of the vector file are not in id order")
+                }
+                last = id
+            }
         }
         let quantization: VectorQuantization
         do {
@@ -301,6 +388,7 @@ public struct QuantizedVectorStore: Sendable {
         }
 
         self.modelID = modelID
+        self.modelFingerprint = modelFingerprint
         self.dimensions = dimensions
         self.quantization = quantization
         self.base = data
@@ -376,7 +464,7 @@ public struct QuantizedVectorStore: Sendable {
         writer.append(UInt32(0))
         writer.append(rowsDigest)
         writer.append(UInt64(idBlob.count))
-        writer.append(UInt64(0))
+        writer.append(modelFingerprint)
         writer.append(utf8: modelID)
         writer.align(to: 8)
         writer.append(elements: quantization.offsets)
@@ -397,31 +485,155 @@ public struct QuantizedVectorStore: Sendable {
         return writer.data
     }
 
-    /// A store with the same live vectors and no tombstones.
+    /// A store with the same live vectors and no tombstones, its quantization refitted to them
+    /// when the data allows.
     ///
     /// Ordinals are renumbered in their current order, so a graph built over this store does
     /// not fit the result: rebuild it.
-    public func compacted() throws -> QuantizedVectorStore {
+    ///
+    /// The ranges were fitted once, to the sample the store started with; vectors that arrived
+    /// since may clamp against them, or use a fraction of them. With at least
+    /// `minimumSampleCount` live rows the ranges are fitted again, to the raw values the store
+    /// was given (``build(from:modelID:dimensions:quantization:modelFingerprint:)`` and every
+    /// ``upsert(_:vector:)`` record their extremes) merged with the decoded values of the live
+    /// rows. A store opened from a file knows no raw values: it refits from its decoded rows
+    /// when none of them sits at the clamp limit, and keeps its ranges when one does, because a
+    /// clamped code cannot say what the value was. A refit happens only when it is worth the
+    /// re-encoding: when a value the store has seen lies outside the current range of its
+    /// dimension (it was clamped), or when the new step would be at most three quarters of the
+    /// current one somewhere (the range was too wide, as the provisional range of a runtime set is);
+    /// ranges that already fit their data are kept and the codes copied as they are. A row
+    /// re-encoded onto new ranges gains at most half the new step of error on top of the half
+    /// step it had; the vectors given again afterwards, as core gives them on every rebuild, are
+    /// stored precisely.
+    ///
+    /// - Parameters:
+    ///   - minimumSampleCount: Live rows, and `vectors`, needed for a refit
+    ///     (``VectorQuantization/defaultMinimumSampleCount`` by default).
+    ///   - vectors: Raw vectors about to be stored, taken into the fit as if they were: a set
+    ///     refitted just before a batch is stored stores the batch at the fitted precision.
+    public func compacted(
+        refitting minimumSampleCount: Int = VectorQuantization.defaultMinimumSampleCount,
+        observing vectors: [[Float]] = []
+    ) throws -> QuantizedVectorStore {
+        for vector in vectors where vector.count != dimensions {
+            throw SemanticError.dimensionMismatch(expected: dimensions, found: vector.count)
+        }
+        let refit = try refittedQuantization(minimumSampleCount: minimumSampleCount, observing: vectors)
+        let parameters = refit?.quantization ?? quantization
         var codes: [Int8] = []
         codes.reserveCapacity(liveCount * dimensions)
         var ids: [SearchableID] = []
         ids.reserveCapacity(liveCount)
         var digest: UInt64 = 0
+        var decoded = [Float](repeating: 0, count: dimensions)
+        var scratch = [Float](repeating: 0, count: dimensions)
+        var recoded = [Int8](repeating: 0, count: dimensions)
         withRows { rows in
-            for ordinal in 0..<count {
-                guard let id = id(at: ordinal) else { continue }
-                let row = rows.row(ordinal)
-                digest ^= Self.rowHash(ordinal: ids.count, codes: row, dimensions: dimensions)
-                codes.append(contentsOf: UnsafeBufferPointer(start: row, count: dimensions))
-                ids.append(id)
+            decoded.withUnsafeMutableBufferPointer { decodedBuffer in
+                scratch.withUnsafeMutableBufferPointer { scratchBuffer in
+                    recoded.withUnsafeMutableBufferPointer { recodedBuffer in
+                        guard let decodedBase = decodedBuffer.baseAddress, let scratchBase = scratchBuffer.baseAddress,
+                              let recodedBase = recodedBuffer.baseAddress else { return }
+                        for ordinal in 0..<count {
+                            guard let id = id(at: ordinal) else { continue }
+                            var row = rows.row(ordinal)
+                            if refit != nil {
+                                // Decode under the old ranges, encode under the new ones.
+                                quantization.decode(row, into: decodedBase)
+                                parameters.encode(decodedBase, into: recodedBase, scratch: scratchBase)
+                                row = UnsafePointer(recodedBase)
+                            }
+                            digest ^= Self.rowHash(ordinal: ids.count, codes: row, dimensions: dimensions)
+                            codes.append(contentsOf: UnsafeBufferPointer(start: row, count: dimensions))
+                            ids.append(id)
+                        }
+                    }
+                }
             }
         }
-        var staging = try QuantizedVectorStore(modelID: modelID, dimensions: dimensions, quantization: quantization)
+        var staging = try QuantizedVectorStore(modelID: modelID, dimensions: dimensions, quantization: parameters, modelFingerprint: modelFingerprint)
         staging.appendedCodes = codes
         staging.appendedIDs = ids
         staging.rowsDigest = digest
         staging.liveCount = ids.count
-        return try QuantizedVectorStore(data: staging.encoded())
+        var compact = try QuantizedVectorStore(data: staging.encoded())
+        // What the refit saw is what the compact store has seen.
+        compact.observedMinima = refit?.minima ?? observedMinima
+        compact.observedMaxima = refit?.maxima ?? observedMaxima
+        return compact
+    }
+
+    /// The ranges to compact with, or `nil` when the current ones stay: too few rows for a fit,
+    /// no raw values and a code at the clamp limit, or a fit that equals the current ranges.
+    private func refittedQuantization(minimumSampleCount: Int, observing vectors: [[Float]] = []) throws -> (quantization: VectorQuantization, minima: [Float], maxima: [Float])? {
+        let sampleCount = liveCount + vectors.count
+        guard sampleCount >= max(2, minimumSampleCount), liveCount > 0 else { return nil }
+        let length = vDSP_Length(dimensions)
+        var minima = [Float](repeating: .greatestFiniteMagnitude, count: dimensions)
+        var maxima = [Float](repeating: -.greatestFiniteMagnitude, count: dimensions)
+        var decoded = [Float](repeating: 0, count: dimensions)
+        withRows { rows in
+            decoded.withUnsafeMutableBufferPointer { decodedBuffer in
+                guard let decodedBase = decodedBuffer.baseAddress else { return }
+                for ordinal in 0..<count where !tombstones.contains(ordinal) {
+                    quantization.decode(rows.row(ordinal), into: decodedBase)
+                    Self.observe(UnsafePointer(decodedBase), minima: &minima, maxima: &maxima, dimensions: dimensions)
+                }
+            }
+        }
+        for vector in vectors {
+            vector.withUnsafeBufferPointer { values in
+                guard let base = values.baseAddress else { return }
+                Self.observe(base, minima: &minima, maxima: &maxima, dimensions: dimensions)
+            }
+        }
+        if let observedMinima, let observedMaxima {
+            // The raw values say what every clamped component really was.
+            minima.withUnsafeMutableBufferPointer { low in
+                maxima.withUnsafeMutableBufferPointer { high in
+                    guard let lowBase = low.baseAddress, let highBase = high.baseAddress else { return }
+                    vDSP_vmin(lowBase, 1, observedMinima, 1, lowBase, 1, length)
+                    vDSP_vmax(highBase, 1, observedMaxima, 1, highBase, 1, length)
+                }
+            }
+        } else if vectors.isEmpty {
+            // A decoded extreme within half a step of the edge of its range is a code at the
+            // clamp limit: the value behind it is unknown, and so are the ranges it would need.
+            for dimension in 0..<dimensions {
+                let range = quantization.range(dimension: dimension)
+                let halfStep = quantization.maximumRoundTripError(dimension: dimension)
+                if minima[dimension] < range.lowerBound + halfStep || maxima[dimension] > range.upperBound - halfStep {
+                    return nil
+                }
+            }
+        }
+        let fitted = try VectorQuantization.fitted(minima: minima, maxima: maxima, sampleCount: sampleCount)
+        guard fitted != quantization, isWorthRefitting(to: fitted, minima: minima, maxima: maxima) else { return nil }
+        return (fitted, minima, maxima)
+    }
+
+    /// `true` when the current ranges clamp a value the store has seen, or when `fitted` makes
+    /// the step at most three quarters of the current one on some dimension.
+    private func isWorthRefitting(to fitted: VectorQuantization, minima: [Float], maxima: [Float]) -> Bool {
+        for dimension in 0..<dimensions {
+            let range = quantization.range(dimension: dimension)
+            if minima[dimension] < range.lowerBound || maxima[dimension] > range.upperBound { return true }
+            if fitted.scales[dimension] * 4 <= quantization.scales[dimension] * 3 { return true }
+        }
+        return false
+    }
+
+    /// Folds `dimensions` values into running per-dimension extremes.
+    private static func observe(_ values: UnsafePointer<Float>, minima: inout [Float], maxima: inout [Float], dimensions: Int) {
+        let length = vDSP_Length(dimensions)
+        minima.withUnsafeMutableBufferPointer { low in
+            maxima.withUnsafeMutableBufferPointer { high in
+                guard let lowBase = low.baseAddress, let highBase = high.baseAddress else { return }
+                vDSP_vmin(lowBase, 1, values, 1, lowBase, 1, length)
+                vDSP_vmax(highBase, 1, values, 1, highBase, 1, length)
+            }
+        }
     }
 
     // MARK: Lookup
@@ -512,6 +724,17 @@ public struct QuantizedVectorStore: Sendable {
     @discardableResult
     public mutating func upsert(_ id: SearchableID, vector: [Float]) throws -> UpsertOutcome {
         let codes = try quantization.encode(vector)
+        if var minima = observedMinima, var maxima = observedMaxima {
+            vector.withUnsafeBufferPointer { values in
+                guard let base = values.baseAddress else { return }
+                Self.observe(base, minima: &minima, maxima: &maxima, dimensions: dimensions)
+            }
+            observedMinima = minima
+            observedMaxima = maxima
+        } else {
+            observedMinima = vector
+            observedMaxima = vector
+        }
         let existing = ordinal(of: id)
         if let existing {
             let same = withRows { rows in
@@ -680,9 +903,24 @@ public struct QuantizedVectorStore: Sendable {
     }
 
     /// Binary search over the sorted ordinals of the mapped file. Tombstones are not consulted.
+    ///
+    /// The spelling given is tried first; it is the only one a plain ASCII id has. A row the
+    /// file spells in the other normalization form is found through the NFC and NFD forms of
+    /// the id, so the two spellings `SearchableID` treats as one id are one row here too.
     private func baseOrdinal(of id: SearchableID) -> Int? {
         guard sortedCount > 0 else { return nil }
-        var key = id.rawValue
+        if let ordinal = baseOrdinal(ofSpelling: id.rawValue) { return ordinal }
+        guard !id.rawValue.utf8.allSatisfy({ $0 < 0x80 }) else { return nil }
+        for alternate in [id.rawValue.precomposedStringWithCanonicalMapping, id.rawValue.decomposedStringWithCanonicalMapping]
+        where !alternate.utf8.elementsEqual(id.rawValue.utf8) {
+            if let ordinal = baseOrdinal(ofSpelling: alternate) { return ordinal }
+        }
+        return nil
+    }
+
+    /// The row whose id is spelled exactly `spelling`, byte for byte.
+    private func baseOrdinal(ofSpelling spelling: String) -> Int? {
+        var key = spelling
         return key.withUTF8 { keyBytes in
             base.withUnsafeBytes { raw -> Int? in
                 var low = 0

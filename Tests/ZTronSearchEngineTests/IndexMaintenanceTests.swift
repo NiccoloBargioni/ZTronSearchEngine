@@ -435,7 +435,11 @@ final class IndexMaintenanceTests: XCTestCase {
         XCTAssertEqual(unconstrained?.phase, .semantic)
         let constrained = await TestSupport.final(service, SearchQuery(text: "whatever else", tokens: [.filter(.platform(.mac))]))
         let limits = await recorder.limits
-        XCTAssertEqual(limits, [50, 200], "50 neighbours, four times as many when a constraint will thin them out")
+        // Section 10's bound first, for every query; a constrained query whose survivors fall
+        // short (13 of the first 50) asks again for four times as many (C1-s02-retrieval-01,
+        // C2-m03-semantic-13: the former direct ask for 200 exceeded the bound and still lost
+        // the matches of selective constraints).
+        XCTAssertEqual(limits, [50, 50, 200], "50 neighbours; four times as many only after a constraint thinned them out")
         let hits = constrained?.hits ?? []
         XCTAssertEqual(hits.count, 20)
         XCTAssertTrue(hits.allSatisfy { Int($0.id.rawValue.dropFirst())! % 4 == 0 }, "no hit violates the filter")

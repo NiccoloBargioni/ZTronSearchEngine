@@ -64,6 +64,12 @@ def sample_version(version, runtime, types, options, xctestrun):
     udid = matrix.simulator(version, device, runtime, types)
     matrix.boot(udid)
     work = matrix.HOST / ".derived" / "samples" / version
+
+    def fail(message):
+        # A failure must not leave the simulator booted.
+        if not options.keep_booted:
+            matrix.simctl("shutdown", udid, check=False)
+        sys.exit(message)
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
 
@@ -73,7 +79,7 @@ def sample_version(version, runtime, types, options, xctestrun):
         matrix.simctl("ui", udid, "content_size", simctl_name)
         sample = run_sampler(udid, xctestrun, work, "testSampleAppearance", work / f"light-{name}.json")
         if sample is None:
-            sys.exit(f"iOS {version}: the sampler wrote nothing at content size {name}, see {work}/light-{name}.log")
+            fail(f"iOS {version}: the sampler wrote nothing at content size {name}, see {work}/light-{name}.log")
         by_size[name] = sample
         matrix.log(f"iOS {version}: sampled content size {name}: field height {sample['metrics'].get('fieldHeight')}")
 
@@ -82,14 +88,14 @@ def sample_version(version, runtime, types, options, xctestrun):
         matrix.configure(udid, appearance, "L")
         sample = run_sampler(udid, xctestrun, work, "testSampleAppearance", work / f"{appearance}-large.json")
         if sample is None:
-            sys.exit(f"iOS {version}: the sampler wrote nothing under the {appearance} appearance, see {work}/{appearance}-large.log")
+            fail(f"iOS {version}: the sampler wrote nothing under the {appearance} appearance, see {work}/{appearance}-large.log")
         by_appearance[key] = sample
         matrix.log(f"iOS {version}: sampled appearance {appearance}")
 
     matrix.configure(udid, "light", "L")
     behavior = run_sampler(udid, xctestrun, work, "testSampleBehavior", work / "behavior.json")
     if behavior is None:
-        sys.exit(f"iOS {version}: the behavior sampler wrote nothing, see {work}/behavior.log")
+        fail(f"iOS {version}: the behavior sampler wrote nothing, see {work}/behavior.log")
     matrix.log(f"iOS {version}: sampled behavior: {json.dumps({k: v for k, v in behavior.items() if k != 'notes'})}")
     if not options.keep_booted:
         matrix.simctl("shutdown", udid, check=False)
@@ -113,6 +119,13 @@ def sample_version(version, runtime, types, options, xctestrun):
                 continue
             colors[name][key] = resolved
             if rendered is None:
+                continue
+            if rendered[3] > 1.001:
+                # Solved from two renderings, an opacity above 1 means the pixels did not come
+                # from one color composited over the background: on iOS 26 the glass of a
+                # token or of the field changes what is behind it. Nothing can be read off it.
+                notes.append(f"{name} ({key}): the drawn color could not be solved from pixels (opacity {rendered[3]:.3f} > 1: "
+                             "what is behind the view shows through it changed); the resolved UIColor is kept")
                 continue
             # A rendering knows a color to 8 bits; a translucent one, solved from two renderings,
             # to a little less. Within that, the resolved UIColor is the exact value of what is

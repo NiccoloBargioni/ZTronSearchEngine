@@ -78,7 +78,8 @@ final class MLXLanguageModelTests: XCTestCase {
         let model = MLXLanguageModel(asset: asset)
         XCTAssertEqual(model.descriptor.asset, asset)
         XCTAssertEqual(model.descriptor.contextWindow, 4_096)
-        XCTAssertEqual(model.descriptor.minimumPhysicalMemory, 6 * 1_024 * 1_024 * 1_024)
+        // What a device sold with 6 GB reports clears this; what a 4 GB device reports does not (D43).
+        XCTAssertEqual(model.descriptor.minimumPhysicalMemory, 4_831_838_208)
         // iOS 17.0 is the floor the specification names. A Mac reports its macOS version, and
         // there the floor of mlx-swift is 14.0.
         #if os(macOS)
@@ -120,9 +121,13 @@ final class MLXLanguageModelTests: XCTestCase {
 
     func testTuningDefaults() {
         XCTAssertEqual(MLXLanguageModel.Tuning.default.bufferCacheLimit, 32 * 1_024 * 1_024)
-        XCTAssertNil(MLXLanguageModel.Tuning.default.prefillStepSize)
+        // 64-token prefill chunks bound a cancellation during the prefill (C2-m05-adapters-05).
+        XCTAssertEqual(MLXLanguageModel.Tuning.default.prefillStepSize, 64)
+        XCTAssertEqual(MLXLanguageModel.Tuning.defaultPrefillStepSize, 64)
         let tuning = MLXLanguageModel.Tuning(bufferCacheLimit: nil, prefillStepSize: 128)
         XCTAssertEqual(MLXLanguageModel(asset: asset, tuning: tuning).tuning, tuning)
+        // `nil` keeps the model's own chunking.
+        XCTAssertNil(MLXLanguageModel.Tuning(prefillStepSize: nil).prefillStepSize)
     }
 
     // MARK: - Loading

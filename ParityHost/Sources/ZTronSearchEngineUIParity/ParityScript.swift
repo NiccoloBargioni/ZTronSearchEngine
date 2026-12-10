@@ -20,6 +20,13 @@ public enum ParityScript: String, Codable, CaseIterable, Sendable {
     case textToToken = "text-to-token"
     case tokenOverflow = "token-overflow"
     case focusRoundTrip = "focus-round-trip"
+    // The token scripts section 16 places under the suite that the ten above left out
+    // (C2-m04-ui-05): insert and remove through the binding, the deletion veto, and
+    // text-to-token done by the host in code.
+    case bindingInsert = "binding-insert"
+    case bindingRemove = "binding-remove"
+    case deletionVeto = "deletion-veto"
+    case programmaticConversion = "programmatic-conversion"
 
     static let maps = ParityTokenSpec("Maps", symbol: "map")
     static let tips = ParityTokenSpec("Tips")
@@ -42,6 +49,10 @@ public enum ParityScript: String, Codable, CaseIterable, Sendable {
         case .textToToken: return FieldSetup(tokenSuffix: " ")
         case .tokenOverflow: return FieldSetup(tokens: Self.many)
         case .focusRoundTrip: return FieldSetup()
+        case .bindingInsert: return FieldSetup(tokens: [Self.maps])
+        case .bindingRemove: return FieldSetup(tokens: [Self.maps, Self.tips])
+        case .deletionVeto: return FieldSetup(tokens: [Self.maps], vetoedTokens: [Self.maps.label])
+        case .programmaticConversion: return FieldSetup()
         }
     }
 
@@ -83,6 +94,26 @@ public enum ParityScript: String, Codable, CaseIterable, Sendable {
             return [
                 .step(.setFocus(true)), .checkpoint("focused"),
                 .step(.setFocus(false)), .checkpoint("blurred"),
+            ]
+        case .bindingInsert:
+            return [
+                .step(.tapField), .checkpoint("focused"),
+                .step(.insertToken(Self.tips, at: 1)), .step(.settle(0.4)), .checkpoint("inserted"),
+            ]
+        case .bindingRemove:
+            return [
+                .step(.tapField), .checkpoint("focused"),
+                .step(.removeToken(at: 0)), .step(.settle(0.4)), .checkpoint("removed"),
+            ]
+        case .deletionVeto:
+            return [
+                .step(.tapField), .step(.backspace), .checkpoint("selected"),
+                .step(.backspace), .checkpoint("vetoed"),
+            ]
+        case .programmaticConversion:
+            return [
+                .step(.tapField), .step(.type("map")), .checkpoint("typed"),
+                .step(.watchAnimation(3)), .step(.convertText), .step(.settle(0.6)), .checkpoint("converted"),
             ]
         }
     }

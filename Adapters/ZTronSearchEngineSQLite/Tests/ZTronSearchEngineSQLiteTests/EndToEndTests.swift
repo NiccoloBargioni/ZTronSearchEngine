@@ -380,16 +380,18 @@ final class EndToEndTests: XCTestCase {
         XCTAssertEqual(reported, [])
     }
 
-    // MARK: Findings about core
+    // MARK: Commits that land while the engine reads
     //
-    // Three tests that are expected to fail against the core this adapter was built with. Each
-    // one makes a commit land between two page reads of the engine and shows a row of the
-    // index going wrong. The adapter delivers every commit made after a subscription, in
-    // order; what is missing is on core's side, and each test says where.
+    // Three tests that make a commit land between two page reads of the engine and hold core
+    // to applying it: during the first load, during a `refresh()`, and a delete that moves a
+    // row across a page boundary. The adapter delivers every commit made after a subscription,
+    // in order; core re-reads a table that changed while it was being read
+    // (`SearchService+Context.swift`, `readWholeTable`), and these tests pass against it.
     //
-    // The expectations are not strict. The outcome depends on the commit landing inside the
-    // read, which it does here in all but a starved run, and the tests must turn into plain
-    // passing tests the day core is fixed.
+    // The race is real only when the commit lands inside the read. The tests wait for the first
+    // page read to start before they commit (`watchPageReads`), so the commit lands between two
+    // pages in all but a starved run; when it lands after the last page instead, the test still
+    // passes, through the ordinary change path, without having exercised the race.
 
     /// Starts watching the statements run on `connection`: the stream yields each time the
     /// engine starts a SELECT on `tools`.
@@ -576,27 +578,38 @@ final class EndToEndTests: XCTestCase {
         guard case .int(let sectionCount)? = sections else { return XCTFail("unexpected \(String(describing: sections))") }
         XCTAssertGreaterThan(sectionCount, 0)
 
-        // Take the rows away while nobody listens. A service that still finds them can only
-        // have them from the index it loaded out of the database.
-        try await connection.withConnection { db in try db.execute("DELETE FROM tools WHERE 1") }
+        // Change the rows while nobody listens: all but one go, and one is inserted. The next
+        // service starts from the index it loads out of the database, then reads its table and
+        // reconciles the index with the rows (section 9.2, rule 4): what the sources hold now
+        // is what is searchable, and the reconciled index is written back as a new generation.
+        let (tools, id, titleKey, summary, platform) = (Self.tools, Self.id, Self.titleKey, Self.summary, Self.platform)
+        try await connection.withConnection { db in
+            try db.execute("DELETE FROM tools WHERE id <> 17")
+            try db.run(tools.insert(id <- 500, titleKey <- "tk0001", summary <- "Lone heliograph mirror", platform <- "mac"))
+        }
         let adopting = SearchService<CatalogSchema>(context: context, configuration: configuration)
         await adopting.waitUntilReady()
         let adoptedCount = await adopting.count
-        XCTAssertEqual(adoptedCount, Self.rowCount)
+        XCTAssertEqual(adoptedCount, 2, "the rows as they are now: one kept, one inserted while nobody listened")
         let fromIndex = await hitIDs(of: adopting, for: "astrolabe")
-        XCTAssertEqual(fromIndex, ["tools#5"], "the adopted index holds the state that was persisted")
+        XCTAssertEqual(fromIndex, [], "a row deleted while nobody listened is not served from the persisted index")
         let sextant = await hitIDs(of: adopting, for: "sextant")
         XCTAssertEqual(sextant, ["tools#17"])
-
-        // The first change after an adoption makes the service read its table: one row is left.
-        let (tools, id, titleKey, summary, platform) = (Self.tools, Self.id, Self.titleKey, Self.summary, Self.platform)
-        try await connection.withConnection { db in
-            try db.run(tools.insert(id <- 500, titleKey <- "tk0001", summary <- "Lone heliograph mirror", platform <- "mac"))
-        }
-        let reread = await eventually { await adopting.count == 1 }
-        XCTAssertTrue(reread, "the table is read again on the first change")
         let heliograph = await hitIDs(of: adopting, for: "heliograph")
-        XCTAssertEqual(heliograph, ["tools#500"])
+        XCTAssertEqual(heliograph, ["tools#500"], "a row inserted while nobody listened is indexed")
+        let rewritten = try await connection.read { try $0.scalar("SELECT \"value\" FROM \"zt_search_meta\" WHERE \"key\" = 'generation'") }
+        guard case .int(let current)? = rewritten else { return XCTFail("no generation after the reconciliation: \(String(describing: rewritten))") }
+        XCTAssertGreaterThan(current, persisted, "the reconciled index was written as a new generation")
+
+        // A change after the adoption lands incrementally, as on any indexed context.
+        try await connection.withConnection { db in
+            try db.run(tools.filter(id == 500).update(summary <- "Lone sextant mirror"))
+        }
+        let applied = await eventually {
+            let hits = Set(await hitIDs(of: adopting, for: "sextant"))
+            return hits == ["tools#17", "tools#500"]
+        }
+        XCTAssertTrue(applied, "the change stream keeps working after an adoption")
 
         await connection.close()
         let reported = await problems(in: diagnostics, sink)

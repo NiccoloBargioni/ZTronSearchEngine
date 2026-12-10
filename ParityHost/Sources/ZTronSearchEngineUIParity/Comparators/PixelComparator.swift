@@ -141,7 +141,31 @@ public struct PixelComparison: Codable, Sendable {
     public var worstY: Int?
     /// Set when the two snapshots are not the same size, so no pixel was compared.
     public var sizeMismatch: String?
+    /// Set when no pixel was compared for another reason: empty snapshots, or masks that
+    /// cover every pixel. Nothing compared is nothing proven, so the comparison fails (D212).
+    public var note: String?
     public var passes: Bool
+
+    public init(
+        width: Int, height: Int, maskedPixels: Int, comparedPixels: Int, differingPixels: Int, differingPercent: Double,
+        maxDeltaE: Double, maxDeltaE76: Double, pixelsOverThreshold: Int, worstX: Int?, worstY: Int?, sizeMismatch: String?,
+        note: String? = nil, passes: Bool
+    ) {
+        self.width = width
+        self.height = height
+        self.maskedPixels = maskedPixels
+        self.comparedPixels = comparedPixels
+        self.differingPixels = differingPixels
+        self.differingPercent = differingPercent
+        self.maxDeltaE = maxDeltaE
+        self.maxDeltaE76 = maxDeltaE76
+        self.pixelsOverThreshold = pixelsOverThreshold
+        self.worstX = worstX
+        self.worstY = worstY
+        self.sizeMismatch = sizeMismatch
+        self.note = note
+        self.passes = passes
+    }
 }
 
 /// Pixel snapshot comparison: at most 0.5% of the pixels differ, and no differing pixel
@@ -211,11 +235,12 @@ public enum PixelComparator {
         }
         let compared = width * height - masked
         let percent = compared > 0 ? Double(differing) / Double(compared) * 100 : 0
+        let note = compared == 0 ? "no pixel was compared (\(width)x\(height), \(masked) masked)" : nil
         let comparison = PixelComparison(
             width: width, height: height, maskedPixels: masked, comparedPixels: compared, differingPixels: differing,
             differingPercent: percent, maxDeltaE: maxDeltaE, maxDeltaE76: maxDeltaE76, pixelsOverThreshold: over,
-            worstX: worst?.x, worstY: worst?.y, sizeMismatch: nil,
-            passes: percent <= maximumDifferingPercent && maxDeltaE <= maximumDeltaE
+            worstX: worst?.x, worstY: worst?.y, sizeMismatch: nil, note: note,
+            passes: compared > 0 && percent <= maximumDifferingPercent && maxDeltaE <= maximumDeltaE
         )
         return (comparison, difference)
     }

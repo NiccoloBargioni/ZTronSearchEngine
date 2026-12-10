@@ -284,9 +284,10 @@ final class DatabaseSourceTests: XCTestCase {
         XCTAssertEqual(first?.languages.text, "en")
         // Per row: this row's caption is a key, resolved; it has no Italian string, so the base stands.
         XCTAssertEqual(first?.caption, "Keep moving")
-        // The other preferred languages and the shadowed base feed localizedAlt.
-        XCTAssertEqual(first?.localizedAlt, ["Frozen Harbor", "凍った港"])
-        XCTAssertEqual(first?.languages.localizedAlt, ["en", "ja"])
+        // The other preferred language feeds localizedAlt; the shadowed English base is only a
+        // fallback here, since English is not a secondary language (section 5).
+        XCTAssertEqual(first?.localizedAlt, ["凍った港"])
+        XCTAssertEqual(first?.languages.localizedAlt, ["ja"])
 
         let second = await service.document(for: "notes#2")
         XCTAssertEqual(second?.title, "Tempio Sommerso")
@@ -592,11 +593,19 @@ final class DatabaseSourceTests: XCTestCase {
     func testAChangeBatchReadUnderAnOlderGenerationIsDropped() async {
         let connection = await seededConnection()
         let service = await service(connection, tables: [toolsSource()])
+        await connection.resetLog()
 
-        // 1. A row is inserted: the change stream starts re-reading it, slowly.
+        // 1. A row is inserted: the change stream starts re-reading it, slowly. The read counts
+        //    its transaction before it sleeps, so waiting for one more transaction than the
+        //    insert's is waiting for that read to have begun. (The earlier wait, `>= 3`, already
+        //    held before the insert: the seed inserts and the first page read made three, so the
+        //    update and the refresh always ran before the slow read, and no stale batch ever
+        //    existed; D188.)
         await connection.scriptReadDelays(nanoseconds: [400_000_000])
         let rowID = await connection.insert(into: "tools", toolRow(50, "Alpha Version", "The stale text."))
-        _ = await eventually { await connection.transactions() >= 3 }
+        let afterInsert = await connection.transactions()
+        let reading = await eventually { await connection.transactions() > afterInsert }
+        XCTAssertTrue(reading, "the change stream's re-read began")
         // 2. Meanwhile the row changes again, silently, and the host asks for a full refresh.
         await connection.setSilent(true)
         await connection.update("tools", rowID: rowID, ["title": .text("Beta Version"), "body": .text("The current text.")])
@@ -607,7 +616,16 @@ final class DatabaseSourceTests: XCTestCase {
         // 3. The slow read now returns the row as it was. It was read under the generation the
         //    refresh replaced, so it must not be applied.
         try? await Task.sleep(nanoseconds: 600_000_000)
+        let statements = await connection.statements()
+        let staleRead = statements.first { $0.sql.template.contains("rowid IN") }
+        let refreshRead = statements.first { !$0.isWrite && !$0.sql.template.contains("rowid IN") && $0.transaction > afterInsert }
+        XCTAssertNotNil(staleRead, "the change stream re-read the inserted row")
+        XCTAssertNotNil(refreshRead, "the refresh read the table")
+        if let staleRead, let refreshRead {
+            XCTAssertLessThan(staleRead.transaction, refreshRead.transaction, "the scenario: the stale batch was read under the generation the refresh replaced")
+        }
         let stale = await TestSupport.final(service, "alpha")
+        XCTAssertNotNil(stale, "the query published its final snapshot")
         XCTAssertTrue(TestSupport.ids(stale).isEmpty, "a stale batch overwrote the refreshed document")
         let stillCurrent = await TestSupport.final(service, "beta")
         XCTAssertEqual(TestSupport.ids(stillCurrent), ["tools#50"])
@@ -771,12 +789,15 @@ final class DatabaseSourceTests: XCTestCase {
         var expected: [RankingFingerprint] = []
         for query in queries { expected.append(RankingFingerprint(await TestSupport.final(first, query))) }
 
-        // A second service starts from the persisted index: the host table is not read at all.
+        // A second service starts from the persisted index, then reads the rows and reconciles
+        // the index with them (section 9.2, rule 4): the sources, not the persisted copy, decide
+        // what is searchable. Nothing changed here, so the reconciliation finds nothing to do.
         await connection.resetLog()
         let second = await service(connection, tables: [toolsSource()], id: "db", storage: .database(tablePrefix: "zts"))
         let statements = await connection.statements()
-        XCTAssertFalse(statements.contains { $0.sql.template.contains("FROM \"tools\"") }, "loaded from the index tables, rows not re-read")
-        XCTAssertTrue(statements.contains { $0.sql.template.contains("\"zts_postings\"") })
+        XCTAssertTrue(statements.contains { $0.sql.template.contains("\"zts_postings\"") }, "loaded from the index tables")
+        XCTAssertTrue(statements.contains { $0.sql.template.contains("FROM \"tools\"") }, "the rows are read and reconciled with the index")
+        XCTAssertFalse(statements.contains { $0.isWrite && $0.sql.template.contains("INSERT INTO \"zts_postings\"") }, "an unchanged index is not written again")
         let count = await second.count
         XCTAssertEqual(count, 900)
         for (query, fingerprint) in zip(queries, expected) {
@@ -832,10 +853,15 @@ final class DatabaseSourceTests: XCTestCase {
         let diagnostics = await recorder.finish()
         XCTAssertTrue(diagnostics.contains { if case .persistenceFailed = $0 { return true } else { return false } })
 
-        // The index still loads, as the generation that committed.
+        // The index still loads, as the generation that committed, and is then reconciled with
+        // the sources of the new context: the 900 rows. "extra" was a memory item of the first
+        // service, not a source of this context, so it goes (section 9.2, rule 4).
+        await connection.resetLog()
         let restored = await self.service(connection, tables: [toolsSource()], storage: .database(tablePrefix: "zts"))
+        let loaded = await connection.statements().contains { $0.sql.template.contains("\"zts_postings\"") && !$0.isWrite }
+        XCTAssertTrue(loaded, "the committed generation was read")
         let count = await restored.count
-        XCTAssertEqual(count, 901)
+        XCTAssertEqual(count, 900)
     }
 
     func testAStoredIndexOfAnotherVersionIsRebuilt() async throws {

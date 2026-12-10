@@ -1,4 +1,5 @@
 import UIKit
+import ZTronSearchEngineUI
 
 /// The app side of the channel: executes the commands of a driver on the stage, keeps what a
 /// script captured, and compares it when the driver says the cell is finished.
@@ -120,6 +121,24 @@ public final class ParitySession {
             let recorder = AnimationRecorder(view: side == .reference ? stage.reference.searchBar : stage.clone.view)
             recorder.start(seconds: seconds)
             self.recorder = (side, recorder)
+        case .insertToken(let spec, let index):
+            switch side {
+            case .reference: stage.reference.insertToken(spec, at: index)
+            case .clone: stage.clone.insertToken(spec, at: index)
+            }
+            await Self.pause(0.1)
+        case .removeToken(let index):
+            switch side {
+            case .reference: stage.reference.removeToken(at: index)
+            case .clone: stage.clone.removeToken(at: index)
+            }
+            await Self.pause(0.1)
+        case .convertText:
+            switch side {
+            case .reference: stage.reference.convertText()
+            case .clone: stage.clone.convertText()
+            }
+            await Self.pause(0.1)
         case .tapField, .tapText, .type, .backspace, .submit, .tapToken, .tapTokenTrailingHalf, .tapClear, .tapCancel:
             throw ParityError("\(step) is an input event: the UI test delivers it, the app does not fake it")
         }
@@ -147,7 +166,7 @@ public final class ParitySession {
         var result = CellResult(cell: cell, status: .pass, reason: nil, environment: environment, driver: options.driver)
         result.referenceKeyPresses = keyPresses[.reference] ?? 0
         result.cloneKeyPresses = keyPresses[.clone] ?? 0
-        result.failures += options.driverProblems.map { "driver: \($0)" }
+        result.failures += options.driverProblems.map { Self.driverFailurePrefix + $0 }
 
         let reference = captures[.reference] ?? []
         let clone = captures[.clone] ?? []
@@ -187,6 +206,7 @@ public final class ParitySession {
             let second = index < log.comparedClone.count ? log.comparedClone[index].description : "(end of log)"
             result.failures.append("event log: entry \(index) is \(first) on the reference, \(second) on the clone")
         }
+        result.failures += Self.modifierFailures(referenceLog: logs[.reference] ?? [], comparedReferenceLog: log.comparedReference, counts: stage.clone.modifierCounts)
 
         if let first = recordings[.reference], let second = recordings[.clone] {
             let final = result.checkpoints.last?.pixels.passes ?? false
@@ -194,9 +214,10 @@ public final class ParitySession {
             result.animation = animation
             if !animation.passes {
                 result.failures.append(String(
-                    format: "animation: reference %.0f ms (%d changed frames), clone %.0f ms (%d), difference %.1f ms, final frame %@",
+                    format: "animation: reference %.0f ms (%d changed frames), clone %.0f ms (%d), difference %.1f ms, final frame %@%@",
                     first.duration * 1000, first.changedFrames, second.duration * 1000, second.changedFrames,
-                    animation.durationDifference * 1000, final ? "same" : "different"
+                    animation.durationDifference * 1000, final ? "same" : "different",
+                    animation.precisionNote.map { "; " + $0 } ?? ""
                 ))
             }
         } else if recordings[.reference] != nil || recordings[.clone] != nil {
@@ -213,20 +234,7 @@ public final class ParitySession {
             }
         }
 
-        result.status = result.failures.isEmpty ? .pass : .fail
-        result.reason = result.failures.first
-        // A script the driver could not deliver to either field was not run: what was compared
-        // before it stopped stays in the result, but the cell is neither a pass nor a failure
-        // of the clone.
-        let undelivered = options.driverProblems.filter { $0.contains(Self.missingKeyMarker) || $0.contains(Self.undeliveredKeyMarker) }
-        if !undelivered.isEmpty, undelivered.count == options.driverProblems.count {
-            result.status = .notRunnable
-            result.reason = "the driver could not deliver the script's keys to either field: " + undelivered.joined(separator: "; ")
-        }
-        if let stalled = options.driverProblems.first(where: { $0.contains(Self.stalledMarker) }) {
-            result.status = .notRunnable
-            result.reason = "the script was cut short: " + stalled
-        }
+        (result.status, result.reason) = Self.status(failures: result.failures, driverProblems: options.driverProblems)
         result.durationSeconds = Date().timeIntervalSince(cellStart)
         return result
     }
@@ -237,6 +245,97 @@ public final class ParitySession {
     public static let undeliveredKeyMarker = "XCUITest did not deliver the hardware keyboard's"
     /// How the driver words an app process that stopped reporting itself idle.
     public static let stalledMarker = "the app stopped reporting itself idle"
+    /// How a driver problem is recorded among a cell's failures.
+    public static let driverFailurePrefix = "driver: "
+
+    /// The status of a cell from everything recorded against it (`failures`, the driver's
+    /// problems among them under ``driverFailurePrefix``) and the driver's problems themselves.
+    ///
+    /// A comparison that ran and failed is a failure of the clone, whatever became of the
+    /// script afterwards: a key the driver could not deliver or an app that stopped reporting
+    /// itself idle never turns a recorded failure into "not runnable" (C2-m04-ui-11). Only a
+    /// cell with nothing against it but such problems was not run. Keys that reached the
+    /// reference and not the clone are not a limitation of the driver either: the clone did
+    /// not act on them, and the cell fails.
+    public static func status(failures: [String], driverProblems: [String]) -> (status: CellResult.Status, reason: String?) {
+        let comparisons = failures.filter { !$0.hasPrefix(driverFailurePrefix) }
+        if comparisons.isEmpty {
+            if let stalled = driverProblems.first(where: { $0.contains(stalledMarker) }) {
+                return (.notRunnable, "the script was cut short: " + stalled)
+            }
+            let undelivered = driverProblems.filter { $0.contains(missingKeyMarker) || $0.contains(undeliveredKeyMarker) }
+            if !undelivered.isEmpty, undelivered.count == driverProblems.count {
+                let sides = Set(undelivered.compactMap { problem in FieldSide.allCases.first { problem.hasPrefix("\($0.rawValue):") } })
+                if sides.contains(.reference) {
+                    let target = sides == [.reference] ? "the reference" : "either field"
+                    return (.notRunnable, "the driver could not deliver the script's keys to \(target): " + undelivered.joined(separator: "; "))
+                }
+                return (.fail, "the clone did not act on a key the reference acted on: " + undelivered.joined(separator: "; "))
+            }
+        }
+        return (failures.isEmpty ? .pass : .fail, failures.first)
+    }
+
+    /// Section 16: every modifier in the 12.3 map fires exactly once per UIKit callback. What
+    /// the clone's host counted from its public modifiers, held to the callbacks the reference
+    /// logged (C2-m04-ui-05, D51):
+    /// - `.onEditingChanged` to `didBeginEditing` / `didEndEditing`;
+    /// - `.onSubmit` to `textFieldShouldReturn`; `.onSearchCancel` to the cancel button;
+    /// - `.editingPolicy` to `shouldBeginEditing` / `shouldEndEditing`;
+    /// - `.onClear` to `shouldClear`;
+    /// - `.textInputPolicy` to `shouldChangeCharactersIn` for a change of the text: the policy
+    ///   types a change of the textual portion, so the question UIKit asks about deleting a
+    ///   token (a negative location, nothing inserted) has no counterpart;
+    /// - `.onSelectionChanged` to `textFieldDidChangeSelection` as the harness compares it
+    ///   (`comparedReferenceLog`: below iOS 18 reduced to token-selection changes, the only
+    ///   ones the clone can report there).
+    public static func modifierFailures(referenceLog: [ParityEvent], comparedReferenceLog: [ParityEvent], counts: ModifierCounts) -> [String] {
+        var failures: [String] = []
+        let editing = referenceLog.compactMap { event -> Bool? in
+            switch event {
+            case .didBeginEditing: return true
+            case .didEndEditing: return false
+            default: return nil
+            }
+        }
+        if counts.editingChanges != editing {
+            failures.append("modifiers: onEditingChanged fired \(counts.editingChanges); the reference's didBeginEditing/didEndEditing were \(editing)")
+        }
+        let returns = referenceLog.filter { $0 == .shouldReturn }.count
+        if counts.submitCount != returns {
+            failures.append("modifiers: onSubmit fired \(counts.submitCount) time(s); the reference's textFieldShouldReturn \(returns)")
+        }
+        let cancels = referenceLog.filter { $0 == .cancelButtonClicked }.count
+        if counts.cancelCount != cancels {
+            failures.append("modifiers: onSearchCancel fired \(counts.cancelCount) time(s); the reference's cancel button was clicked \(cancels)")
+        }
+        let requests = referenceLog.compactMap { event -> ZTronEditingRequest? in
+            switch event {
+            case .shouldBeginEditing: return .begin
+            case .shouldEndEditing: return .end
+            default: return nil
+            }
+        }
+        if counts.editingRequests != requests {
+            failures.append("modifiers: editingPolicy was asked \(counts.editingRequests); the reference's shouldBeginEditing/shouldEndEditing were \(requests)")
+        }
+        let clears = referenceLog.filter { if case .shouldClear = $0 { return true } else { return false } }.count
+        if counts.clearRequests != clears {
+            failures.append("modifiers: onClear was asked \(counts.clearRequests) time(s); the reference's textFieldShouldClear \(clears)")
+        }
+        let changes = referenceLog.filter { event in
+            guard case .shouldChange(let location, _, let replacement, _) = event else { return false }
+            return location >= 0 || !replacement.isEmpty
+        }.count
+        if counts.inputPolicyChecks != changes {
+            failures.append("modifiers: textInputPolicy was asked \(counts.inputPolicyChecks) time(s); the reference's shouldChangeCharactersIn for the text \(changes)")
+        }
+        let selections = comparedReferenceLog.filter { if case .didChangeSelection = $0 { return true } else { return false } }.count
+        if counts.selectionChanges != selections {
+            failures.append("modifiers: onSelectionChanged fired \(counts.selectionChanges) time(s); the reference's textFieldDidChangeSelection, as compared, \(selections)")
+        }
+        return failures
+    }
 
     private func masks(_ reference: CapturedField, _ clone: CapturedField) -> (carets: [PixelRect], handles: [PixelRect]) {
         let scale = reference.scale
@@ -270,6 +369,8 @@ public final class ParitySession {
         if !checkpoint.pixels.passes {
             if let mismatch = checkpoint.pixels.sizeMismatch {
                 result.failures.append("\(name) pixels: snapshot sizes differ (\(mismatch))")
+            } else if let note = checkpoint.pixels.note {
+                result.failures.append("\(name) pixels: \(note)")
             } else {
                 result.failures.append(String(
                     format: "%@ pixels: %.3f%% differ (limit %.1f%%), max ΔE %.2f (limit %.1f), %d px over the limit",

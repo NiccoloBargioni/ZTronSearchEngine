@@ -14,6 +14,9 @@ actor ScriptedAssetClient: ModelAssetClient {
         case locations([AssetID])
         case resolve(AssetID, AssetPriority)
         case subscribe
+        case hold(Set<AssetID>, AssetPriority)
+        /// A hold was cancelled.
+        case releaseHold(Set<AssetID>)
         case pin(Set<AssetID>)
         case unpin(Set<AssetID>)
         case purge(PurgeRequest)
@@ -44,12 +47,16 @@ actor ScriptedAssetClient: ModelAssetClient {
     private var downloads: [AssetID: Download] = [:]
     private var startError: AssetError?
     private var subscribeError: AssetError?
+    private var holdError: AssetError?
     private var purgeError: AssetError?
     private var conditions: DeviceConditions?
 
     private var lastToken: UInt64 = 0
     private var subscribers: [UInt64: AsyncStream<AssetEvent>.Continuation] = [:]
     private var held: [UInt64: (identifier: AssetID, continuation: CheckedContinuation<Result<Data, AssetError>, Never>)] = [:]
+    /// The holds (`ModelAssetClient.hold`) that have not been cancelled.
+    private var holds: [UInt64: Set<AssetID>] = [:]
+    private var releasedHolds = 0
     private var waiters: [UInt64: (predicate: @Sendable (Census) -> Bool, continuation: CheckedContinuation<Void, Never>)] = [:]
 
     /// Counts a test can wait for.
@@ -62,6 +69,10 @@ actor ScriptedAssetClient: ModelAssetClient {
         var cancelledResolves: Int
         /// Assets stored.
         var stored: Int
+        /// Holds that stand.
+        var holds: Int
+        /// Holds that were cancelled.
+        var releasedHolds: Int
     }
 
     init(root: URL, network: NetworkPolicy = NetworkPolicy(), power: PowerPolicy = PowerPolicy()) {
@@ -115,6 +126,10 @@ actor ScriptedAssetClient: ModelAssetClient {
         subscribeError = error
     }
 
+    func failHold(with error: AssetError?) {
+        holdError = error
+    }
+
     func failPurge(with error: AssetError?) {
         purgeError = error
     }
@@ -155,11 +170,16 @@ actor ScriptedAssetClient: ModelAssetClient {
     // MARK: - Observation
 
     var census: Census {
-        Census(heldResolves: held.count, subscribers: subscribers.count, cancelledResolves: cancelledResolves.count, stored: stored.count)
+        Census(heldResolves: held.count, subscribers: subscribers.count, cancelledResolves: cancelledResolves.count, stored: stored.count, holds: holds.count, releasedHolds: releasedHolds)
     }
 
     var storedIdentifiers: Set<AssetID> {
         Set(stored.keys)
+    }
+
+    /// The assets some hold keeps.
+    var heldIdentifiers: Set<AssetID> {
+        holds.values.reduce(into: []) { $0.formUnion($1) }
     }
 
     func location(of identifier: AssetID) -> AssetLocation? {
@@ -290,6 +310,31 @@ actor ScriptedAssetClient: ModelAssetClient {
         return stream
     }
 
+    func hold(_ identifiers: Set<AssetID>, on priority: AssetPriority) async throws(AssetError) -> any ModelAssetHold {
+        calls.append(.hold(identifiers, priority))
+        if let holdError {
+            throw holdError
+        }
+        lastToken += 1
+        let token = lastToken
+        holds[token] = identifiers
+        notify()
+        return ScriptedHold { [weak self] in
+            Task {
+                await self?.releaseHold(token)
+            }
+        }
+    }
+
+    private func releaseHold(_ token: UInt64) {
+        guard let identifiers = holds.removeValue(forKey: token) else {
+            return
+        }
+        calls.append(.releaseHold(identifiers))
+        releasedHolds += 1
+        notify()
+    }
+
     func pin(_ identifiers: Set<AssetID>) async throws(AssetError) {
         calls.append(.pin(identifiers))
         pinned.formUnion(identifiers)
@@ -368,5 +413,18 @@ actor ScriptedAssetClient: ModelAssetClient {
             waiters[token] = nil
             waiter.continuation.resume()
         }
+    }
+}
+
+/// A hold of the scripted client: `cancel` records its release.
+final class ScriptedHold: ModelAssetHold {
+    private let release: @Sendable () -> Void
+
+    init(release: @escaping @Sendable () -> Void) {
+        self.release = release
+    }
+
+    func cancel() {
+        release()
     }
 }

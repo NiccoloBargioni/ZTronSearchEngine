@@ -32,7 +32,7 @@ import ZTronSearchEngine
 ///    statement or a reader out. A reader or writer that escapes all the same refuses to work
 ///    once its transaction ended.
 /// 3. SQLite calls the update, commit and rollback hooks on the thread that runs the statement,
-///    so they run on `queue` too.
+///    and the authorizer on the thread that compiles it, so they run on `queue` too.
 /// 4. The other stored property, `queue`, is immutable and `Sendable`.
 ///
 /// `ConfinedConnection` asserts the queue with `dispatchPrecondition` in every entry point and
@@ -132,12 +132,38 @@ public final class SQLiteSearchConnection: SearchDatabaseConnection, @unchecked 
     /// reported in the spelling of `tables`. The schema a table lives in (`main`, an attached
     /// database) is not part of the match.
     ///
+    /// A name of `tables` may be a view or a virtual table, which SQLite's update hook never
+    /// reports by itself:
+    /// - a **view** changes when a table it reads changes (the adapter learns which tables from
+    ///   the schema, also after the view is created or redefined); such a commit yields a change
+    ///   without rowids for the view, which has none, so the source is read again as a whole;
+    /// - a **virtual table** changes when its shadow tables (`<name>_content`, `<name>_data`,
+    ///   …) change; the change carries the rowids the document shadow tables of FTS3/4/5
+    ///   (`_content`, `_docsize`) and R*Tree (`_rowid`) reported, which are the virtual table's
+    ///   own, and no rowids when only other shadow tables were written.
+    ///
+    /// An `UPDATE` that changes a row's rowid (its `INTEGER PRIMARY KEY`, or `rowid` itself) is
+    /// reported under the new rowid only. The adapter recognizes such a statement when it is
+    /// compiled and turns the commit's change for the table into one without rowids, so the row
+    /// under the old rowid leaves the index too. A statement prepared in an earlier transaction
+    /// and run again escapes this.
+    ///
+    /// A commit made through **another connection** or by another process is invisible to the
+    /// hooks. The adapter reads SQLite's `data_version` at the start of every `read`, `write`
+    /// and `withConnection` block while a stream is subscribed; when another connection has
+    /// committed since the last block, every subscribed table receives a change without rowids,
+    /// because nothing says which of them changed. Between two blocks such a write stays
+    /// unknown, so a host that writes from a second connection and wants the index to follow
+    /// at once still calls ``reportUnknownChanges(in:)``.
+    ///
     /// SQLite reports row changes through its update hook, which stays silent for:
-    /// - changes made through another connection, or by another process;
+    /// - changes made through another connection, or by another process (see above);
     /// - tables declared `WITHOUT ROWID`;
     /// - `DELETE FROM table` without a `WHERE` clause on a table that has no trigger, which
     ///   SQLite executes without visiting the rows (`DELETE FROM table WHERE 1` visits them);
-    /// - rows removed to make room for another by `INSERT OR REPLACE` and its relatives.
+    /// - rows removed to make room for another by `INSERT OR REPLACE` and its relatives;
+    /// - the old rowid of an `UPDATE` that renumbers rows through a statement prepared in an
+    ///   earlier transaction.
     ///
     /// After such a change, call ``reportUnknownChanges(in:)``.
     public func changes(in tables: Set<String>) -> AsyncStream<SearchDatabaseChange> {
@@ -177,8 +203,8 @@ public final class SQLiteSearchConnection: SearchDatabaseConnection, @unchecked 
     /// - The `Connection` must not outlive the body, and neither may anything made from it (a
     ///   `Statement`, a row iterator). Return plain values.
     /// - A transaction begun in the body must end in it.
-    /// - The update, commit and rollback hooks belong to the adapter. Replacing them silences
-    ///   ``changes(in:)``; subscribe to it instead.
+    /// - The update, commit and rollback hooks and the authorizer belong to the adapter.
+    ///   Replacing them silences ``changes(in:)``, in part or in whole; subscribe to it instead.
     @discardableResult
     public func withConnection<T: Sendable>(_ body: @Sendable (Connection) throws -> T) async throws -> T {
         try await withoutActuallyEscaping(body) { body in
