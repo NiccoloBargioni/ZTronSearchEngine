@@ -1,0 +1,3 @@
+# Python bytecode, written when Scripts/make-sample-data.py is imported.
+__pycache__/
+*.py[cod]
