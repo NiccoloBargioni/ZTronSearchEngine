@@ -1,0 +1,457 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		DB5E00000000000000000050 /* ZTronSearchEngine in Frameworks */ = {isa = PBXBuildFile; productRef = DB5E00000000000000000061 /* ZTronSearchEngine */; };
+		DB5E00000000000000000051 /* ZTronSearchEngineUI in Frameworks */ = {isa = PBXBuildFile; productRef = DB5E00000000000000000062 /* ZTronSearchEngineUI */; };
+		DB5E00000000000000000052 /* ZTronSearchEngineSQLite in Frameworks */ = {isa = PBXBuildFile; productRef = DB5E00000000000000000065 /* ZTronSearchEngineSQLite */; };
+		DB5E00000000000000000053 /* SQLite in Frameworks */ = {isa = PBXBuildFile; productRef = DB5E00000000000000000066 /* SQLite */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		DB5E00000000000000000070 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = DB5E00000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = DB5E00000000000000000030;
+			remoteInfo = DatabaseSearchDemo;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		DB5E00000000000000000004 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
+		DB5E00000000000000000020 /* DatabaseSearchDemo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DatabaseSearchDemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		DB5E00000000000000000021 /* DatabaseSearchDemoTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DatabaseSearchDemoTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		DB5E00000000000000000010 /* DatabaseSearchDemo */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = DatabaseSearchDemo;
+			sourceTree = "<group>";
+		};
+		DB5E00000000000000000011 /* DatabaseSearchDemoTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = DatabaseSearchDemoTests;
+			sourceTree = "<group>";
+		};
+		DB5E00000000000000000012 /* Scripts */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Scripts;
+			sourceTree = "<group>";
+		};
+		DB5E00000000000000000013 /* SampleData */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = SampleData;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		DB5E00000000000000000041 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DB5E00000000000000000050 /* ZTronSearchEngine in Frameworks */,
+				DB5E00000000000000000051 /* ZTronSearchEngineUI in Frameworks */,
+				DB5E00000000000000000052 /* ZTronSearchEngineSQLite in Frameworks */,
+				DB5E00000000000000000053 /* SQLite in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DB5E00000000000000000044 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		DB5E00000000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				DB5E00000000000000000004 /* README.md */,
+				DB5E00000000000000000010 /* DatabaseSearchDemo */,
+				DB5E00000000000000000011 /* DatabaseSearchDemoTests */,
+				DB5E00000000000000000013 /* SampleData */,
+				DB5E00000000000000000012 /* Scripts */,
+				DB5E00000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		DB5E00000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				DB5E00000000000000000020 /* DatabaseSearchDemo.app */,
+				DB5E00000000000000000021 /* DatabaseSearchDemoTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		DB5E00000000000000000030 /* DatabaseSearchDemo */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DB5E00000000000000000081 /* Build configuration list for PBXNativeTarget "DatabaseSearchDemo" */;
+			buildPhases = (
+				DB5E00000000000000000040 /* Sources */,
+				DB5E00000000000000000041 /* Frameworks */,
+				DB5E00000000000000000042 /* Resources */,
+				DB5E00000000000000000046 /* Bundle ZTron data */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				DB5E00000000000000000010 /* DatabaseSearchDemo */,
+			);
+			name = DatabaseSearchDemo;
+			packageProductDependencies = (
+				DB5E00000000000000000061 /* ZTronSearchEngine */,
+				DB5E00000000000000000062 /* ZTronSearchEngineUI */,
+				DB5E00000000000000000065 /* ZTronSearchEngineSQLite */,
+				DB5E00000000000000000066 /* SQLite */,
+			);
+			productName = DatabaseSearchDemo;
+			productReference = DB5E00000000000000000020 /* DatabaseSearchDemo.app */;
+			productType = "com.apple.product-type.application";
+		};
+		DB5E00000000000000000031 /* DatabaseSearchDemoTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DB5E00000000000000000082 /* Build configuration list for PBXNativeTarget "DatabaseSearchDemoTests" */;
+			buildPhases = (
+				DB5E00000000000000000043 /* Sources */,
+				DB5E00000000000000000044 /* Frameworks */,
+				DB5E00000000000000000045 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				DB5E00000000000000000071 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				DB5E00000000000000000011 /* DatabaseSearchDemoTests */,
+			);
+			name = DatabaseSearchDemoTests;
+			productName = DatabaseSearchDemoTests;
+			productReference = DB5E00000000000000000021 /* DatabaseSearchDemoTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		DB5E00000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					DB5E00000000000000000030 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					DB5E00000000000000000031 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = DB5E00000000000000000030;
+					};
+				};
+			};
+			buildConfigurationList = DB5E00000000000000000080 /* Build configuration list for PBXProject "DatabaseSearchDemo" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				it,
+				Base,
+			);
+			mainGroup = DB5E00000000000000000002;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				DB5E00000000000000000060 /* XCLocalSwiftPackageReference "../.." */,
+				DB5E00000000000000000063 /* XCLocalSwiftPackageReference "../../Adapters/ZTronSearchEngineSQLite" */,
+				DB5E00000000000000000064 /* XCRemoteSwiftPackageReference "SQLite.swift" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = DB5E00000000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				DB5E00000000000000000030 /* DatabaseSearchDemo */,
+				DB5E00000000000000000031 /* DatabaseSearchDemoTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		DB5E00000000000000000042 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DB5E00000000000000000045 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		DB5E00000000000000000046 /* Bundle ZTron data */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/Scripts/bundle-ztron-data.sh",
+				"$(ZTRON_DUMP_PATH)",
+				"$(ZTRON_STRINGS_CATALOG_PATH)",
+			);
+			name = "Bundle ZTron data";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ztron_dump.sqlite3",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/en.lproj/ZombieTron.strings",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/it.lproj/ZombieTron.strings",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/sh \"${SRCROOT}/Scripts/bundle-ztron-data.sh\"\n";
+			showEnvVarsInLog = 0;
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		DB5E00000000000000000040 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DB5E00000000000000000043 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		DB5E00000000000000000071 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = DB5E00000000000000000030 /* DatabaseSearchDemo */;
+			targetProxy = DB5E00000000000000000070 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		DB5E00000000000000000090 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				ZTRON_DUMP_PATH = "$(SRCROOT)/SampleData/ztron_dump.sql";
+				ZTRON_STRINGS_CATALOG_PATH = "$(SRCROOT)/SampleData/Localizable.xcstrings";
+			};
+			name = Debug;
+		};
+		DB5E00000000000000000091 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+				ZTRON_DUMP_PATH = "$(SRCROOT)/SampleData/ztron_dump.sql";
+				ZTRON_STRINGS_CATALOG_PATH = "$(SRCROOT)/SampleData/Localizable.xcstrings";
+			};
+			name = Release;
+		};
+		DB5E00000000000000000092 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "ZTron DB Search";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.ztron.searchengine.databasesearchdemo;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+			};
+			name = Debug;
+		};
+		DB5E00000000000000000093 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "ZTron DB Search";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.ztron.searchengine.databasesearchdemo;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+			};
+			name = Release;
+		};
+		DB5E00000000000000000094 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.ztron.searchengine.databasesearchdemo.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/DatabaseSearchDemo.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/DatabaseSearchDemo";
+			};
+			name = Debug;
+		};
+		DB5E00000000000000000095 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.ztron.searchengine.databasesearchdemo.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/DatabaseSearchDemo.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/DatabaseSearchDemo";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		DB5E00000000000000000080 /* Build configuration list for PBXProject "DatabaseSearchDemo" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DB5E00000000000000000090 /* Debug */,
+				DB5E00000000000000000091 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		DB5E00000000000000000081 /* Build configuration list for PBXNativeTarget "DatabaseSearchDemo" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DB5E00000000000000000092 /* Debug */,
+				DB5E00000000000000000093 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		DB5E00000000000000000082 /* Build configuration list for PBXNativeTarget "DatabaseSearchDemoTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DB5E00000000000000000094 /* Debug */,
+				DB5E00000000000000000095 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		DB5E00000000000000000060 /* XCLocalSwiftPackageReference "../.." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../..;
+		};
+		DB5E00000000000000000063 /* XCLocalSwiftPackageReference "../../Adapters/ZTronSearchEngineSQLite" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../../Adapters/ZTronSearchEngineSQLite;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		DB5E00000000000000000064 /* XCRemoteSwiftPackageReference "SQLite.swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/stephencelis/SQLite.swift.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 0.16.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		DB5E00000000000000000061 /* ZTronSearchEngine */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ZTronSearchEngine;
+		};
+		DB5E00000000000000000062 /* ZTronSearchEngineUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ZTronSearchEngineUI;
+		};
+		DB5E00000000000000000065 /* ZTronSearchEngineSQLite */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ZTronSearchEngineSQLite;
+		};
+		DB5E00000000000000000066 /* SQLite */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = DB5E00000000000000000064 /* XCRemoteSwiftPackageReference "SQLite.swift" */;
+			productName = SQLite;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = DB5E00000000000000000001 /* Project object */;
+}
