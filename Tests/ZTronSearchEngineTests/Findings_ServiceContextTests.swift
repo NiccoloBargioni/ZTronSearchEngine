@@ -891,7 +891,10 @@ final class Findings_ServiceContextTests: XCTestCase {
         )
         let persisted = LexicalIndex()
         await persisted.upsert(rows)
-        await persisted.setMetadata(CatalogService.indexMetadata(languages: languages, semantic: nil, fingerprint: ""))
+        // Written by this context for these sources (D6: a database index carries the identity
+        // of the context and source declarations that wrote it, and only that context adopts it).
+        let identity = CatalogService.sourcesIdentity(contextID: "tools-screen", sources: [.init(connection: connection, tables: [toolsSource()])])
+        await persisted.setMetadata(CatalogService.indexMetadata(languages: languages, semantic: nil, fingerprint: identity))
         try await persisted.save(to: CatalogService.indexFileURL(in: directory, contextID: "tools-screen"))
         let database = CatalogService(
             context: SearchContext(id: "tools-screen", sources: [.database(connection, [toolsSource()])], indexStorage: .files(directory)),

@@ -101,10 +101,12 @@ final class DatabaseSourceTests: XCTestCase {
 
     func testSQLCompositionSnapshots() {
         // The one shape: SELECT <id>, <fields> FROM <table> WHERE <predicate> LIMIT 500 OFFSET n.
+        // Every host fragment ends its line (D163), so a fragment that ends in a `--` comment
+        // cannot swallow what core appends after it; the shape is the same.
         let plain = SearchSQLComposer.select(from: toolsSource(), limit: 500, offset: 0)
         XCTAssertEqual(
             plain.statement.template,
-            "SELECT \"id\", rowid, \"title\", \"body\", \"tags\", \"platform\", \"category\", \"updated\" FROM \"tools\" LIMIT 500 OFFSET 0"
+            "SELECT \"id\",\nrowid,\n\"title\",\n\"body\",\n\"tags\",\n\"platform\",\n\"category\",\n\"updated\"\nFROM \"tools\"\nLIMIT 500 OFFSET 0"
         )
         XCTAssertEqual(plain.statement.bindings, [])
         XCTAssertEqual(plain.layout.id, 0)
@@ -118,13 +120,13 @@ final class DatabaseSourceTests: XCTestCase {
         let paged = SearchSQLComposer.select(from: toolsSource(predicate: predicate), limit: 500, offset: 1_500)
         XCTAssertEqual(
             paged.statement.template,
-            "SELECT \"id\", rowid, \"title\", \"body\", \"tags\", \"platform\", \"category\", \"updated\" FROM \"tools\" WHERE \"hidden\" = ? LIMIT 500 OFFSET 1500"
+            "SELECT \"id\",\nrowid,\n\"title\",\n\"body\",\n\"tags\",\n\"platform\",\n\"category\",\n\"updated\"\nFROM \"tools\"\nWHERE \"hidden\" = ?\nLIMIT 500 OFFSET 1500"
         )
         XCTAssertEqual(paged.statement.bindings, [.int(0)])
 
         // Changed rowids: the same shape with the predicate extended.
         let changed = SearchSQLComposer.select(from: toolsSource(predicate: predicate), limit: 500, offset: 0, rowIDs: [3, 9])
-        XCTAssertTrue(changed.statement.template.hasSuffix("FROM \"tools\" WHERE (\"hidden\" = ?) AND (rowid IN (?, ?)) LIMIT 500 OFFSET 0"))
+        XCTAssertTrue(changed.statement.template.hasSuffix("FROM \"tools\"\nWHERE (\"hidden\" = ?\n) AND (rowid IN (?, ?)\n)\nLIMIT 500 OFFSET 0"))
         XCTAssertEqual(changed.statement.bindings, [.int(0), .int(3), .int(9)])
     }
 
@@ -154,8 +156,8 @@ final class DatabaseSourceTests: XCTestCase {
         let composed = SearchSQLComposer.select(from: source, limit: 500, offset: 0)
         XCTAssertEqual(
             composed.statement.template,
-            "SELECT \"id\" || ?, coalesce(\"title\", ?), \"body\", \"is_key\" = ?, lower(?), \"updated\" + ? "
-                + "FROM (SELECT * FROM \"tools\" WHERE \"tier\" = ?) WHERE \"hidden\" = ? AND \"score\" > ? LIMIT 500 OFFSET 0"
+            "SELECT \"id\" || ?,\ncoalesce(\"title\", ?),\n\"body\",\n\"is_key\" = ?,\nlower(?),\n\"updated\" + ?\n"
+                + "FROM (SELECT * FROM \"tools\" WHERE \"tier\" = ?)\nWHERE \"hidden\" = ? AND \"score\" > ?\nLIMIT 500 OFFSET 0"
         )
         XCTAssertEqual(composed.statement.bindings, [
             .text("id"), .text("title"), .int(1), .text("filter"), .blob(Data([1, 2])), .text("table"), .int(0), .real(1.5),
@@ -179,7 +181,7 @@ final class DatabaseSourceTests: XCTestCase {
         for statement in statements {
             XCTAssertFalse(statement.isWrite, "core never writes to host tables: \(statement.sql.template)")
             XCTAssertTrue(statement.sql.template.hasPrefix("SELECT "), statement.sql.template)
-            XCTAssertTrue(statement.sql.template.contains(" LIMIT 500 OFFSET "), statement.sql.template)
+            XCTAssertTrue(statement.sql.template.contains("\nLIMIT 500 OFFSET "), statement.sql.template)
         }
     }
 
@@ -196,7 +198,7 @@ final class DatabaseSourceTests: XCTestCase {
 
         let statements = await connection.statements()
         // 1,234 rows in pages of 500: three pages.
-        XCTAssertEqual(statements.map { $0.sql.template.components(separatedBy: " LIMIT ").last }, ["500 OFFSET 0", "500 OFFSET 500", "500 OFFSET 1000"])
+        XCTAssertEqual(statements.map { $0.sql.template.components(separatedBy: "\nLIMIT ").last }, ["500 OFFSET 0", "500 OFFSET 500", "500 OFFSET 1000"])
         XCTAssertEqual(Set(statements.map(\.transaction)).count, 3, "each page is read inside its own read transaction")
         let indexed = await service.usesScanStrategy
         XCTAssertFalse(indexed, "above 500 documents the context is indexed")

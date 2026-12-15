@@ -108,11 +108,18 @@ public actor SearchService<Schema: SearchSchema> {
     var rerankBreaches = 0
     var rerankDisabled = false
     var rerankGate: GateState = .unknown
-    /// `true` from a launch or an unload until the channel answered once: the first cap breach
-    /// in that state is a cold model load, reported but not counted (section 15.5 counts breaches
-    /// of the channel, and section 15.2 gives a reload 800 ms against a 300 ms query cap).
+    /// `true` while the model may still be loading: from a launch or an unload until the channel
+    /// answered once or its `prepare()` returned. The first cap breach in that state is a cold
+    /// model load, reported but not counted (section 15.5 counts breaches of the channel, and
+    /// section 15.2 gives a reload 800 ms against a 300 ms query cap). Once `prepare()` has
+    /// loaded the model every breach counts, so a channel that is simply too slow is disabled
+    /// after three, as 15.5 says.
     var semanticColdStart = true
     var rerankColdStart = true
+    /// Bumped at every unload, so a `prepare()` that returns after a later unload does not mark
+    /// the reloaded-cold model warm.
+    var semanticLoadEpoch: UInt64 = 0
+    var rerankLoadEpoch: UInt64 = 0
     /// `true` once the semantic channel was told which locale's vector set to use.
     var semanticLocaleSent = false
     var modelUse: UInt64 = 0
@@ -378,20 +385,23 @@ public actor SearchService<Schema: SearchSchema> {
             projection = await project(items, languages: projected)
         }
         await reportKindCollisions(projection.documents)
-        // An item indexed again without a vector no longer has one: the old vector would match
-        // its old text.
-        let without = projection.documents.map(\.id).filter { projection.embeddings[$0] == nil }
         if storage.isScan {
-            for id in without { scanEmbeddings[id] = nil }
+            // A scan context's vectors are the ones its items carry (section 9.1 rule 4): an item
+            // indexed again without a vector no longer has one, since the old one would match its
+            // old text (D178).
+            for document in projection.documents where projection.embeddings[document.id] == nil {
+                scanEmbeddings[document.id] = nil
+            }
             scanEmbeddings.merge(projection.embeddings) { _, new in new }
         }
         await mutateDocuments(upserting: projection.documents, removing: [])
         // A scan context compares vectors by brute force and never asks the injected channel for
         // neighbours (section 9.1 rule 4): its vectors stay in `scanEmbeddings` and reach the
-        // channel only on promotion (`upsertVectors` hands nothing over meanwhile). A removal
-        // reaches the channel whatever the strategy.
+        // channel only on promotion (`upsertVectors` hands nothing over meanwhile). On an indexed
+        // context a `nil` embedding means "the vector ships in the vector store" (section 2,
+        // `EmbeddableSearchable.embedding`), so the channel's vector of such an item is kept: the
+        // host refreshes it through the channel (D178, as the verifier narrowed it).
         await upsertVectors(projection.embeddings)
-        if !without.isEmpty { await semantic?.remove(without) }
         await rebalanceStrategy()
         mutationGate.release()
         schedulePersist()
@@ -840,8 +850,9 @@ public actor SearchService<Schema: SearchSchema> {
 
     private func recordSemanticBreach() {
         if semanticColdStart {
-            // The first breach after a launch or an unload is the model loading, not the channel
-            // being too slow: skipped for this snapshot, not counted. The next one counts.
+            // A breach while the model may still be loading (after a launch or an unload, before
+            // `prepare()` returned) is the load, not the channel being too slow: skipped for this
+            // snapshot, not counted. The next one counts.
             semanticColdStart = false
             reporter.report(.channelDegraded(channel: .semantic, reason: "hard cap of \(Int(configuration.semanticHardCap * 1000)) ms breached while the model was loading; not counted"))
             return
@@ -919,14 +930,37 @@ public actor SearchService<Schema: SearchSchema> {
 
     private func markSemanticCold() {
         semanticColdStart = true
+        semanticLoadEpoch &+= 1
+    }
+
+    private func markRerankCold() {
+        rerankColdStart = true
+        rerankLoadEpoch &+= 1
+    }
+
+    /// A `prepare()` returned: the model is loaded, unless it was unloaded since the call began.
+    private func semanticPrepared(epoch: UInt64) {
+        if epoch == semanticLoadEpoch { semanticColdStart = false }
+    }
+
+    private func rerankPrepared(epoch: UInt64) {
+        if epoch == rerankLoadEpoch { rerankColdStart = false }
+    }
+
+    /// Loads the cross-encoder ahead of its first use; marks it warm when the load succeeds.
+    private func prepareReranker(_ reranker: any Reranking) {
+        let reporter = reporter
+        let epoch = rerankLoadEpoch
+        maintenanceTasks.append(Task { [weak self] in
+            if await Self.prepare(reranker, reporter: reporter) { await self?.rerankPrepared(epoch: epoch) }
+        })
     }
 
     private func setRerankGate(_ enabled: Bool) {
         rerankGate = enabled ? .enabled : .disabled
         if enabled, let reranker {
             // Ahead of the first rerank, off its cap.
-            let reporter = reporter
-            maintenanceTasks.append(Task { await Self.prepare(reranker, reporter: reporter) })
+            prepareReranker(reranker)
         }
     }
 
@@ -1037,8 +1071,8 @@ public actor SearchService<Schema: SearchSchema> {
 
     private func unloadModels(ifIdleSince use: UInt64) async {
         guard use == modelUse else { return }
-        semanticColdStart = true
-        rerankColdStart = true
+        markSemanticCold()
+        markRerankCold()
         await semantic?.unload()
         await reranker?.unload()
     }
@@ -1053,8 +1087,8 @@ public actor SearchService<Schema: SearchSchema> {
         }
         // A local language model, when there is one, unloads before the embedding model.
         await memoryWarningPredecessor?()
-        semanticColdStart = true
-        rerankColdStart = true
+        markSemanticCold()
+        markRerankCold()
         await semantic?.unload()
         await reranker?.unload()
     }
@@ -1071,26 +1105,30 @@ public actor SearchService<Schema: SearchSchema> {
     private func prepareModels() {
         let reporter = reporter
         if let semantic {
-            maintenanceTasks.append(Task {
+            let epoch = semanticLoadEpoch
+            maintenanceTasks.append(Task { [weak self] in
                 do {
                     try await semantic.prepare()
+                    await self?.semanticPrepared(epoch: epoch)
                 } catch {
                     reporter.debug(.channelDegraded(channel: .semantic, reason: "the embedding model could not be loaded ahead of the first query: \(error)"))
                 }
             })
         }
         if let reranker, rerankGate == .enabled || configuration.reranking == .on {
-            maintenanceTasks.append(Task { await Self.prepare(reranker, reporter: reporter) })
+            prepareReranker(reranker)
         }
     }
 
-    /// Loads the cross-encoder ahead of the first rerank; a failure is noted and the stage loads
-    /// lazily.
-    private static func prepare(_ reranker: any Reranking, reporter: DiagnosticReporter) async {
+    /// Loads the cross-encoder ahead of the first rerank; a failure is noted, the stage loads
+    /// lazily and `false` is returned.
+    private static func prepare(_ reranker: any Reranking, reporter: DiagnosticReporter) async -> Bool {
         do {
             try await reranker.prepare()
+            return true
         } catch {
             reporter.debug(.channelDegraded(channel: .rerank, reason: "the cross-encoder could not be loaded ahead of the first rerank: \(error)"))
+            return false
         }
     }
 
@@ -1324,7 +1362,7 @@ public actor SearchService<Schema: SearchSchema> {
             }
             if let embedding = projection.embedding {
                 if let vectorDimensions, embedding.count != vectorDimensions {
-                    reporter.report(.channelDegraded(channel: .semantic, reason: "the vector of \(document.id.rawValue) has \(embedding.count) dimensions, the model produces \(vectorDimensions); dropped"))
+                    reporter.report(.channelDegraded(channel: .semantic, reason: "the vector of \(document.id.rawValue) was refused: it has \(embedding.count) dimensions, the model produces \(vectorDimensions); dropped"))
                 } else {
                     output.embeddings[document.id] = embedding
                 }
