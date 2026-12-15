@@ -226,16 +226,63 @@ public struct SearchTableSource<Schema: SearchSchema>: Sendable {
         self.rowID = rowID
     }
 
-    /// The bare table name when `table` is a single identifier, quoted or not; otherwise the
-    /// template itself.
+    /// The bare table name when `table` is an identifier, quoted or not, possibly qualified
+    /// (`"main"."tools"`, `main.tools`: the last component); otherwise (an alias, a sub-select, an
+    /// expression) the template itself, so the name is never a mangled piece of it.
     static func derivedName(from table: SearchSQL) -> String {
-        var name = table.template.trimmingCharacters(in: .whitespacesAndNewlines)
-        if name.count >= 2, let first = name.first, let last = name.last,
-           (first == "\"" && last == "\"") || (first == "`" && last == "`") || (first == "[" && last == "]") {
-            name = String(name.dropFirst().dropLast())
-            if first == "\"" { name = name.replacingOccurrences(of: "\"\"", with: "\"") }
+        let template = table.template.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let components = identifierPath(template), let last = components.last else { return template }
+        return last
+    }
+
+    /// The components of an identifier path (`a.b`, `"a"."b"`, `` `a` ``, `[a]`), or `nil` when
+    /// the template is anything else.
+    private static func identifierPath(_ template: String) -> [String]? {
+        var components: [String] = []
+        var index = template.startIndex
+        while index < template.endIndex {
+            let character = template[index]
+            var component = ""
+            if character == "\"" || character == "`" || character == "[" {
+                let closing: Character = character == "[" ? "]" : character
+                var cursor = template.index(after: index)
+                var closed = false
+                while cursor < template.endIndex {
+                    let next = template[cursor]
+                    if next == closing {
+                        let after = template.index(after: cursor)
+                        if closing == "\"", after < template.endIndex, template[after] == "\"" {
+                            component.append("\"")
+                            cursor = template.index(after: after)
+                            continue
+                        }
+                        closed = true
+                        cursor = after
+                        break
+                    }
+                    component.append(next)
+                    cursor = template.index(after: cursor)
+                }
+                guard closed, !component.isEmpty else { return nil }
+                index = cursor
+            } else if character.isLetter || character == "_" {
+                var cursor = index
+                while cursor < template.endIndex, template[cursor].isLetter || template[cursor].isNumber || template[cursor] == "_" {
+                    component.append(template[cursor])
+                    cursor = template.index(after: cursor)
+                }
+                index = cursor
+            } else {
+                return nil
+            }
+            components.append(component)
+            if index < template.endIndex {
+                guard template[index] == "." else { return nil }
+                index = template.index(after: index)
+                guard index < template.endIndex else { return nil }
+            }
         }
-        return name
+        return components.isEmpty ? nil : components
     }
 }
 

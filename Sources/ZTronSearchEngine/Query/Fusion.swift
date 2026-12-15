@@ -132,12 +132,20 @@ struct ResultRanker: Sendable {
     /// reorder what survived the hard constraints. Popularity and freshness add a bounded share
     /// of the top fused score. Pins are applied separately, after any rerank.
     func rank(_ fused: [FusedDocument], limit: Int) -> [FusedDocument] {
+        var failed = Set<String>()
+        return rank(fused, limit: limit, failed: &failed)
+    }
+
+    /// `failed` remembers the providers that threw during the query this ranker serves: a provider
+    /// is asked once per query and its signal is absent for the rest of it (section 8), across
+    /// the phases and the pins. The service threads one set through a query.
+    func rank(_ fused: [FusedDocument], limit: Int, failed: inout Set<String>) -> [FusedDocument] {
         guard !fused.isEmpty else { return [] }
         var documents = fused
         let top = documents.reduce(0) { max($0, $1.score) }
 
         // Editorial suppressions.
-        if profile.editorial.appliesSuppressions, let decisions = editorialDecisions(for: documents) {
+        if profile.editorial.appliesSuppressions, let decisions = editorialDecisions(for: documents, failed: &failed) {
             var kept: [FusedDocument] = []
             kept.reserveCapacity(documents.count)
             for (index, document) in documents.enumerated() where decisions[index] != .suppress {
@@ -147,8 +155,8 @@ struct ResultRanker: Sendable {
             guard !documents.isEmpty else { return [] }
         }
 
-        let affinities = affinities(for: documents)
-        let popularity = popularityShares(for: documents)
+        let affinities = affinities(for: documents, failed: &failed)
+        let popularity = popularityShares(for: documents, failed: &failed)
         let freshnessSpec = profile.freshness.flatMap { spec -> (weight: Double, halfLife: Double)? in
             guard let halfLife = spec.halfLifeDays, halfLife > 0, spec.weight > 0 else { return nil }
             return (spec.weight, halfLife)
@@ -197,8 +205,13 @@ struct ResultRanker: Sendable {
     /// Moves editorially pinned documents to the top, lowest pin rank first. Limited per query so
     /// pins cannot hide organic results.
     func applyingPins(to documents: [FusedDocument]) -> [FusedDocument] {
+        var failed = Set<String>()
+        return applyingPins(to: documents, failed: &failed)
+    }
+
+    func applyingPins(to documents: [FusedDocument], failed: inout Set<String>) -> [FusedDocument] {
         let maximum = profile.editorial.maximumPins
-        guard maximum > 0, !documents.isEmpty, let decisions = editorialDecisions(for: documents) else { return documents }
+        guard maximum > 0, !documents.isEmpty, let decisions = editorialDecisions(for: documents, failed: &failed) else { return documents }
         var pinned: [(rank: Int, position: Int)] = []
         for (position, decision) in decisions.enumerated() {
             if case .pin(let rank)? = decision { pinned.append((rank, position)) }
@@ -224,24 +237,26 @@ struct ResultRanker: Sendable {
 
     // MARK: Providers
 
-    private func editorialDecisions(for documents: [FusedDocument]) -> [EditorialDecision?]? {
-        guard let provider = signals.editorial else { return nil }
+    private func editorialDecisions(for documents: [FusedDocument], failed: inout Set<String>) -> [EditorialDecision?]? {
+        guard let provider = signals.editorial, !failed.contains("editorial") else { return nil }
         do {
             return try documents.map { try provider.decision(for: $0.id) }
         } catch {
+            failed.insert("editorial")
             reporter.report(.signalProviderFailed(signal: "editorial"))
             return nil
         }
     }
 
-    private func affinities(for documents: [FusedDocument]) -> [Double]? {
-        guard let provider = signals.personalization else { return nil }
+    private func affinities(for documents: [FusedDocument], failed: inout Set<String>) -> [Double]? {
+        guard let provider = signals.personalization, !failed.contains("personalization") else { return nil }
         do {
             return try documents.map { document in
                 guard let affinity = try provider.affinity(for: document.id), affinity.isFinite else { return 1 }
                 return min(max(affinity, RankingProfile.boostRange.lowerBound), RankingProfile.boostRange.upperBound)
             }
         } catch {
+            failed.insert("personalization")
             reporter.report(.signalProviderFailed(signal: "personalization"))
             return nil
         }
@@ -249,8 +264,8 @@ struct ResultRanker: Sendable {
 
     /// log1p-scaled popularity, normalized by the most popular document of the list, with the
     /// weight capped at 15% of the top fused score.
-    private func popularityShares(for documents: [FusedDocument]) -> (weight: Double, shares: [Double])? {
-        guard let spec = profile.popularity, spec.weight > 0, let provider = signals.popularity else { return nil }
+    private func popularityShares(for documents: [FusedDocument], failed: inout Set<String>) -> (weight: Double, shares: [Double])? {
+        guard let spec = profile.popularity, spec.weight > 0, let provider = signals.popularity, !failed.contains("popularity") else { return nil }
         do {
             let raw = try documents.map { document -> Double in
                 guard let value = try provider.popularity(for: document.id), value.isFinite, value > 0 else { return 0 }
@@ -260,6 +275,7 @@ struct ResultRanker: Sendable {
             guard maximum > 0 else { return nil }
             return (min(spec.weight, SignalSpec.maximumPopularityWeight), raw.map { $0 / maximum })
         } catch {
+            failed.insert("popularity")
             reporter.report(.signalProviderFailed(signal: "popularity"))
             return nil
         }

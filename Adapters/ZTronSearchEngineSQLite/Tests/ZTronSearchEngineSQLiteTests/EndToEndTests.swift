@@ -111,13 +111,17 @@ final class EndToEndTests: XCTestCase {
         return (configuration, diagnostics, sink)
     }
 
-    /// What the engine reported, minus the notes about localization keys without a string.
+    /// What the engine reported, minus the notes about localization keys without a string and the
+    /// publish-order debug notes every query sends (`searchAccepted`, `snapshotPublished`: the
+    /// gates owner's oracle for stale snapshots, forwarded to the sink by design).
     private func problems(in diagnostics: AsyncStream<SearchDiagnostic>, _ sink: AsyncStream<SearchDiagnostic>.Continuation) async -> [SearchDiagnostic] {
         sink.finish()
         var problems: [SearchDiagnostic] = []
         for await diagnostic in diagnostics {
-            if case .unresolvedLocalizationKey = diagnostic { continue }
-            problems.append(diagnostic)
+            switch diagnostic {
+            case .unresolvedLocalizationKey, .searchAccepted, .snapshotPublished: continue
+            default: problems.append(diagnostic)
+            }
         }
         return problems
     }

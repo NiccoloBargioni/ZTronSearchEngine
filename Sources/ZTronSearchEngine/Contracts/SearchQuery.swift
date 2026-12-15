@@ -25,17 +25,38 @@ public struct SearchQuery<Schema: SearchSchema>: Sendable, Hashable {
     public var text: String
     /// `.filter(Schema.Filter)`, `.kind(Schema.Kind)`, `.phrase(String)`.
     public var tokens: [SearchQueryToken<Schema>]
-    /// Hard constraints; `.filter` tokens are merged in.
-    public var filters: Set<Schema.Filter>
-    /// `nil` = every kind; `.kind` tokens are merged in.
-    public var kinds: Set<Schema.Kind>?
+    /// The hard constraints in force: the ones set here plus the one each `.filter` token
+    /// carries. Setting it sets the explicit ones; a token's constraint goes with the token, so a
+    /// chip removed later stops constraining.
+    public var filters: Set<Schema.Filter> {
+        get {
+            var result = explicitFilters
+            for case .filter(let filter) in tokens { result.insert(filter) }
+            return result
+        }
+        set { explicitFilters = newValue.subtracting(tokenFilters) }
+    }
+    /// The kinds in force, `nil` = every kind: the ones set here plus the one each `.kind` token
+    /// carries, with the same rule as ``filters``.
+    public var kinds: Set<Schema.Kind>? {
+        get {
+            var result = explicitKinds
+            for case .kind(let kind) in tokens { result = (result ?? []).union([kind]) }
+            return result
+        }
+        set { explicitKinds = newValue.map { $0.subtracting(tokenKinds) } }
+    }
+    /// What the host set apart from the tokens; ``filters`` and ``kinds`` add the tokens on top.
+    var explicitFilters: Set<Schema.Filter>
+    var explicitKinds: Set<Schema.Kind>?
     /// `nil` = the engine's active locale.
     public var locale: Locale?
     public var limit: Int = 20
     public var cursor: SearchCursor?
 
-    /// Token-to-query mapping is a pure function: `.filter` joins ``filters``, `.kind` joins
-    /// ``kinds``, `.phrase` becomes a required exact phrase.
+    /// Token-to-query mapping is a pure function of the query as it is now: `.filter` tokens
+    /// join ``filters``, `.kind` tokens join ``kinds``, `.phrase` becomes a required exact
+    /// phrase, and a token removed later takes its constraint with it.
     public init(
         text: String,
         tokens: [SearchQueryToken<Schema>] = [],
@@ -44,38 +65,30 @@ public struct SearchQuery<Schema: SearchSchema>: Sendable, Hashable {
     ) {
         self.text = text
         self.tokens = tokens
-        var mergedFilters = filters
-        var mergedKinds = kinds
-        for token in tokens {
-            switch token {
-            case .filter(let filter):
-                mergedFilters.insert(filter)
-            case .kind(let kind):
-                mergedKinds = (mergedKinds ?? []).union([kind])
-            case .phrase:
-                break
-            }
-        }
-        self.filters = mergedFilters
-        self.kinds = mergedKinds
+        self.explicitFilters = filters
+        self.explicitKinds = kinds
     }
 }
 
 extension SearchQuery {
-    /// Filters in force: ``filters`` plus every `.filter` token, so a query whose `tokens` were
-    /// mutated after construction still constrains.
-    public var resolvedFilters: Set<Schema.Filter> {
-        var result = filters
+    /// The constraints the tokens carry.
+    var tokenFilters: Set<Schema.Filter> {
+        var result = Set<Schema.Filter>()
         for case .filter(let filter) in tokens { result.insert(filter) }
         return result
     }
 
-    /// Kinds in force: ``kinds`` plus every `.kind` token; `nil` = every kind.
-    public var resolvedKinds: Set<Schema.Kind>? {
-        var result = kinds
-        for case .kind(let kind) in tokens { result = (result ?? []).union([kind]) }
+    var tokenKinds: Set<Schema.Kind> {
+        var result = Set<Schema.Kind>()
+        for case .kind(let kind) in tokens { result.insert(kind) }
         return result
     }
+
+    /// Filters in force: the same as ``filters``, kept for callers that spell it this way.
+    public var resolvedFilters: Set<Schema.Filter> { filters }
+
+    /// Kinds in force: the same as ``kinds``; `nil` = every kind.
+    public var resolvedKinds: Set<Schema.Kind>? { kinds }
 
     /// Required exact phrases carried by `.phrase` tokens, in order.
     public var phrases: [String] {

@@ -71,6 +71,10 @@ struct DiagnosticReporter: Sendable {
             return "Rebuild skipped: \(reason)."
         case .sourceChangedWhileReading(let table):
             return "Table '\(table)' kept changing while it was read; call refresh() once the writes settle."
+        case .searchAccepted(let generation):
+            return "Search accepted under generation \(generation)."
+        case .snapshotPublished(let generation, let phase, let isFinal):
+            return "Snapshot published: generation \(generation), phase \(phase), final \(isFinal)."
         }
     }
 }

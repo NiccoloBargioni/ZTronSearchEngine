@@ -81,7 +81,7 @@ final class LintTests: XCTestCase {
 
     /// Test code is held to the same rule, with documented exceptions only: the lock-guarded
     /// recorders that stand in for synchronous boundaries (`RelevanceBlindSignals` in
-    /// `GoldenGates.swift`, `CountingResolver` in the service findings, `CallCounter` and
+    /// `GoldenGates.swift`, `CountingResolver` and `CountingFailingProvider` in the service findings, `CallCounter` and
     /// `InputRecorder` in the semantic findings; D64). Each of those files is allowed by name, and
     /// every `@unchecked Sendable` in it must be matched by a doc comment that states the invariant
     /// behind it. Any other `@unchecked Sendable` or `nonisolated(unsafe)` under Tests/ fails here.

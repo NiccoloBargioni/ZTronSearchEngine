@@ -249,8 +249,15 @@ final class ExpressionRenderingTests: XCTestCase {
         let (statement, layout) = SearchSQLComposer.select(from: source, limit: 500, offset: 0)
         XCTAssertEqual(statement, SearchSQL(
             template: """
-            SELECT "id", rowid, "title", "subtitle", "platform", "updated_at" FROM "tools" \
-            WHERE ("is_published" AND ("price" > ?)) LIMIT 500 OFFSET 0
+            SELECT "id",
+            rowid,
+            "title",
+            "subtitle",
+            "platform",
+            "updated_at"
+            FROM "tools"
+            WHERE ("is_published" AND ("price" > ?))
+            LIMIT 500 OFFSET 0
             """,
             bindings: [.real(10)]
         ))
@@ -294,8 +301,12 @@ final class ExpressionRenderingTests: XCTestCase {
         let (statement, layout) = SearchSQLComposer.select(from: source, limit: 500, offset: 0)
         XCTAssertEqual(statement, SearchSQL(
             template: """
-            SELECT "tools"."id", "tools"."title", ifnull("subtitle", ?) FROM (SELECT * FROM "tools" WHERE ("price" > ?)) AS "tools" \
-            WHERE ("title" != ?) LIMIT 500 OFFSET 0
+            SELECT "tools"."id",
+            "tools"."title",
+            ifnull("subtitle", ?)
+            FROM (SELECT * FROM "tools" WHERE ("price" > ?)) AS "tools"
+            WHERE ("title" != ?)
+            LIMIT 500 OFFSET 0
             """,
             bindings: [.text("none"), .real(10), .text("Sextant")]
         ))
@@ -319,7 +330,7 @@ final class ExpressionRenderingTests: XCTestCase {
             table: View("published_tools"), id: id, kind: .tool, fields: [.init(role: .title, expression: title)]
         )
         let fromView = SearchSQLComposer.select(from: view, limit: 500, offset: 0).statement
-        XCTAssertEqual(fromView, SearchSQL(template: "SELECT \"id\", \"title\" FROM \"published_tools\" LIMIT 500 OFFSET 0"))
+        XCTAssertEqual(fromView, SearchSQL(template: "SELECT \"id\",\n\"title\"\nFROM \"published_tools\"\nLIMIT 500 OFFSET 0"))
         let published = try await connection.allRows(fromView)
         XCTAssertEqual(published.map { $0[0] }, [.int(1), .int(2), .int(3), .int(5)])
 
@@ -331,7 +342,14 @@ final class ExpressionRenderingTests: XCTestCase {
         let fromAlias = SearchSQLComposer.select(from: aliased, limit: 500, offset: 0, rowIDs: [1, 2, 3]).statement
         XCTAssertEqual(fromAlias, SearchSQL(
             template: """
-            SELECT "t"."id", rowid, "t"."title" FROM "tools" AS "t" WHERE (("t"."price" < ?)) AND (rowid IN (?, ?, ?)) LIMIT 500 OFFSET 0
+            SELECT "t"."id",
+            rowid,
+            "t"."title"
+            FROM "tools" AS "t"
+            WHERE (("t"."price" < ?)
+            ) AND (rowid IN (?, ?, ?)
+            )
+            LIMIT 500 OFFSET 0
             """,
             bindings: [.real(50), .int(1), .int(2), .int(3)]
         ))
@@ -346,7 +364,10 @@ final class ExpressionRenderingTests: XCTestCase {
         let fromFiltered = SearchSQLComposer.select(from: filtered, limit: 500, offset: 0).statement
         XCTAssertEqual(fromFiltered, SearchSQL(
             template: """
-            SELECT "t"."id", "t"."title" FROM (SELECT * FROM "tools" AS "t" WHERE ("price" < ?)) AS "t" LIMIT 500 OFFSET 0
+            SELECT "t"."id",
+            "t"."title"
+            FROM (SELECT * FROM "tools" AS "t" WHERE ("price" < ?)) AS "t"
+            LIMIT 500 OFFSET 0
             """,
             bindings: [.real(50)]
         ))

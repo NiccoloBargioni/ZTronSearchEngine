@@ -21,10 +21,16 @@ public actor SearchService<Schema: SearchSchema> {
     nonisolated let indexStorage: SearchIndexStorage
     nonisolated let localizedStrings: (any LocalizedStringResolving)?
     nonisolated let databaseSources: [DatabaseSource]
+    /// See `Setup.ownsSources`.
+    nonisolated let ownsSources: Bool
 
     var profile: RankingProfile
     var configuration: SearchEngineConfiguration
+    /// The languages of the index generation in service.
     var languages: ResolvedLanguages
+    /// The languages requested last (`setLocale`); the ones a rebuild targets. Equal to
+    /// `languages` once that rebuild has landed.
+    var requestedLanguages: ResolvedLanguages
     var storage: SearchStorage
     let tokenizer = TokenizerSession()
 
@@ -38,17 +44,31 @@ public actor SearchService<Schema: SearchSchema> {
     var tables: [TableState] = []
     /// Changes received from the boundary and not applied yet, in arrival order.
     var pendingChanges: [PendingChange] = []
+    /// Changes received from the streams, so `persist()` can tell when they have gone quiet.
+    var changesReceived: UInt64 = 0
+    /// Persists this long after the last change; a burst writes once.
+    var persistDebounce: TimeInterval = 1
+    /// ... but no later than this after the first change still unpersisted: a steady stream of
+    /// changes cannot postpone persistence indefinitely.
+    var persistDeadline: TimeInterval = 5
+    var firstUnpersistedChange: DispatchTime?
+    /// The pause before an index that is not persisted is compacted after a burst of mutations.
+    var compactionDelay: TimeInterval = 2
     var changeProcessor: Task<Void, Never>?
     /// Per table: bumped whenever the boundary reports a commit on it.
     var changeSerials: [TableKey: UInt64] = [:]
     /// Per table: whole-table reads in flight, and the changes that arrived during the current one.
     var readsInFlight: [TableKey: Int] = [:]
+    /// Per table: re-reads scheduled after a failed change read, cleared by a read that works.
+    var readRetries: [TableKey: Int] = [:]
     var deferredChanges: [TableKey: [SearchDatabaseChange]] = [:]
     var persistTask: Task<Void, Never>?
     /// The index revision last written to, or adopted from, the host database's index tables.
     var databasePersistedRevision: UInt64?
     /// Bumped by every wholesale rebuild; a change batch read under an older value is dropped.
     var sourceRevision: UInt64 = 0
+    /// `true` once a host-owned index was given the service's languages and model as metadata.
+    var indexMetadataChecked = false
     var isReady: Bool
     var readyWaiters: [CheckedContinuation<Void, Never>] = []
     var maintenanceTasks: [Task<Void, Never>] = []
@@ -72,6 +92,14 @@ public actor SearchService<Schema: SearchSchema> {
     var generation: UInt64 = 0
     var detachedGeneration: UInt64 = 1 << 63
     var activeTask: Task<Void, Never>?
+    /// Queries started (interactive or detached) and runs in flight: the rerank calibration waits
+    /// for a quiet moment on both.
+    var queriesStarted: UInt64 = 0
+    var queriesInFlight = 0
+    /// The debounce the lexical phase applies to a typed query
+    /// (``SearchEngineConfiguration/lexicalDebounce``), fixed for the service's lifetime, so the
+    /// UI can run its suggestions on the same timer (section 11).
+    public nonisolated let lexicalDebounce: TimeInterval
     var retained: Retained?
 
     // Degradation policy (section 15.5).
@@ -80,6 +108,20 @@ public actor SearchService<Schema: SearchSchema> {
     var rerankBreaches = 0
     var rerankDisabled = false
     var rerankGate: GateState = .unknown
+    /// `true` while the model may still be loading: from a launch or an unload until the channel
+    /// answered once or its `prepare()` returned. The first cap breach in that state is a cold
+    /// model load, reported but not counted (section 15.5 counts breaches of the channel, and
+    /// section 15.2 gives a reload 800 ms against a 300 ms query cap). Once `prepare()` has
+    /// loaded the model every breach counts, so a channel that is simply too slow is disabled
+    /// after three, as 15.5 says.
+    var semanticColdStart = true
+    var rerankColdStart = true
+    /// Bumped at every unload, so a `prepare()` that returns after a later unload does not mark
+    /// the reloaded-cold model warm.
+    var semanticLoadEpoch: UInt64 = 0
+    var rerankLoadEpoch: UInt64 = 0
+    /// `true` once the semantic channel was told which locale's vector set to use.
+    var semanticLocaleSent = false
     var modelUse: UInt64 = 0
     var idleTask: Task<Void, Never>?
     var observersStarted = false
@@ -144,6 +186,10 @@ public actor SearchService<Schema: SearchSchema> {
         var memoryItems: [AnySearchable<Schema.Kind>] = []
         var scanEmbeddings: [SearchableID: [Float]] = [:]
         var isReady = true
+        /// `false` for a service over an index the host owns (`init(index:)`): it holds documents
+        /// the service cannot project again, is never persisted by the service, and a rebuild
+        /// only re-projects the memory items.
+        var ownsSources = true
     }
 
     init(setup: Setup) {
@@ -156,17 +202,65 @@ public actor SearchService<Schema: SearchSchema> {
         self.indexStorage = setup.indexStorage
         self.localizedStrings = setup.localizedStrings
         self.databaseSources = setup.databaseSources
+        self.ownsSources = setup.ownsSources
         self.profile = setup.profile
         self.configuration = setup.configuration
+        self.lexicalDebounce = setup.configuration.lexicalDebounce
         self.languages = setup.languages
+        self.requestedLanguages = setup.languages
         self.storage = setup.storage
         self.memoryItems = setup.memoryItems
         self.memoryPositions = Self.positions(of: setup.memoryItems)
         self.scanEmbeddings = setup.scanEmbeddings
         self.isReady = setup.isReady
+        // Observed from now on, not from the first query: a memory warning or a locale change
+        // posted before any query, or to a service used only through `retrieve(_:)`, is honoured.
+        // A synchronous actor initializer cannot touch isolated state once `self` is formed, so
+        // the observers are tasks started here and handed to the actor to own (cancelled in
+        // `deinit`). The names are spelled out so that no UI framework is imported.
+        var observers: [Task<Void, Never>] = []
+        if setup.semantic != nil || setup.reranker != nil {
+            observers.append(Self.observe("UIApplicationDidReceiveMemoryWarningNotification") { [weak self] in
+                guard let self else { return false }
+                await self.handleMemoryWarning()
+                return true
+            })
+            observers.append(Self.observe("UIApplicationWillEnterForegroundNotification") { [weak self] in
+                guard let self else { return false }
+                await self.handleForeground()
+                return true
+            })
+        }
+        if setup.configuration.followsSystemLocale {
+            observers.append(Self.observe(NSLocale.currentLocaleDidChangeNotification.rawValue) { [weak self] in
+                guard let self else { return false }
+                await self.setLocale(Locale.current)
+                return true
+            })
+        }
+        if !observers.isEmpty {
+            Task { [weak self] in await self?.own(observers) }
+        }
+    }
+
+    /// Observes one notification until the handler reports that the service is gone.
+    private static func observe(_ name: String, _ handler: @escaping @Sendable () async -> Bool) -> Task<Void, Never> {
+        Task {
+            for await _ in NotificationCenter.default.notifications(named: Notification.Name(name)).map({ _ in () }) {
+                guard await handler() else { return }
+            }
+        }
+    }
+
+    private func own(_ tasks: [Task<Void, Never>]) {
+        maintenanceTasks.append(contentsOf: tasks)
     }
 
     /// A service over an index the host owns. Items arrive through ``index(_:)``.
+    ///
+    /// `semantic` is this service's own: a `SemanticSearching` shared by several services mixes
+    /// their vectors (one context's items take the neighbour slots of another, and a removal in
+    /// one deletes the other's vector), against section 9.1 rule 1.
     public init(
         index: LexicalIndex,
         semantic: (any SemanticSearching)? = nil,
@@ -182,14 +276,16 @@ public actor SearchService<Schema: SearchSchema> {
             profile: profile,
             configuration: configuration,
             languages: ResolvedLanguages(locale: configuration.locale, configuration: configuration),
-            storage: .indexed(index)
+            storage: .indexed(index),
+            ownsSources: false
         ))
     }
 
     deinit {
         activeTask?.cancel()
         idleTask?.cancel()
-        persistTask?.cancel()
+        // The pending persist is not cancelled: a change applied inside the debounce is written
+        // from what the task holds, so a service released right after a sync loses nothing.
         changeProcessor?.cancel()
         for task in maintenanceTasks { task.cancel() }
     }
@@ -221,6 +317,8 @@ public actor SearchService<Schema: SearchSchema> {
         await acquireMutationGate()
         await mutateDocuments(upserting: [], removing: ids)
         mutationGate.release()
+        // Whatever the strategy, a removed item's vector goes: the channel is the host's vector
+        // store for this context, and a lingering vector would take a neighbour slot.
         await semantic?.remove(ids)
         schedulePersist()
     }
@@ -288,9 +386,21 @@ public actor SearchService<Schema: SearchSchema> {
         }
         await reportKindCollisions(projection.documents)
         if storage.isScan {
+            // A scan context's vectors are the ones its items carry (section 9.1 rule 4): an item
+            // indexed again without a vector no longer has one, since the old one would match its
+            // old text (D178).
+            for document in projection.documents where projection.embeddings[document.id] == nil {
+                scanEmbeddings[document.id] = nil
+            }
             scanEmbeddings.merge(projection.embeddings) { _, new in new }
         }
         await mutateDocuments(upserting: projection.documents, removing: [])
+        // A scan context compares vectors by brute force and never asks the injected channel for
+        // neighbours (section 9.1 rule 4): its vectors stay in `scanEmbeddings` and reach the
+        // channel only on promotion (`upsertVectors` hands nothing over meanwhile). On an indexed
+        // context a `nil` embedding means "the vector ships in the vector store" (section 2,
+        // `EmbeddableSearchable.embedding`), so the channel's vector of such an item is kept: the
+        // host refreshes it through the channel (D178, as the verifier narrowed it).
         await upsertVectors(projection.embeddings)
         await rebalanceStrategy()
         mutationGate.release()
@@ -300,11 +410,27 @@ public actor SearchService<Schema: SearchSchema> {
     /// Hands item vectors to the semantic channel. A refusal (a vector of the wrong size, say)
     /// costs the items their semantic reach, not their place in the lexical index, and is reported.
     func upsertVectors(_ vectors: [SearchableID: [Float]]) async {
-        guard !vectors.isEmpty, let semantic else { return }
+        guard !vectors.isEmpty, let semantic, !storage.isScan else { return }
         do {
-            try await semantic.upsert(vectors)
+            // One malformed vector costs its item, not the context: the valid ones are stored.
+            let refused = try await semantic.upsertValid(vectors)
+            reportRefusedVectors(refused)
         } catch {
             reporter.report(.channelDegraded(channel: .semantic, reason: "item vectors were refused: \(error)"))
+        }
+    }
+
+    /// The refused ids, the first few by name and the rest counted, so a pipeline that embedded
+    /// everything with the wrong model does not log once per item.
+    private func reportRefusedVectors(_ refused: [SearchableID: String]) {
+        guard !refused.isEmpty else { return }
+        let named = 8
+        let sorted = refused.sorted { $0.key.rawValue < $1.key.rawValue }
+        for (id, reason) in sorted.prefix(named) {
+            reporter.report(.channelDegraded(channel: .semantic, reason: "the vector of \(id.rawValue) was refused: \(reason)"))
+        }
+        if sorted.count > named {
+            reporter.report(.channelDegraded(channel: .semantic, reason: "\(sorted.count - named) more item vectors were refused"))
         }
     }
 
@@ -322,6 +448,7 @@ public actor SearchService<Schema: SearchSchema> {
         startObservers()
         generation &+= 1
         let generation = self.generation
+        reporter.debug(.searchAccepted(generation: generation))
         // A newer query cancels the prior task before any work starts on the new one.
         activeTask?.cancel()
         retained = nil
@@ -361,6 +488,7 @@ public actor SearchService<Schema: SearchSchema> {
     /// The final snapshot of a query, with every phase run immediately. It neither cancels nor
     /// is cancelled by the interactive stream, and it cannot be paged. Used by chat grounding.
     func retrieve(_ query: SearchQuery<Schema>) async -> SearchSnapshot<Schema>? {
+        startObservers()
         detachedGeneration &+= 1
         var final: SearchSnapshot<Schema>?
         await run(query, lane: .detached(detachedGeneration), trigger: .submit) { snapshot in
@@ -414,7 +542,12 @@ public actor SearchService<Schema: SearchSchema> {
         trigger: SearchTrigger,
         emit: (SearchSnapshot<Schema>) -> Void
     ) async {
+        queriesStarted &+= 1
+        queriesInFlight += 1
+        defer { queriesInFlight -= 1 }
         let started = DispatchTime.now().uptimeNanoseconds
+        // One profile for the whole query: a profile swapped meanwhile applies from the next one.
+        let profile = self.profile
         let prepared = SearchPipeline.prepare(query, configuration: configuration, languages: languages, session: tokenizer)
 
         func publish(_ phase: SearchPhase, _ documents: [FusedDocument], matchTerms: [String: Double], degraded: Set<SearchChannel>, isFinal: Bool) async -> Bool {
@@ -422,6 +555,10 @@ public actor SearchService<Schema: SearchSchema> {
             let snapshot = await snapshot(of: state, from: query.cursor?.offset ?? 0, isFinal: isFinal)
             guard isCurrent(lane) else { return false }
             if isFinal, case .interactive = lane { retained = state }
+            if case .interactive = lane {
+                // The publish-order oracle of the gates tests: in actor order, right before emit.
+                reporter.debug(.snapshotPublished(generation: lane.generation, phase: phase, isFinal: isFinal))
+            }
             emit(snapshot)
             return true
         }
@@ -445,21 +582,34 @@ public actor SearchService<Schema: SearchSchema> {
         guard isCurrent(lane) else { return }
 
         let semanticState = semanticAvailability(for: prepared)
-        let rerankState = rerankAvailability(for: query, semanticWillRun: semanticState == .run)
+        if rerankGate == .unknown, configuration.reranking == .auto, let reranker, profile.rerank != nil {
+            // A verdict a previous launch stored is known without measuring, so this query is
+            // reranked too; otherwise the calibration starts after this query's semantic snapshot.
+            if let verdict = await reranker.knownVerdict() { setRerankGate(verdict) }
+            guard isCurrent(lane) else { return }
+        }
+        let rerankState = rerankAvailability(for: query, profile: profile, semanticWillRun: semanticState == .run)
         var degraded: Set<SearchChannel> = []
         if semanticState == .skipped { degraded.insert(.semantic) }
         if rerankState == .skipped { degraded.insert(.rerank) }
 
+        // One ranker per query: a signal provider that throws is asked once and its signal is
+        // absent for the rest of the query, across the phases and the pins (section 8).
         let ranker = ResultRanker(profile: profile, signals: signals, now: configuration.now(), reporter: reporter)
+        var signalFailures = Set<String>()
+        // Pins apply to the fused result (section 8): they are chosen over the whole fused list,
+        // and only then is the list cut to the retained hits, so a pinned item ranked past the
+        // cut still leads every snapshot.
         func fused(_ semanticDocuments: [RankedDocument]?) -> [FusedDocument] {
-            SearchPipeline.droppingUnknownKinds(
-                SearchPipeline.fuse(lexical: lexical, semantic: semanticDocuments, profile: profile, signals: signals, configuration: configuration, reporter: reporter),
+            let whole = SearchPipeline.droppingUnknownKinds(
+                SearchPipeline.fuse(lexical: lexical, semantic: semanticDocuments, profile: profile, configuration: configuration, ranker: ranker, failed: &signalFailures, retaining: .max),
                 as: Schema.Kind.self,
                 reporter: reporter
             )
+            return Array(ranker.applyingPins(to: whole, failed: &signalFailures).prefix(configuration.limits.retainedHits))
         }
 
-        let lexicalList = ranker.applyingPins(to: fused(nil))
+        let lexicalList = fused(nil)
         let lexicalIsFinal = semanticState != .run
         guard await publish(.lexical, lexicalList, matchTerms: lexical.matchTerms, degraded: degraded, isFinal: lexicalIsFinal),
               !lexicalIsFinal else { return }
@@ -482,7 +632,7 @@ public actor SearchService<Schema: SearchSchema> {
         }
 
         let semanticRanked = fused(semanticDocuments)
-        let semanticList = ranker.applyingPins(to: semanticRanked)
+        let semanticList = semanticRanked
         let willRerank = rerankState == .run && !semanticRanked.isEmpty
         let published = await publish(.semantic, semanticList, matchTerms: lexical.matchTerms, degraded: degraded, isFinal: !willRerank)
         if published { beginRerankCalibration() }
@@ -493,7 +643,8 @@ public actor SearchService<Schema: SearchSchema> {
         guard isCurrent(lane) else { return }
         switch rerankOutcome {
         case .scores(let scores):
-            let reranked = ranker.applyingPins(to: SearchPipeline.reranked(semanticRanked, scores: scores, spec: spec))
+            let rerankedDocuments = SearchPipeline.reranked(semanticRanked, scores: scores, spec: spec)
+            let reranked = ranker.applyingPins(to: rerankedDocuments, failed: &signalFailures)
             _ = await publish(.reranked, reranked, matchTerms: lexical.matchTerms, degraded: degraded, isFinal: true)
         case .breached, .failed:
             // The fused order stands.
@@ -524,11 +675,19 @@ public actor SearchService<Schema: SearchSchema> {
     private func pause(_ seconds: TimeInterval) async -> Bool {
         guard seconds > 0 else { return !Task.isCancelled }
         do {
-            try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            try await Task.sleep(nanoseconds: Self.nanoseconds(seconds))
             return true
         } catch {
             return false
         }
+    }
+
+    /// A duration for `Task.sleep`: non-finite, negative or very large values mean "never", not a
+    /// trap (`UInt64(Double)` traps on infinity, NaN and anything past about 1.8e10 s).
+    static func nanoseconds(_ seconds: TimeInterval) -> UInt64 {
+        guard seconds.isFinite, seconds > 0 else { return seconds > 0 ? .max : 0 }
+        let scaled = seconds * 1_000_000_000
+        return scaled < Double(UInt64.max) ? UInt64(scaled) : .max
     }
 
     // MARK: Storage access
@@ -598,8 +757,19 @@ public actor SearchService<Schema: SearchSchema> {
     /// had more to give, it asks again for four times as many, up to
     /// ``constrainedNeighbourCeiling`` times the bound: a query without constraints never asks
     /// for more than the bound, and the hard cap bounds the rounds in time.
+    ///
+    /// The work and the timer are unstructured tasks, the one exception to section 11 rule 2
+    /// that the phase needs: an inference that ignores cancellation would otherwise hold the
+    /// phase, and the final snapshot, until it ends, past the cap. The timer wins the race at
+    /// the cap, the work task is cancelled and its result is dropped when it finally arrives.
     private func semanticPhase(_ prepared: PreparedQuery) async -> SemanticOutcome {
         guard let semantic else { return .failed }
+        if !semanticLocaleSent {
+            // The vector set of the starting locale, before the first neighbour search; a locale
+            // change sends its own.
+            semanticLocaleSent = true
+            await semantic.setLocale(languages.active)
+        }
         noteModelUse()
         let text = prepared.text
         let locale = Locale(identifier: prepared.language)
@@ -635,14 +805,16 @@ public actor SearchService<Schema: SearchSchema> {
                     requested = min(requested.multipliedReportingOverflow(by: 4).overflow ? Int.max : requested * 4, mostRequested)
                 }
             } catch is CancellationError {
-                continuation.yield(.cancelled)
+                // Only the search's own cancellation (which cancels this task) ends the stream; a
+                // CancellationError the provider threw for reasons of its own is a failed channel.
+                continuation.yield(Task.isCancelled ? .cancelled : .failed)
             } catch {
                 continuation.yield(.failed)
             }
             continuation.finish()
         }
         let timer = Task {
-            try? await Task.sleep(nanoseconds: UInt64(max(0, cap) * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: Self.nanoseconds(cap))
             continuation.yield(.timeout)
             continuation.finish()
         }
@@ -666,15 +838,25 @@ public actor SearchService<Schema: SearchSchema> {
             return .cancelled
         case .resolved(let documents):
             semanticBreaches = 0
+            semanticColdStart = false
             return .documents(documents)
         case .vector(let vector):
             semanticBreaches = 0
+            semanticColdStart = false
             guard case .scan(let engine) = storage else { return .failed }
             return .documents(engine.nearest(to: vector, limit: neighbours, constraints: prepared.constraints, phrases: phrases, session: tokenizer))
         }
     }
 
     private func recordSemanticBreach() {
+        if semanticColdStart {
+            // A breach while the model may still be loading (after a launch or an unload, before
+            // `prepare()` returned) is the load, not the channel being too slow: skipped for this
+            // snapshot, not counted. The next one counts.
+            semanticColdStart = false
+            reporter.report(.channelDegraded(channel: .semantic, reason: "hard cap of \(Int(configuration.semanticHardCap * 1000)) ms breached while the model was loading; not counted"))
+            return
+        }
         semanticBreaches += 1
         reporter.report(.channelDegraded(channel: .semantic, reason: "hard cap of \(Int(configuration.semanticHardCap * 1000)) ms breached"))
         if semanticBreaches >= configuration.breachesBeforeDisable && !semanticDisabled {
@@ -685,7 +867,7 @@ public actor SearchService<Schema: SearchSchema> {
 
     // MARK: Rerank stage
 
-    private func rerankAvailability(for query: SearchQuery<Schema>, semanticWillRun: Bool) -> ChannelState {
+    private func rerankAvailability(for query: SearchQuery<Schema>, profile: RankingProfile, semanticWillRun: Bool) -> ChannelState {
         guard reranker != nil, profile.rerank != nil else { return .notConfigured }
         switch configuration.reranking {
         case .off:
@@ -714,14 +896,72 @@ public actor SearchService<Schema: SearchSchema> {
     private func beginRerankCalibration() {
         guard let reranker, profile.rerank != nil, configuration.reranking == .auto, rerankGate == .unknown else { return }
         rerankGate = .measuring
+        let semantic = self.semantic
         maintenanceTasks.append(Task { [weak self] in
+            // The pass times the cross-encoder by wall clock, so it waits until no query has
+            // started for a quarter of a second and none is in flight (ten seconds of continuous
+            // searching at most): no query encode shares the compute unit with it. The stage is
+            // only held back meanwhile.
+            var seen = await self?.queriesStarted
+            let deadline = DispatchTime.now().uptimeNanoseconds &+ 10_000_000_000
+            while !Task.isCancelled, DispatchTime.now().uptimeNanoseconds < deadline {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard let self else { return }
+                let (started, inFlight) = await self.queryActivity()
+                if started == seen, inFlight == 0 { break }
+                seen = started
+            }
+            if Task.isCancelled { return }
+            // The two models never coexist on a device that has not passed the gate (section
+            // 15.2): the embedding model makes room before the pass measures, and reloads cold
+            // afterwards.
+            if let semantic {
+                await self?.markSemanticCold()
+                await semantic.unload()
+            }
             let enabled = await reranker.isEnabled()
             await self?.setRerankGate(enabled)
         })
     }
 
+    private func queryActivity() -> (started: UInt64, inFlight: Int) {
+        (queriesStarted, queriesInFlight)
+    }
+
+    private func markSemanticCold() {
+        semanticColdStart = true
+        semanticLoadEpoch &+= 1
+    }
+
+    private func markRerankCold() {
+        rerankColdStart = true
+        rerankLoadEpoch &+= 1
+    }
+
+    /// A `prepare()` returned: the model is loaded, unless it was unloaded since the call began.
+    private func semanticPrepared(epoch: UInt64) {
+        if epoch == semanticLoadEpoch { semanticColdStart = false }
+    }
+
+    private func rerankPrepared(epoch: UInt64) {
+        if epoch == rerankLoadEpoch { rerankColdStart = false }
+    }
+
+    /// Loads the cross-encoder ahead of its first use; marks it warm when the load succeeds.
+    private func prepareReranker(_ reranker: any Reranking) {
+        let reporter = reporter
+        let epoch = rerankLoadEpoch
+        maintenanceTasks.append(Task { [weak self] in
+            if await Self.prepare(reranker, reporter: reporter) { await self?.rerankPrepared(epoch: epoch) }
+        })
+    }
+
     private func setRerankGate(_ enabled: Bool) {
         rerankGate = enabled ? .enabled : .disabled
+        if enabled, let reranker {
+            // Ahead of the first rerank, off its cap.
+            prepareReranker(reranker)
+        }
     }
 
     private enum RerankOutcome {
@@ -738,7 +978,8 @@ public actor SearchService<Schema: SearchSchema> {
         case cancelled
     }
 
-    /// Scores the head in one batched call under the hard cap.
+    /// Scores the head in one batched call under the hard cap. The work and the timer are
+    /// unstructured tasks for the reason given on ``semanticPhase(_:)``.
     private func rerankPhase(query: String, head: [FusedDocument]) async -> RerankOutcome {
         guard let reranker, !head.isEmpty else { return .failed }
         noteModelUse()
@@ -756,14 +997,14 @@ public actor SearchService<Schema: SearchSchema> {
             do {
                 continuation.yield(.scores(try await reranker.scores(query: query, passages: passages)))
             } catch is CancellationError {
-                continuation.yield(.cancelled)
+                continuation.yield(Task.isCancelled ? .cancelled : .failed)
             } catch {
                 continuation.yield(.failed)
             }
             continuation.finish()
         }
         let timer = Task {
-            try? await Task.sleep(nanoseconds: UInt64(max(0, cap) * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: Self.nanoseconds(cap))
             continuation.yield(.timeout)
             continuation.finish()
         }
@@ -777,6 +1018,7 @@ public actor SearchService<Schema: SearchSchema> {
         switch first {
         case .scores(let scores) where scores.count == passages.count && scores.allSatisfy(\.isFinite):
             rerankBreaches = 0
+            rerankColdStart = false
             return .scores(scores)
         case .scores(let scores):
             let reason = scores.count == passages.count ? "the reranker answered a score that is not a number" : "the reranker answered \(scores.count) scores for \(passages.count) passages"
@@ -790,6 +1032,11 @@ public actor SearchService<Schema: SearchSchema> {
             return .cancelled
         case .timeout:
             work.cancel()
+            if rerankColdStart {
+                rerankColdStart = false
+                reporter.report(.channelDegraded(channel: .rerank, reason: "hard cap of \(Int(cap * 1000)) ms breached while the model was loading; not counted"))
+                return .breached
+            }
             rerankBreaches += 1
             reporter.report(.channelDegraded(channel: .rerank, reason: "hard cap of \(Int(cap * 1000)) ms breached"))
             if rerankBreaches >= configuration.breachesBeforeDisable && !rerankDisabled {
@@ -811,10 +1058,10 @@ public actor SearchService<Schema: SearchSchema> {
         let use = modelUse
         let idle = configuration.modelIdleUnload
         idleTask?.cancel()
-        guard idle > 0 else { return }
+        guard idle > 0, idle.isFinite else { return }
         idleTask = Task { [weak self] in
             do {
-                try await Task.sleep(nanoseconds: UInt64(idle * 1_000_000_000))
+                try await Task.sleep(nanoseconds: Self.nanoseconds(idle))
             } catch {
                 return
             }
@@ -824,6 +1071,8 @@ public actor SearchService<Schema: SearchSchema> {
 
     private func unloadModels(ifIdleSince use: UInt64) async {
         guard use == modelUse else { return }
+        markSemanticCold()
+        markRerankCold()
         await semantic?.unload()
         await reranker?.unload()
     }
@@ -838,42 +1087,61 @@ public actor SearchService<Schema: SearchSchema> {
         }
         // A local language model, when there is one, unloads before the embedding model.
         await memoryWarningPredecessor?()
+        markSemanticCold()
+        markRerankCold()
         await semantic?.unload()
         await reranker?.unload()
     }
 
     /// The next foreground re-enables a semantic channel that breaches or a memory warning
-    /// disabled.
+    /// disabled, and warms the model ahead of the next query.
     public func handleForeground() {
         semanticDisabled = false
         semanticBreaches = 0
+        prepareModels()
+    }
+
+    /// Asks the channels to load their models ahead of the first query, off the per-query caps.
+    private func prepareModels() {
+        let reporter = reporter
+        if let semantic {
+            let epoch = semanticLoadEpoch
+            maintenanceTasks.append(Task { [weak self] in
+                do {
+                    try await semantic.prepare()
+                    await self?.semanticPrepared(epoch: epoch)
+                } catch {
+                    reporter.debug(.channelDegraded(channel: .semantic, reason: "the embedding model could not be loaded ahead of the first query: \(error)"))
+                }
+            })
+        }
+        if let reranker, rerankGate == .enabled || configuration.reranking == .on {
+            prepareReranker(reranker)
+        }
+    }
+
+    /// Loads the cross-encoder ahead of the first rerank; a failure is noted, the stage loads
+    /// lazily and `false` is returned.
+    private static func prepare(_ reranker: any Reranking, reporter: DiagnosticReporter) async -> Bool {
+        do {
+            try await reranker.prepare()
+            return true
+        } catch {
+            reporter.debug(.channelDegraded(channel: .rerank, reason: "the cross-encoder could not be loaded ahead of the first rerank: \(error)"))
+            return false
+        }
     }
 
     func setMemoryWarningPredecessor(_ predecessor: (@Sendable () async -> Void)?) {
         memoryWarningPredecessor = predecessor
     }
 
-    /// Observes the system notifications the policies react to. The names are spelled out so
-    /// that no UI framework is imported.
+    /// The first use of the service: the models are asked to load ahead of the first semantic
+    /// query. The system notifications are observed from `init` (see `observerTokens`).
     func startObservers() {
         guard !observersStarted else { return }
         observersStarted = true
-        if semantic != nil || reranker != nil {
-            observe("UIApplicationDidReceiveMemoryWarningNotification") { await $0.handleMemoryWarning() }
-            observe("UIApplicationWillEnterForegroundNotification") { await $0.handleForeground() }
-        }
-        if configuration.followsSystemLocale {
-            observe(NSLocale.currentLocaleDidChangeNotification.rawValue) { await $0.setLocale(Locale.current) }
-        }
-    }
-
-    private func observe(_ name: String, _ handler: @escaping @Sendable (SearchService) async -> Void) {
-        maintenanceTasks.append(Task { [weak self] in
-            for await _ in NotificationCenter.default.notifications(named: Notification.Name(name)).map({ _ in () }) {
-                guard let self else { return }
-                await handler(self)
-            }
-        })
+        prepareModels()
     }
 
     // MARK: Suggestions
@@ -907,9 +1175,12 @@ public actor SearchService<Schema: SearchSchema> {
             parsed: parsed, constraints: HardConstraints(), profile: profile, limits: limits,
             fuzzyEnabled: false, minimumFuzzyLength: configuration.minimumFuzzyTokenLength
         )
+        let suppressing = profile.editorial.appliesSuppressions ? signals.editorial : nil
         if let response = try? await lexicalSearch(request) {
             for candidate in response.lexical {
                 if suggestions.count >= limit { break }
+                // An item the curation system suppresses is never shown, not as a suggestion either.
+                if let suppressing, (try? suppressing.decision(for: candidate.id)) == .suppress { continue }
                 guard let title = await document(for: candidate.id).flatMap(\.title) else { continue }
                 let titleWords = tokenizer.words(title, language: language)
                 if Self.continues(titleWords, words, lastIsPrefix: !endsWithSpace) {
@@ -964,12 +1235,18 @@ public actor SearchService<Schema: SearchSchema> {
         updated.locale = locale
         let resolved = ResolvedLanguages(locale: locale, configuration: updated)
         configuration = updated
-        guard resolved != languages else { return }
+        // Compared with the request in flight, not with the generation in service: the last
+        // request wins, also when it goes back to the languages the index already has while a
+        // rebuild for another locale is still reading. That rebuild stops at its next check.
+        guard resolved != requestedLanguages else { return }
+        requestedLanguages = resolved
+        sourceRevision &+= 1
         cancel()
         // The semantic channel switches to the vector set of the new locale first, so the
         // vectors the rebuild hands over land in it once.
+        semanticLocaleSent = true
         await semantic?.setLocale(resolved.active)
-        await rebuild(languages: resolved, scope: .localeChange)
+        await rebuild(scope: .localeChange)
     }
 
     /// The active locale's BCP 47 tag and the secondary languages of the current index generation.
@@ -990,12 +1267,13 @@ public actor SearchService<Schema: SearchSchema> {
     /// Projects items: in place for a few, on the cooperative pool in parallel chunks for many.
     func project(_ items: [AnySearchable<Schema.Kind>], languages: ResolvedLanguages) async -> ProjectionOutput {
         let reporter = reporter
+        let dimensions = semantic?.dimensions
         if items.count < 2_000 {
-            return Self.project(items, languages: languages, reporter: reporter)
+            return Self.project(items, languages: languages, reporter: reporter, vectorDimensions: dimensions)
         }
         return await withTaskGroup(of: ProjectionOutput.self, returning: ProjectionOutput.self) { group in
             group.addTask(priority: .utility) {
-                await Self.projectInChunks(items, languages: languages, reporter: reporter)
+                await Self.projectInChunks(items, languages: languages, reporter: reporter, vectorDimensions: dimensions)
             }
             return await group.next() ?? ProjectionOutput()
         }
@@ -1004,7 +1282,8 @@ public actor SearchService<Schema: SearchSchema> {
     private static func projectInChunks(
         _ items: [AnySearchable<Schema.Kind>],
         languages: ResolvedLanguages,
-        reporter: DiagnosticReporter
+        reporter: DiagnosticReporter,
+        vectorDimensions: Int?
     ) async -> ProjectionOutput {
         let chunkSize = max(2_000, (items.count + 7) / 8)
         let chunkCount = (items.count + chunkSize - 1) / chunkSize
@@ -1012,7 +1291,7 @@ public actor SearchService<Schema: SearchSchema> {
             for chunk in 0..<chunkCount {
                 let slice = Array(items[(chunk * chunkSize)..<min(items.count, (chunk + 1) * chunkSize)])
                 group.addTask(priority: .utility) {
-                    (chunk, project(slice, languages: languages, reporter: reporter))
+                    (chunk, project(slice, languages: languages, reporter: reporter, vectorDimensions: vectorDimensions))
                 }
             }
             var results = [ProjectionOutput?](repeating: nil, count: chunkCount)
@@ -1044,7 +1323,10 @@ public actor SearchService<Schema: SearchSchema> {
     /// The projection is pure; the schema checks around it are what this adds: an item whose
     /// `Filter` differs from the schema's loses its filters, records unknown to this build are
     /// ignored, and an id used twice is reported.
-    static func project(_ items: [AnySearchable<Schema.Kind>], languages: ResolvedLanguages, reporter: DiagnosticReporter) -> ProjectionOutput {
+    /// `vectorDimensions` is the width the semantic model produces: an item vector of another
+    /// width is dropped and reported, as the indexed strategy's upsert refuses it, so a
+    /// wrong-width first vector can neither set nor break a scan engine's width.
+    static func project(_ items: [AnySearchable<Schema.Kind>], languages: ResolvedLanguages, reporter: DiagnosticReporter, vectorDimensions: Int? = nil) -> ProjectionOutput {
         let projector = SearchProjector(languages: languages)
         var session = SearchProjector.Session()
         var output = ProjectionOutput()
@@ -1056,11 +1338,13 @@ public actor SearchService<Schema: SearchSchema> {
         for item in items {
             let projection = projector.project(item, session: &session)
             var document = projection.document
-            if let filterType = projection.filterType, !document.filters.isEmpty {
+            if let filterType = projection.filterType {
                 if ObjectIdentifier(filterType) != schemaFilter {
+                    // A programmer error (section 9 rule 6), reported whether or not the item has
+                    // filters right now.
                     reporter.report(.filterTypeMismatch(id: document.id, itemFilter: String(describing: filterType), schemaFilter: String(describing: Schema.Filter.self)))
-                    document = document.replacingFilters([])
-                } else {
+                    if !document.filters.isEmpty { document = document.replacingFilters([]) }
+                } else if !document.filters.isEmpty {
                     let known = document.filters.filter { record in
                         if Schema.Filter(key: record.key, value: record.value) != nil { return true }
                         reporter.report(.unknownFilter(id: document.id, record: record))
@@ -1077,7 +1361,11 @@ public actor SearchService<Schema: SearchSchema> {
                 output.documents.append(document)
             }
             if let embedding = projection.embedding {
-                output.embeddings[document.id] = embedding
+                if let vectorDimensions, embedding.count != vectorDimensions {
+                    reporter.report(.channelDegraded(channel: .semantic, reason: "the vector of \(document.id.rawValue) was refused: it has \(embedding.count) dimensions, the model produces \(vectorDimensions); dropped"))
+                } else {
+                    output.embeddings[document.id] = embedding
+                }
             }
         }
         return output

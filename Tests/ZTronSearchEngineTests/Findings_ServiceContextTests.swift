@@ -76,6 +76,13 @@ final class Findings_ServiceContextTests: XCTestCase {
 
     // MARK: Report #3 — the persisted index of a memory context is validated against its content
 
+    /// What `init(context:)` guarantees for an indexed memory context with a persisted file: when
+    /// the file's quick fingerprint (count, ids, kinds, text and title lengths, dates) matches the
+    /// items, the service answers queries on return from the memory-mapped file, which may still
+    /// hold an edit that kept every length; the full content digest is verified in the background,
+    /// and once `waitUntilReady()` returns the digest has been checked and any rebuild it called
+    /// for has landed, so every result is fresh. A file whose quick fingerprint does not match is
+    /// not adopted at all: the items are indexed before `init` returns.
     func test_C2_m02_query_service_02_fingerprintCoversEverythingTheProjectionReads() async throws {
         let directory = TestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -93,9 +100,11 @@ final class Findings_ServiceContextTests: XCTestCase {
             id: "t0", title: "Tool Z", text: "special text 0", keywords: ["omega"], filters: [.platform(.mac)],
             localizations: ["it": SearchLocalization(title: "Martello")]
         ))
+        XCTAssertEqual(CatalogService.quickFingerprint(of: base), CatalogService.quickFingerprint(of: edited), "the quick fingerprint cannot see these edits: the digest must")
         var changed = context
         changed.memoryItems = edited
         let second = CatalogService(context: changed, configuration: TestSupport.configuration(locale: "it"))
+        await second.waitUntilReady()
 
         await assertHits(second, "omega", ["t0"], "a keyword edit must not be served from the stale file")
         await assertHits(second, "special", ["t0"], "a same-length text edit must not be served from the stale file")
@@ -142,6 +151,51 @@ final class Findings_ServiceContextTests: XCTestCase {
         localized.searchLocalizations = ["it": SearchLocalization(title: "Martello")]
         XCTAssertNotEqual(original, variant(localized), "localizations")
         XCTAssertEqual(original, CatalogService.fingerprint(of: base), "deterministic within a process")
+    }
+
+    /// The stale window of a provisionally adopted file closes at readiness: a query issued right
+    /// after `init` may be answered from the file as it was written, but after `waitUntilReady()`
+    /// the edit is indexed, the rebuild is reported as a discarded persisted index, and the file is
+    /// rewritten so the next launch adopts fresh content. A file whose content did not change is
+    /// kept, silently, and not rewritten.
+    func test_C2_m02_query_service_02_staleWindowClosesAtReadiness() async throws {
+        let directory = TestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let base = tools(600)
+        let context = SearchContext<CatalogSchema>(id: "catalog", sources: [.memory(base)], indexStorage: .files(directory))
+        let first = CatalogService(context: context, configuration: TestSupport.configuration())
+        await first.persist()
+        let file = CatalogService.indexFileURL(in: directory, contextID: "catalog")
+
+        // The same-length edit of finding #3.
+        var edited = base
+        edited[0] = AnySearchable(Tool(id: "t0", title: "Tool Z", text: "special text 0", keywords: ["omega"], filters: [.platform(.mac)]))
+        var changed = context
+        changed.memoryItems = edited
+        let recorder = DiagnosticsRecorder()
+        let second = CatalogService(context: changed, configuration: TestSupport.configuration(diagnostics: recorder.sink))
+        // Right after init the adopted file answers; the edit may or may not be in yet.
+        let early = ids(await TestSupport.final(second, "omega"))
+        XCTAssertTrue(early.isEmpty || early == ["t0"], "either the file as written or the fresh index, never anything else: \(early)")
+        await second.waitUntilReady()
+        await assertHits(second, "omega", ["t0"], "after readiness the digest has been verified and the rebuild has landed")
+        await assertHits(second, "alpha", [])
+        let document = await second.document(for: "t0")
+        XCTAssertEqual(document?.keywords, ["omega"])
+        let diagnostics = await recorder.finish()
+        XCTAssertTrue(diagnostics.contains { if case .indexDiscarded = $0 { return true } else { return false } }, "the rebuild is reported: \(diagnostics)")
+
+        // The rewritten file carries the fresh content: the next launch adopts it and verifies it
+        // without a rebuild.
+        let written = try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+        let quiet = DiagnosticsRecorder()
+        let third = CatalogService(context: changed, configuration: TestSupport.configuration(diagnostics: quiet.sink))
+        await third.waitUntilReady()
+        await assertHits(third, "omega", ["t0"])
+        let unchanged = try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+        XCTAssertEqual(written, unchanged, "an unchanged file is not written again")
+        let silent = await quiet.finish()
+        XCTAssertFalse(silent.contains { if case .indexDiscarded = $0 { return true } else { return false } }, "nothing to rebuild: \(silent)")
     }
 
     // MARK: C2-m02-query-service-01 — a database context reconciles a persisted index with its rows
@@ -838,7 +892,10 @@ final class Findings_ServiceContextTests: XCTestCase {
         )
         let persisted = LexicalIndex()
         await persisted.upsert(rows)
-        await persisted.setMetadata(CatalogService.indexMetadata(languages: languages, semantic: nil, fingerprint: ""))
+        // Written by this context for these sources (D6: a database index carries the identity
+        // of the context and source declarations that wrote it, and only that context adopts it).
+        let identity = CatalogService.sourcesIdentity(contextID: "tools-screen", sources: [.init(connection: connection, tables: [toolsSource()])])
+        await persisted.setMetadata(CatalogService.indexMetadata(languages: languages, semantic: nil, fingerprint: identity))
         try await persisted.save(to: CatalogService.indexFileURL(in: directory, contextID: "tools-screen"))
         let database = CatalogService(
             context: SearchContext(id: "tools-screen", sources: [.database(connection, [toolsSource()])], indexStorage: .files(directory)),
@@ -873,6 +930,37 @@ final class Findings_ServiceContextTests: XCTestCase {
             format: "MEASURE fingerprint of %d items: %.1f ms (best of 5, %d cores); rebuild instead: projection %.1f ms + tokenize and build %.1f ms = %.1f ms",
             items.count, fingerprint * 1000, ProcessInfo.processInfo.activeProcessorCount, projection * 1000, build * 1000, (projection + build) * 1000
         ))
+    }
+
+    func test_measure_coldStartOfA100kMemoryContextWithAMatchingFile() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["ZTRON_MEASURE"] != nil, "a measurement for the report; run in a release build with ZTRON_MEASURE=1")
+        let items = SyntheticCorpus.combined(seed: 7, count: 100_000)
+        let directory = TestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let context = SearchContext<CatalogSchema>(id: "cold-start", sources: [.memory(items)], indexStorage: .files(directory))
+        do {
+            // The first launch builds and persists the index.
+            let first = CatalogService(context: context, configuration: TestSupport.configuration())
+            await first.waitUntilReady()
+            await first.persist()
+        }
+        // The next launches find a file that matches: how long until `init(context:)` returns,
+        // and how long until `waitUntilReady()` returns (the same instant when nothing is
+        // verified in the background).
+        var bestInit = Double.infinity
+        var bestReady = Double.infinity
+        for _ in 0..<3 {
+            let start = DispatchTime.now().uptimeNanoseconds
+            let service = CatalogService(context: context, configuration: TestSupport.configuration())
+            let returned = DispatchTime.now().uptimeNanoseconds
+            await service.waitUntilReady()
+            let ready = DispatchTime.now().uptimeNanoseconds
+            let count = await service.count
+            XCTAssertEqual(count, items.count, "the file was adopted")
+            bestInit = min(bestInit, Double(returned - start) / 1e9)
+            bestReady = min(bestReady, Double(ready - start) / 1e9)
+        }
+        print(String(format: "MEASURE cold start of %d items with a matching file: init(context:) returns after %.1f ms; waitUntilReady() after %.1f ms (best of 3)", items.count, bestInit * 1000, bestReady * 1000))
     }
 
     func test_measure_rowProjectionOf10kRowsWith5Languages() async throws {
@@ -1045,5 +1133,44 @@ actor GatedConnection: SearchDatabaseConnection {
 
     func close() async {
         await base.close()
+    }
+}
+
+/// A signal provider that always throws and counts how often it is asked (D104 in
+/// `Findings_TwoLensTests`). It lives here, next to `CountingResolver`, because this file is the
+/// service owner's allowed home for lock-guarded recorders of synchronous boundaries (see the
+/// lint `testNoUncheckedSendableInTestCodeBeyondTheOneDocumentedHelper`).
+///
+/// Invariant behind `@unchecked Sendable`: the two counters are read and written only under
+/// `lock`; the lock is the only other member.
+final class CountingFailingProvider: PopularityProvider, EditorialProvider, @unchecked Sendable {
+    private let lock = NSLock()
+    private var editorialCount = 0
+    private var popularityCount = 0
+
+    var editorialCalls: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return editorialCount
+    }
+
+    var popularityCalls: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return popularityCount
+    }
+
+    func popularity(for id: SearchableID) throws -> Double? {
+        lock.lock()
+        popularityCount += 1
+        lock.unlock()
+        throw SearchError.unsupported("signals down")
+    }
+
+    func decision(for id: SearchableID) throws -> EditorialDecision? {
+        lock.lock()
+        editorialCount += 1
+        lock.unlock()
+        throw SearchError.unsupported("signals down")
     }
 }

@@ -69,7 +69,9 @@ enum SearchSQLComposer {
         }
         layout.columnCount = columns.count
 
-        var template = "SELECT " + columns.map(\.template).joined(separator: ", ") + " FROM " + source.table.template
+        // Every host fragment ends its line, so a fragment that ends in a `--` comment cannot
+        // swallow what core appends after it.
+        var template = "SELECT " + columns.map(\.template).joined(separator: ",\n") + "\nFROM " + source.table.template + "\n"
         var bindings = columns.flatMap(\.bindings) + source.table.bindings
 
         var conditions: [SearchSQL] = []
@@ -82,13 +84,60 @@ enum SearchSQLComposer {
             ))
         }
         if conditions.count == 1 {
-            template += " WHERE " + conditions[0].template
+            template += "WHERE " + conditions[0].template + "\n"
         } else if conditions.count > 1 {
-            template += " WHERE " + conditions.map { "(" + $0.template + ")" }.joined(separator: " AND ")
+            template += "WHERE " + conditions.map { "(" + $0.template + "\n)" }.joined(separator: " AND ") + "\n"
         }
         bindings += conditions.flatMap(\.bindings)
-        template += " LIMIT \(max(0, limit)) OFFSET \(max(0, offset))"
+        template += "LIMIT \(max(0, limit)) OFFSET \(max(0, offset))"
         return (SearchSQL(template: template, bindings: bindings), layout)
+    }
+
+    /// Core concatenates the host's fragments and their bindings in statement order, which only
+    /// holds for anonymous `?` placeholders: a numbered (`?NNN`) or named (`:name`, `@name`,
+    /// `$name`) placeholder would bind another fragment's value. Such a fragment is refused with a
+    /// clear error; a NUL in a template is refused too.
+    static func validateFragments<Schema: SearchSchema>(of source: SearchTableSource<Schema>) throws {
+        var fragments: [SearchSQL] = [source.table, source.id]
+        fragments += source.fields.map(\.expression)
+        for field in source.fields {
+            if case .perRow(let flag, _, _) = field.encoding { fragments.append(flag) }
+        }
+        fragments += source.filters.map(\.expression)
+        if let predicate = source.predicate { fragments.append(predicate) }
+        if let updatedAt = source.updatedAt { fragments.append(updatedAt) }
+        if let rowID = source.rowID { fragments.append(rowID) }
+        for fragment in fragments {
+            if fragment.template.contains("\0") {
+                throw SearchError.database("the fragment '\(fragment.template)' of table '\(source.name)' contains a NUL character")
+            }
+            if let placeholder = firstNonAnonymousPlaceholder(in: fragment.template) {
+                throw SearchError.database("the fragment '\(fragment.template)' of table '\(source.name)' uses the placeholder '\(placeholder)'; fragments must use anonymous ? placeholders only, since core binds them in statement order")
+            }
+        }
+    }
+
+    /// `?NNN`, `:name`, `@name` or `$name` outside string literals and quoted identifiers.
+    static func firstNonAnonymousPlaceholder(in template: String) -> String? {
+        var quote: Character?
+        var index = template.startIndex
+        while index < template.endIndex {
+            let character = template[index]
+            let next = template.index(after: index)
+            if let open = quote {
+                if character == open { quote = nil }
+            } else if character == "'" || character == "\"" || character == "`" {
+                quote = character
+            } else if character == "[" {
+                quote = "]"
+            } else if character == "?", next < template.endIndex, template[next].isNumber {
+                return String(template[index...].prefix { $0 == "?" || $0.isNumber })
+            } else if character == ":" || character == "@" || character == "$", next < template.endIndex, template[next].isLetter || template[next] == "_" {
+                return String(template[index...].prefix { $0 == character || $0.isLetter || $0.isNumber || $0 == "_" })
+            }
+            index = next
+        }
+        return nil
     }
 }
 
@@ -108,6 +157,7 @@ enum SearchRowReader {
         rowIDs: [Int64]? = nil,
         _ body: ([SearchRow], SearchRowLayout) async throws -> Void
     ) async throws {
+        try SearchSQLComposer.validateFragments(of: source)
         if let rowIDs {
             guard source.rowID != nil else { return }
             var start = 0
@@ -134,6 +184,11 @@ enum SearchRowReader {
             let (statement, layout) = SearchSQLComposer.select(from: source, limit: pageSize, offset: offset, rowIDs: rowIDs)
             let rows: [SearchRow] = try await connection.read { reader in
                 Array(try reader.rows(statement))
+            }
+            guard rows.count <= pageSize else {
+                // The LIMIT did not hold (a fragment hid it, a boundary ignored it): reading on
+                // would never end.
+                throw SearchError.database("a page of \(statement.template.split(separator: "\n").last ?? "") returned \(rows.count) rows, more rows than its LIMIT \(pageSize)")
             }
             if !rows.isEmpty {
                 try await body(rows, layout)

@@ -52,7 +52,9 @@ enum SearchPipeline {
         let hasStructure = !constraints.isEmpty || !parsed.phrases.isEmpty
         let tooShort = !hasStructure && parsed.characterCount < configuration.minimumQueryLength && !parsed.containsUnspacedScript
         let nothingToMatch = parsed.isMatchAll && constraints.isEmpty
-        let hasFreeText = parsed.clauses.contains { !$0.isRequired }
+        // Quoted words are words too: only a query of tokens, identifiers or too few characters
+        // skips the semantic phase (section 10).
+        let hasFreeText = parsed.clauses.contains { !$0.isRequired } || !parsed.phrases.isEmpty
         return PreparedQuery(
             parsed: parsed,
             constraints: constraints,
@@ -81,14 +83,16 @@ enum SearchPipeline {
     }
 
     /// Fuses the channel lists by weighted RRF, then applies everything the profile and the
-    /// signal providers weigh. Pins are applied by the caller, after any rerank.
+    /// signal providers weigh, keeping at most `retaining` documents (the retained hits unless the
+    /// caller cuts the list itself). Pins are applied by the caller, after any rerank.
     static func fuse(
         lexical: LexicalResponse,
         semantic: [RankedDocument]?,
         profile: RankingProfile,
-        signals: SignalProviders,
         configuration: SearchEngineConfiguration,
-        reporter: DiagnosticReporter
+        ranker: ResultRanker,
+        failed: inout Set<String>,
+        retaining: Int? = nil
     ) -> [FusedDocument] {
         var channels = [
             RankFusion.Channel(channel: .lexical, weight: profile.channelWeights[.lexical] ?? 0, documents: lexical.lexical),
@@ -100,8 +104,7 @@ enum SearchPipeline {
             channels.append(RankFusion.Channel(channel: .semantic, weight: profile.channelWeights[.semantic] ?? 0, documents: semantic))
         }
         let fused = RankFusion.fuse(channels, k: profile.rrfK, entriesPerChannel: configuration.limits.fusionEntriesPerChannel)
-        let ranker = ResultRanker(profile: profile, signals: signals, now: configuration.now(), reporter: reporter)
-        return ranker.rank(fused, limit: configuration.limits.retainedHits)
+        return ranker.rank(fused, limit: retaining ?? configuration.limits.retainedHits, failed: &failed)
     }
 
     /// Drops documents whose stored kind is unknown to the running build. They never surface as
