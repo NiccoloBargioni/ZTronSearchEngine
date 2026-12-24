@@ -33,7 +33,19 @@ final class Findings_ParityColorsTests: XCTestCase {
     private func sampleColors(major: Int) throws -> [String: [String: [Double]]] {
         let data = try Data(contentsOf: samples.appendingPathComponent("ios-\(major).json"))
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        let colors = try XCTUnwrap(json["colors"] as? [String: [String: [Double]]], "ios-\(major).json has no colors")
+        var colors = try XCTUnwrap(json["colors"] as? [String: [String: [Double]]], "ios-\(major).json has no colors")
+        // The search glyph's tint is recorded with the other tints.
+        for (name, value) in json["otherColors"] as? [String: [String: [Double]]] ?? [:] where colors[name] == nil {
+            colors[name] = value
+        }
+        // On a glass material the color drawn is the rendered one (the declared color passes
+        // through the glass's vibrancy): the generator takes `renderedColors` where it has them.
+        if let defaults = json["defaults"] as? [String: Any], defaults["backgroundMaterial"] as? String == "glass",
+           let rendered = json["renderedColors"] as? [String: [String: [Double]]] {
+            for (appearance, byColor) in rendered {
+                for (name, value) in byColor { colors[name, default: [:]][appearance] = value }
+            }
+        }
         return colors
     }
 

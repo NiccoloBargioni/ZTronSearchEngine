@@ -59,6 +59,10 @@ public struct ZTronSearchFieldMetrics: Sendable, Hashable {
             @unknown default: self = .large
             }
         }
+
+        /// The size's place among the twelve, from extra small (0) to AX5 (11): the number
+        /// UIKit's font descriptors carry for it (`ZTronTextAdvance.bodyStyleLine`).
+        var place: Int { Self.allCases.firstIndex(of: self) ?? 3 }
     }
 
     // MARK: The field
@@ -127,7 +131,10 @@ public struct ZTronSearchFieldMetrics: Sendable, Hashable {
     public var tokenWidthLimitShare: CGFloat
     public var tokenWidthLimitExtra: CGFloat
     /// While editing, content wider than the text area scrolls until its end, plus this much
-    /// room for the caret, meets the end of the area: after a token, and after text.
+    /// room for the caret, meets the end of the area: after a token, and after text. Sampled
+    /// with one content, twelve tokens and then an "x": the room follows from the content's
+    /// width (`ZTronRowWidth`), so from iOS 16 these stand only for a row that does not scroll
+    /// to its end.
     public var caretRoomAfterToken: CGFloat
     public var caretRoomAfterText: CGFloat
     /// A token cut by the edge of the text area fades out over this length.
@@ -154,13 +161,86 @@ public struct ZTronSearchFieldMetrics: Sendable, Hashable {
     /// Duration of the Cancel button's appearance and disappearance, in seconds.
     public var cancelAnimationDuration: Double
 
-    // MARK: Weight
+    // MARK: Design
 
-    /// The weight of every font of the field: `.regular`, or `.bold` under Bold Text
+    /// The weight of the field's text, placeholder and token fonts: the sampled one of the
+    /// iOS major (regular before iOS 26, medium from it), or `.bold` under Bold Text
     /// (`legibilityWeight == .bold`), which UIKit applies to its text-style fonts and symbols.
-    /// Not sampled: Bold Text has no variant in the samples, so the lengths are those of the
-    /// regular weight whatever the weight is (C1-s04-ui-07).
+    /// Bold Text has no variant in the samples, so the lengths are those of the sampled weight
+    /// whatever the weight is (C1-s04-ui-07).
     public var fontWeight: Font.Weight = .regular
+    /// The weight of the Cancel button's title: sampled as well, and regular on every sampled
+    /// major so far; `.bold` under Bold Text.
+    public var cancelFontWeight: Font.Weight = .regular
+    /// What the field's background is made of on the iOS major.
+    public var material: ZTronSearchFieldMaterial = .fill
+    /// Whether the Cancel button is a symbol (from iOS 26: an xmark in a glass circle, which
+    /// UIKit names "Close") rather than a title.
+    public var cancelIsSymbol = false
+    /// The edge of the text area the tokens and text stand against under a right-to-left
+    /// interface: the right one (leading) before iOS 26, the left one from it.
+    public var rightToLeftContentAlignment: ZTronSearchFieldEdge = .right
+    /// Whether text the user types into an empty field (no tokens, no text) starts a paragraph
+    /// in the keyboard's direction, aligned to its natural edge: Latin typed under a
+    /// right-to-left interface then stands against the left edge. iOS 18 does (the 18.6
+    /// `submit` cells); iOS 17 keeps the interface's direction.
+    public var typedParagraphFollowsKeyboard = false
+    /// Whether a touch anywhere in a token's slot (the token plus its insets) selects it. From
+    /// iOS 26 it does; before, only a touch on the token's leading half does, and one on its
+    /// trailing half does nothing.
+    public var tokenTouchSelectsAnywhere = false
+    /// Whether the caret after typed text that runs against the row's direction (Latin typed
+    /// behind tokens under a right-to-left interface) stands at the row's start, next to the
+    /// first token, so that an overflowing row shows its start while editing. iOS 17 and 18
+    /// do (the caret at x 344.67 after an x in the 17.5 and 18.6 `token-overflow` cells);
+    /// from iOS 26 the caret stays after the text.
+    public var caretAfterOppositeRunAtRowStart = false
+    /// Whether an overflowing row of a field that is not editing shows its paragraph's start.
+    /// From iOS 26 it does (27.0 under right to left: the first token at x 245.18); iOS 17
+    /// and 18 show the row's left end, its end under right to left.
+    public var idleRowShowsStart = false
+    /// Whether the strip at the field's right end that belongs to the clear button
+    /// (`ZTronSearchField.clearTouchRegion`) is the same under a right-to-left interface as
+    /// under a left-to-right one. From iOS 26 it is (27.0 at L, a field that ends at 385 pt:
+    /// from 337.00 pt, 48 pt, where the text rectangle ends at 345.33). On iOS 17 and 18 the
+    /// strip of a right-to-left interface starts at the text rectangle's right edge (17.5:
+    /// from 353.67 pt at L and from 374.00 pt at AX5).
+    public var clearStripSameInBothDirections = false
+    /// Whether, under a right-to-left interface, a row with tokens stands on the device pixel at
+    /// or left of its laid-out place, as UIKit's line origin does, rather than on the nearest
+    /// one, where SwiftUI rounds it. iOS 17 and 18 do (the iPad (10th generation) at 2x: the
+    /// first token at x 699.75, its laid-out 700.33 floored less the text's sub-pixel shift);
+    /// at 3x the row lies on the grid and nothing moves. Not on 27, whose row already stands
+    /// up to a pixel left on the iPad; 26 is not measured.
+    public var rightToLeftRowFloorsToPixels = false
+    /// Whether the text's baseline is UIKit's line-origin rule at the running scale rather than
+    /// the sampled (3x) baseline: the line's origin at 2 + (`fieldHeight` − 4 − line) / 2 rounded
+    /// to a device pixel, the baseline at that plus the ascender, rounded again. With the system
+    /// font's line it reproduces every sampled baseline of iOS 17 and 18 at 3x, and gives the 2x
+    /// one (24.0 pt at the large size, where the sampled 24.33 falls at 24.5). It fits 1 of 12
+    /// sampled baselines on 26 and on 27, which keep the sampled one.
+    public var textBaselineFromFontLine = false
+    /// Whether a token that stands off the pixel grid has its icon resampled there with its
+    /// label, rather than kept on the nearest pixel. UIKit puts a token's view at a place that
+    /// is not always on the grid (after typed text under right to left; at some content sizes
+    /// and scales by its line, `ZTronSearchField.tokenLabelTop`): iOS 17 draws the icon on its
+    /// pixel all the same, iOS 18 resamples it like the label. 26 and 27 are not measured and
+    /// keep the icon on its pixel.
+    public var tokenIconResampledWithLabel = false
+    /// Whether the placeholder, the tokens' fills and the Cancel xmark were fitted over light
+    /// Liquid Glass for this major (`ZTronGlassVibrancy`). The reference draws them through the
+    /// glass's vibrancy (a `vibrantColorMatrix` filter that computes each pixel from the glass
+    /// beneath it), which the sampler's white-and-black solve does not capture. Fitted on 27.0
+    /// only (iPhone 15, light, L, left to right); 26 keeps the sampled colors until it is measured.
+    /// Drawn only in light, standard contrast, with transparency on, at every content size,
+    /// direction, scale and weight (`ZTronSearchField.drawsLightGlassVibrancy`).
+    public var lightGlassVibrancy = false
+    /// How far the Cancel xmark stands from its circle's middle, in points, toward the right,
+    /// where the Cancel button is a symbol (`cancelIsSymbol`). On 27.0 the reference's image view
+    /// stands 1/3 pt left of it (x 10.33 in the 44 pt circle, where centering the 22.67 pt image
+    /// gives 10.67; light and dark alike). Applied only where it was measured
+    /// (`ZTronSearchField.cancelSymbolOffset`); 0 where it was not.
+    public var cancelSymbolOffset: CGFloat = 0
 
     public init(
         fieldHeight: CGFloat, cornerRadius: CGFloat,
@@ -258,15 +338,59 @@ public struct ZTronSearchFieldMetrics: Sendable, Hashable {
     /// The metrics sampled for an iOS major version and a content size; those of the nearest
     /// sampled version when that one was never sampled.
     public static func metrics(forMajorVersion version: Int, contentSize: ContentSize) -> ZTronSearchFieldMetrics {
-        guard let nearest = nearestSampledVersion(to: version), let table = sampled(forMajorVersion: nearest) else { return fallback }
-        return table[contentSize] ?? table[.large] ?? fallback
+        metrics(forMajorVersion: version, contentSize: contentSize, displayScale: nil)
+    }
+
+    /// Whether a major's lengths were sampled on a screen of `displayScale` pixels per point:
+    /// the scale of its full sample, or one it has a second table for. What is fitted to the
+    /// sampled lengths to the pixel (the glyph's mask) holds only there.
+    static func isSampled(forMajorVersion version: Int, displayScale: CGFloat) -> Bool {
+        guard let nearest = nearestSampledVersion(to: version), displayScale > 0, displayScale < 100 else { return false }
+        let scale = Int(displayScale.rounded())
+        return sampledScales[nearest] == scale || sampled(forMajorVersion: nearest, scale: scale) != nil
+    }
+
+    /// The same, on a screen of `displayScale` pixels per point. UIKit lays the field out on
+    /// the screen's pixels, so some lengths differ between screens by a fraction of a point
+    /// (the extra-small clear button is 16.67 pt wide at 3x and 16.0 at 2x): where the major
+    /// was also sampled on a screen of that scale, those are the lengths; elsewhere, and
+    /// without a scale, the ones of the major's full sample (3x on every major so far).
+    public static func metrics(forMajorVersion version: Int, contentSize: ContentSize, displayScale: CGFloat?) -> ZTronSearchFieldMetrics {
+        guard let nearest = nearestSampledVersion(to: version), let full = sampled(forMajorVersion: nearest) else { return fallback }
+        let table = displayScale.flatMap { scale in
+            scale > 0 && scale < 100 ? sampled(forMajorVersion: nearest, scale: Int(scale.rounded())) : nil
+        } ?? full
+        var metrics = table[contentSize] ?? full[contentSize] ?? full[.large] ?? fallback
+        if let design = ZTronSearchFieldDesign.sampled[nearest] {
+            metrics.fontWeight = design.fontWeight
+            metrics.cancelFontWeight = design.cancelFontWeight
+            metrics.material = design.material
+            metrics.cancelIsSymbol = design.cancelIsSymbol
+            metrics.rightToLeftContentAlignment = design.rightToLeftContentAlignment
+            metrics.typedParagraphFollowsKeyboard = design.typedParagraphFollowsKeyboard
+            metrics.tokenTouchSelectsAnywhere = design.tokenTouchSelectsAnywhere
+            metrics.caretAfterOppositeRunAtRowStart = design.caretAfterOppositeRunAtRowStart
+            metrics.idleRowShowsStart = design.idleRowShowsStart
+            metrics.clearStripSameInBothDirections = design.clearStripSameInBothDirections
+            metrics.lightGlassVibrancy = design.lightGlassVibrancy
+            metrics.cancelSymbolOffset = design.cancelSymbolOffset
+            metrics.rightToLeftRowFloorsToPixels = design.rightToLeftRowFloorsToPixels
+            metrics.textBaselineFromFontLine = design.textBaselineFromFontLine
+            metrics.tokenIconResampledWithLabel = design.tokenIconResampledWithLabel
+        }
+        return metrics
     }
 
     /// The same, with the weight Bold Text asks for. The lengths are the sampled ones at every
     /// content size: there is no Bold Text sample to take them from yet.
-    public static func metrics(forMajorVersion version: Int, contentSize: ContentSize, legibilityWeight: LegibilityWeight?) -> ZTronSearchFieldMetrics {
-        var metrics = metrics(forMajorVersion: version, contentSize: contentSize)
-        if legibilityWeight == .bold { metrics.fontWeight = .bold }
+    public static func metrics(
+        forMajorVersion version: Int, contentSize: ContentSize, legibilityWeight: LegibilityWeight?, displayScale: CGFloat? = nil
+    ) -> ZTronSearchFieldMetrics {
+        var metrics = metrics(forMajorVersion: version, contentSize: contentSize, displayScale: displayScale)
+        if legibilityWeight == .bold {
+            metrics.fontWeight = .bold
+            metrics.cancelFontWeight = .bold
+        }
         return metrics
     }
 
@@ -342,6 +466,8 @@ public enum ZTronSearchColor: String, CaseIterable, Sendable {
     case tokenSelectedText
     case placeholderText
     case clearGlyph
+    /// The search glyph: secondary label before iOS 26, label from it.
+    case glyph
 
     /// The colorset of this color for an iOS major version: `<name>-<major>`, where the major
     /// is the nearest sampled one, the rule the metrics and behavior follow. The generator
@@ -355,4 +481,39 @@ public enum ZTronSearchColor: String, CaseIterable, Sendable {
     public var color: Color {
         Color(assetName(forMajorVersion: ZTronSearchFieldMetrics.runningMajorVersion), bundle: .module)
     }
+}
+
+/// What the search field's background is made of, as sampled from the UIKit reference.
+public enum ZTronSearchFieldMaterial: String, Sendable {
+    /// A plain fill (`ZTronSearchColor.searchFieldFill`): iOS 15 to 18.
+    case fill
+    /// Liquid Glass: from iOS 26, drawn with the system's glass effect where SwiftUI has it.
+    case glass
+}
+
+/// The parts of the field's design that change with the iOS major as a whole rather than with
+/// the content size: the font weights and the background's material. Sampled from UIKit by the
+/// parity host and written by the generator (`ZTronSearchFieldMetrics+Sampled.swift`).
+struct ZTronSearchFieldDesign: Sendable {
+    var fontWeight: Font.Weight
+    var cancelFontWeight: Font.Weight
+    var material: ZTronSearchFieldMaterial
+    var cancelIsSymbol: Bool
+    var rightToLeftContentAlignment: ZTronSearchFieldEdge
+    var typedParagraphFollowsKeyboard: Bool
+    var tokenTouchSelectsAnywhere: Bool
+    var caretAfterOppositeRunAtRowStart: Bool
+    var idleRowShowsStart: Bool
+    var clearStripSameInBothDirections: Bool
+    var lightGlassVibrancy: Bool
+    var cancelSymbolOffset: CGFloat
+    var rightToLeftRowFloorsToPixels: Bool
+    var textBaselineFromFontLine: Bool
+    var tokenIconResampledWithLabel: Bool
+}
+
+/// An edge of the field, whatever the layout direction.
+public enum ZTronSearchFieldEdge: String, Sendable {
+    case left
+    case right
 }

@@ -46,6 +46,10 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
         var cancelled = false
         /// The selection changed: tell the host.
         var selectionChanged = false
+        /// Each selection reported while editing, in order: the host is told of every one, as
+        /// the reference's delegate is, even when one outcome reports two (a Cancel moves the
+        /// caret and then empties the field).
+        var reportedSelections: [ZTronSearchSelection] = []
         /// The inner input must take focus: the clear button, tapped while the field was not
         /// editing, begins editing where the reference does.
         var takesFocus = false
@@ -56,7 +60,12 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
     /// The textual portion: what the text binding holds.
     private(set) var text: String
     private(set) var tokens: [ZTronSearchToken<Schema>]
-    private(set) var selection: Set<UUID>
+    private(set) var selection: Set<UUID> {
+        didSet { if selection != oldValue { selectionFromConversion = false } }
+    }
+    /// The selected token is the one a conversion left selected, and nothing has changed the
+    /// selection since (see `showsRangeSelection`).
+    private(set) var selectionFromConversion = false
     private(set) var isEditing = false
     /// The selected range of the text, in UTF-16 units; empty at the caret.
     private(set) var textSelection: Range<Int> = 0..<0
@@ -222,6 +231,7 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
             guard current != reportedSelection else { return }
             let text = selectedTextRange
             outcome.selectionChanged = true
+            outcome.reportedSelections.append(hostSelection(policies: policies))
             outcome.events.append(.didChangeSelection(tokens: currentTokens, textLocation: text.lowerBound, textLength: text.count))
         } else {
             // Which tokens are selected, by identity: a move between two tokens with the same
@@ -229,6 +239,7 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
             // the harness reduces both logs to label changes, so the entry is dropped on both).
             guard currentIDs != reportedTokenIDs else { return }
             outcome.selectionChanged = true
+            outcome.reportedSelections.append(hostSelection(policies: policies))
             outcome.events.append(.didChangeSelection(tokens: currentTokens, textLocation: nil, textLength: nil))
         }
     }
@@ -247,15 +258,21 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
     /// Appending one token while clearing the text is the host's text-to-token conversion
     /// (section 12.2, rule 4: "the same thing" as `textToToken`, done through the bindings):
     /// where the reference leaves a token made by `replaceTextualPortion` selected, so does the
-    /// field, and while editing it reports the selection as the reference does. Everything else
-    /// the host sets is adopted in silence.
+    /// field, and while editing it reports the selection as the reference does. Tokens the host
+    /// inserts or removes while the field edits move the caret in the reference's document
+    /// (one position per token), and the reference reports that move, even where the caret's
+    /// place in the text stays the same; the field reports it too (`reportsTokenMoves`, set
+    /// where the host's change is first seen, so that no other caller takes the report away).
+    /// Everything else the host sets is adopted in silence.
     @discardableResult
     mutating func adopt(
-        text newText: String, tokens newTokens: [ZTronSearchToken<Schema>], selection newSelection: Set<UUID>? = nil, policies: Policies = Policies()
+        text newText: String, tokens newTokens: [ZTronSearchToken<Schema>], selection newSelection: Set<UUID>? = nil,
+        policies: Policies = Policies(), reportsTokenMoves: Bool = false
     ) -> Outcome {
         var outcome = Outcome()
         let converted = isEditing && !text.isEmpty && newText.isEmpty && newTokens.count == tokens.count + 1 && Array(newTokens.dropLast()) == tokens
         var changed = false
+        var tokensChanged = false
         if newText != text {
             text = newText
             buffer = Self.sentinel + newText
@@ -269,6 +286,7 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
             tokens = newTokens
             selection = selection.intersection(Set(newTokens.map(\.id)))
             changed = true
+            tokensChanged = true
         }
         if let newSelection {
             let restricted = newSelection.intersection(Set(tokens.map(\.id)))
@@ -287,7 +305,9 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
         if converted, let token = tokens.last {
             outcome.insertedToken = true
             placeCaret(at: 0)
-            if policies.behavior.conversionSelectsToken { selection = [token.id] }
+            if policies.behavior.conversionSelectsToken { selectAfterConversion(token) }
+            reportSelection(policies: policies, into: &outcome)
+        } else if tokensChanged, isEditing, reportsTokenMoves {
             reportSelection(policies: policies, into: &outcome)
         }
         return outcome
@@ -476,8 +496,33 @@ struct ZTronSearchFieldCore<Schema: SearchSchema> {
         placeCaret(at: 0)
         outcome.insertedToken = true
         outcome.events.append(.tokensChanged(labels))
-        if policies.behavior.conversionSelectsToken { selection = [token.id] }
+        if policies.behavior.conversionSelectsToken { selectAfterConversion(token) }
         reportSelection(policies: policies, into: &outcome)
+    }
+
+    private mutating func selectAfterConversion(_ token: ZTronSearchToken<Schema>) {
+        selection = [token.id]
+        selectionFromConversion = true
+    }
+
+    /// Whether the reference shows the selected tokens under a range selection: handles at the
+    /// two ends, and a highlight over the tokens that is laid out on whole pixels whatever the
+    /// tokens' own place (`ZTronSearchField.tokenFillRise`).
+    ///
+    /// It does after a backspace or a tap with token deletion on. A token a conversion left
+    /// selected, and one selected with `allowsDeletingTokens` off, is only recolored, where it
+    /// is (17.5 and 18.6, iPad (10th generation), 2026-12-23: ten parts of a range selection
+    /// in `backspace-select` and `tap-select`, none in `deletion-veto`, `text-to-token` and
+    /// `programmatic-conversion`). Not measured: a tap with deletion off, and a selection the
+    /// host set.
+    ///
+    /// A host's veto (`onTokenDelete`) changes nothing here: the field cannot ask it before
+    /// the delete key does, and a veto that allows everything must leave the field as it is
+    /// without one. So a token whose deletion the host will refuse is drawn under a range
+    /// selection, where the parity host's stand-in for a veto, `allowsDeletingTokens` off
+    /// (section 12.3), shows none.
+    func showsRangeSelection(policies: Policies) -> Bool {
+        !selection.isEmpty && !selectionFromConversion && policies.deletion == .enabled
     }
 
     // MARK: Tokens

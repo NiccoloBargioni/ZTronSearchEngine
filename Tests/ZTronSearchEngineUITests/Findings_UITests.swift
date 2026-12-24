@@ -274,9 +274,29 @@ final class Findings_UITests: XCTestCase {
                 XCTAssertEqual(ZTronSearchFieldMetrics.metrics(forMajorVersion: version, contentSize: size, legibilityWeight: nil), regular)
                 var bold = ZTronSearchFieldMetrics.metrics(forMajorVersion: version, contentSize: size, legibilityWeight: .bold)
                 XCTAssertEqual(bold.fontWeight, .bold, "iOS \(version), \(size.rawValue)")
+                XCTAssertEqual(bold.cancelFontWeight, .bold, "iOS \(version), \(size.rawValue)")
                 bold.fontWeight = .regular
+                bold.cancelFontWeight = .regular
                 XCTAssertEqual(bold, regular, "iOS \(version), \(size.rawValue): the sampled lengths are kept")
             }
+        }
+    }
+
+    /// From iOS 26 the reference's text, placeholder and tokens are SF Medium on a glass
+    /// capsule, and its Cancel title stays regular: the sampled design, not the iOS 18 one.
+    func testTheSampledDesignFollowsTheMajor() {
+        for version in [17, 18] {
+            let metrics = ZTronSearchFieldMetrics.metrics(forMajorVersion: version, contentSize: .large)
+            XCTAssertEqual(metrics.fontWeight, .regular)
+            XCTAssertEqual(metrics.material, .fill)
+        }
+        for version in [26, 27] {
+            let metrics = ZTronSearchFieldMetrics.metrics(forMajorVersion: version, contentSize: .large)
+            XCTAssertEqual(metrics.fontWeight, .medium, "iOS \(version)")
+            XCTAssertEqual(metrics.cancelFontWeight, .regular, "iOS \(version)")
+            XCTAssertEqual(metrics.material, .glass, "iOS \(version)")
+            let bold = ZTronSearchFieldMetrics.metrics(forMajorVersion: version, contentSize: .large, legibilityWeight: .bold)
+            XCTAssertEqual(bold.fontWeight, .bold, "Bold Text still wins on iOS \(version)")
         }
     }
 

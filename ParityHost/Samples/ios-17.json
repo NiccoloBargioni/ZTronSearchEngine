@@ -802,6 +802,7 @@
     }
   },
   "defaults": {
+    "backgroundMaterial": "fill",
     "cancelAnimationRecording": "16 changed of 90 frames, median interval 16 ms",
     "cancelEnabledWhileNotEditing": "false",
     "cancelFont": ".SFUI-Regular 17.0 weight=0.00 lineHeight=20.29 ascender=16.19 descender=-4.10",
@@ -817,6 +818,7 @@
     "glyphSymbolScale": "medium",
     "overflowFade": "alphas=[0.0, 0.0, 1.0, 1.0, 0.0, 0.0] locations=[0.0, 0.0, 0.0, 0.03825136612021779, 0.4480874316939883, 1.0] frame=(0.00, -2.00, 122.00, 24.33)",
     "placeholderFont": ".SFUI-Regular 17.0 weight=0.00 lineHeight=20.29 ascender=16.19 descender=-4.10",
+    "rightToLeftContentAlignment": "right",
     "selectedAfterConversion": "[\"map\"]",
     "standaloneClearButtonMode": "whileEditing",
     "textFont": ".SFUI-Regular 17.0 weight=0.00 lineHeight=20.29 ascender=16.19 descender=-4.10",
@@ -831,7 +833,17 @@
     "tokenInsertionRecording": "1 changed of 89 frames, median interval 16 ms",
     "tokenLabelLineBreakMode": "4",
     "tokenSelectedFillSource": "<UIDynamicCatalogSystemColor: 0x600001704dc0; name = systemBlueColor>",
-    "tokenWidthLimit": "area 311.0 -> token 157.0; area 250.99999999999997 -> token 157.0"
+    "tokenTouchSelectsAnywhere": false,
+    "caretAfterOppositeRunAtRowStart": true,
+    "idleRowShowsStart": false,
+    "clearStripSameInBothDirections": false,
+    "lightGlassVibrancy": false,
+    "cancelSymbolOffset": 0,
+    "rightToLeftRowFloorsToPixels": true,
+    "textBaselineFromFontLine": true,
+    "tokenIconResampledWithLabel": false,
+    "tokenWidthLimit": "area 311.0 -> token 157.0; area 250.99999999999997 -> token 157.0",
+    "typedParagraphFollowsKeyboard": false
   },
   "majorVersion": 17,
   "metrics": {
@@ -2099,7 +2111,19 @@
   },
   "notes": [
     "tokenFill (darkHighContrast): the reference's UIColor resolves to [0.6824, 0.6824, 0.698, 1] but is drawn as [0.4235, 0.4235, 0.4392, 1]; the drawn color is used",
-    "tokenSelectedFill (darkHighContrast): the reference's UIColor resolves to [0.251, 0.6118, 1, 1] but is drawn as [0, 0.251, 0.8667, 1]; the drawn color is used"
+    "tokenSelectedFill (darkHighContrast): the reference's UIColor resolves to [0.251, 0.6118, 1, 1] but is drawn as [0, 0.251, 0.8667, 1]; the drawn color is used",
+    "backgroundMaterial (fill): added 2026-11-21 from the parity host's hierarchy dumps (a _UISearchBarSearchFieldBackgroundView with a plain background color, no glass); the sampler records it from now on",
+    "rightToLeftContentAlignment (right): added 2026-11-21 from the parity results under the Arabic interface (iOS 17.5 and 18.6, iPhone 15, light, L): the tokens and text stand against the right edge of the text area, the leading edge; the sampler does not record it yet",
+    "defaults.typedParagraphFollowsKeyboard: from the parity results of 2026-11-21 (17.5 rtl submit keeps typed Latin at the right edge); the sampler does not record it yet",
+    "defaults.tokenTouchSelectsAnywhere: a touch on a token's trailing half does nothing (tap-token-trailing-half); the sampler does not record it as a flag",
+    "defaults.caretAfterOppositeRunAtRowStart: from the parity results of 2026-11-21 (17.5 and 18.6 rtl token-overflow and type: after an x typed behind the tokens the caret stands at x 344.67, next to the first token, and an overflowing row shows its start); the sampler does not record it",
+    "defaults.idleRowShowsStart: false: a field that is not editing shows an overflowing row from its left end (17.5 and 18.6 rtl token-overflow, initial)",
+    "defaults.clearStripSameInBothDirections: false, from UIKit's hit test of 2026-12-24 (17.5, iPhone 15, iPhone SE and iPad (10th generation); MEASUREMENTS 14.6, cause 15): under right to left the clear button is found from the text rectangle's right edge to the field's (L: from 353.67 pt in a field that ends at 385 pt; AX5: from 374.00 pt), under left to right on the last 48 pt",
+    "defaults.lightGlassVibrancy: false: a plain fill, no glass",
+    "defaults.cancelSymbolOffset: 0: the Cancel button is a title",
+    "defaults.rightToLeftRowFloorsToPixels: true, from the iPad (10th generation) runs of 2026-11-22 (17.5 and 18.6, 2x, light and dark, L, rtl): the reference's tokens and typed text stand on the device pixel at or left of their laid-out place (token.0.x 699.75 = floor(700.333) - 0.2471), not the nearest one; a no-op at 3x, where the row lies on the grid; the sampler does not record it",
+    "defaults.textBaselineFromFontLine: true, from the iPad (10th generation) runs of 2026-11-22 (section 13.2 of MEASUREMENTS.md, X1): UIKit sets the text's line origin at 2 + (fieldHeight - 4 - line) / 2 rounded to a device pixel and the baseline at that plus the ascender, rounded again; with the system font's line (SF ascender 1950, line 2444 of 2048) it reproduces every sampled 3x baseline of 17 and 18, and gives the 2x baseline (24.0 at L where the sampled 24.333 falls at 24.5); the sampler does not record it",
+    "defaults.tokenIconResampledWithLabel: false: a token off the pixel grid keeps its icon on the nearest pixel (17.5: after typed text under right to left on the iPhone 15, MEASUREMENTS 12.1; at 2x at L on the iPad (10th generation), 14.2: 0 px over ΔE 2 with the icon on its pixel, 154 with it moved)"
   ],
   "otherColors": {
     "cancelTitle": {

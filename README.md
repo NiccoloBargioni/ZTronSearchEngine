@@ -98,7 +98,7 @@ struct CatalogScreen: View {
 
     var body: some View {
         VStack {
-            ZTronSearchField(text: $text, tokens: $tokens, prompt: Text("Search"))
+            ZTronSearchField(text: $text, tokens: $tokens, prompt: "Search")
             List(results.hits) { hit in Row(hit) }
         }
         .zTronSearch(results, text: $text, tokens: $tokens)
@@ -106,9 +106,53 @@ struct CatalogScreen: View {
 }
 ```
 
+A prompt given as a string or a key is also the field's accessibility placeholder. On iOS 17 a
+`Text` prompt is drawn and read as the label, but it is not the placeholder.
+
 The field is SwiftUI only: `TextField`, `Capsule`, `FocusState` and an asset catalog sampled
 from `UISearchTextField` by the parity host. The models are `@MainActor` observable objects the
 host owns; the modifiers only wire them.
+
+### The same behavior on your own input
+
+A plain `TextField`, or the search bar `.searchable` puts on a `List`, gets the field's behavior
+through a chain: each call returns the chain with one more option set, in any order, and the
+chain is itself a view.
+
+```swift
+TextField("Search", text: $text)
+    .zTronSearchBehavior(results, text: $text)
+    .tokens($tokens)
+    .textToToken { $0.hasSuffix(" ") ? ZTronSearchToken(kind: .phrase(String($0.dropLast())), text: String($0.dropLast())) : nil }
+    .textInputPolicy { change in !change.replacement.contains(where: \.isNumber) }
+    .suggestions(suggestions)
+    .submitsSearch()
+    .onSubmit { recordSearch() }
+
+List(results.hits) { hit in Row(hit) }
+    .zTronSearchable(results, text: $text, tokens: $tokens, prompt: Text("Search"))
+    .tokenDeletion(.enabled)
+    .onTokenDelete { $0.text != "Pinned" }
+    .suggestions(suggestions)
+    .onEditingChanged { editing in showsFilters = !editing }
+```
+
+Options: `tokens`, `textToToken`, `suggestions`, `submitsSearch`, `onSubmit`, `textInputPolicy`,
+`tokenDeletion`, `onTokenDelete`, `onEditingChanged`. What the host's input sets the limit of:
+
+| Behavior | `TextField` | `.searchable` |
+|---|---|---|
+| Results and pagination follow text and tokens | yes | yes |
+| Tokens shown in the input | no (the host shows them) | iOS 16 and later, as system tokens |
+| `textToToken`, on every change and on submit | yes | yes |
+| Suggestions driven by the text | yes (the host presents them) | yes; presented as search suggestions from iOS 16 |
+| `textInputPolicy` (a denied change is reverted) | yes | yes |
+| Token deletion policy and veto | backspace on empty text takes the last token (hardware keyboard, iOS 17+) | the system deletes; a vetoed deletion is put back |
+| `onEditingChanged` | yes; follows the focus state, which iPadOS 17 can drop mid-edit | iOS 17 and later |
+| Submit runs the semantic and rerank phases | `submitsSearch()` | `submitsSearch()` |
+
+Pixel parity with `UISearchTextField` is `ZTronSearchField`'s alone: the chain gives a host's
+input the field's behavior, not its look.
 
 ## Semantic channel, reranking and chat
 

@@ -22,6 +22,18 @@ extension ZTronSearchFieldMetrics {
         }
     }
 
+    /// The scale of the screen each major's table was sampled on.
+    static let sampledScales: [Int: Int] = [17: 3, 18: 3, 26: 3, 27: 3]
+
+    /// Metrics sampled on a screen of another scale than the major's table: UIKit lays the
+    /// field out on the screen's pixels, and some lengths differ by a fraction of a point.
+    static func sampled(forMajorVersion version: Int, scale: Int) -> [ContentSize: ZTronSearchFieldMetrics]? {
+        switch (version, scale) {
+        case (17, 2): return sampled17At2x
+        default: return nil
+        }
+    }
+
     /// The newest sampled version at the default content size: what is used when a table
     /// has no entry.
     static let fallback: ZTronSearchFieldMetrics =
@@ -737,6 +749,204 @@ extension ZTronSearchFieldMetrics {
                 cancelButtonSpacing: 11, cancelButtonTop: 0, cancelButtonHeight: 124, cancelTitleTop: -10,
                 cancelTitleHeight: 0, cancelFontSize: 17, tokenInsertionDuration: 0.05, cancelAnimationDuration: 0.4
             ),
+    ]
+
+    /// Sampled on iOS 17.5 at 2x (iPad (10th generation)).
+    private static let sampled17At2x: [ContentSize: ZTronSearchFieldMetrics] = [
+        .xSmall:
+            ZTronSearchFieldMetrics(
+                fieldHeight: 31, cornerRadius: 10, glyphLeading: 6, glyphTop: 7.5, glyphWidth: 16.5,
+                glyphHeight: 15.5, glyphScale: .medium, showsGlyphWithContent: true, textLeading: 27.5,
+                contentLeading: 27.5, textTrailing: 7, textTrailingWithClearButton: 31, baseline: 20.5, fontSize: 14,
+                clearButtonWidth: 16, clearButtonHeight: 16, clearButtonTop: 7.5, clearButtonTrailing: 5.5,
+                clearButtonScale: .medium, tokenHeight: 21, tokenTop: 5, tokenCornerRadius: 4,
+                tokenHorizontalPadding: 4, tokenIconSpacing: 4, tokenLabelTop: 2, tokenFontSize: 14, tokenSpacing: 3,
+                tokenLeadingInset: 1.5, tokenTextSpacing: 3, tokenWidthLimitShare: 0, tokenWidthLimitExtra: 157,
+                caretRoomAfterToken: 2, caretRoomAfterText: 0.5, overflowFadeLength: 50, cancelButtonSpacing: 11,
+                cancelButtonTop: 0, cancelButtonHeight: 30, cancelTitleTop: 4.5, cancelTitleHeight: 21,
+                cancelFontSize: 17, tokenInsertionDuration: 0, cancelAnimationDuration: 0.25
+            ),
+        .small:
+            ZTronSearchFieldMetrics(
+                fieldHeight: 32.5, cornerRadius: 10, glyphLeading: 6, glyphTop: 7.5, glyphWidth: 17.5,
+                glyphHeight: 16.5, glyphScale: .medium, showsGlyphWithContent: true, textLeading: 28.5,
+                contentLeading: 28.5, textTrailing: 7, textTrailingWithClearButton: 33, baseline: 22, fontSize: 15,
+                clearButtonWidth: 18, clearButtonHeight: 17, clearButtonTop: 7.5, clearButtonTrailing: 5.5,
+                clearButtonScale: .medium, tokenHeight: 22, tokenTop: 5.5, tokenCornerRadius: 4,
+                tokenHorizontalPadding: 4, tokenIconSpacing: 4, tokenLabelTop: 2, tokenFontSize: 15, tokenSpacing: 3,
+                tokenLeadingInset: 1.5, tokenTextSpacing: 3, tokenWidthLimitShare: 0, tokenWidthLimitExtra: 157,
+                caretRoomAfterToken: 1.5, caretRoomAfterText: 0.5, overflowFadeLength: 50, cancelButtonSpacing: 11,
+                cancelButtonTop: 0, cancelButtonHeight: 30, cancelTitleTop: 4.5, cancelTitleHeight: 21,
+                cancelFontSize: 17, tokenInsertionDuration: 0, cancelAnimationDuration: 0.25
+            ),
+        .medium:
+            ZTronSearchFieldMetrics(
+                fieldHeight: 34.5, cornerRadius: 10, glyphLeading: 6, glyphTop: 8, glyphWidth: 19.5,
+                glyphHeight: 17.5, glyphScale: .medium, showsGlyphWithContent: true, textLeading: 30.5,
+                contentLeading: 30.5, textTrailing: 7, textTrailingWithClearButton: 34, baseline: 22.5, fontSize: 16,
+                clearButtonWidth: 19, clearButtonHeight: 18, clearButtonTop: 7.5, clearButtonTrailing: 5.5,
+                clearButtonScale: .medium, tokenHeight: 23.5, tokenTop: 5.234375, tokenCornerRadius: 4,
+                tokenHorizontalPadding: 4, tokenIconSpacing: 4, tokenLabelTop: 2, tokenFontSize: 16, tokenSpacing: 3,
+                tokenLeadingInset: 1.5, tokenTextSpacing: 3, tokenWidthLimitShare: 0, tokenWidthLimitExtra: 157,
+                caretRoomAfterToken: 2, caretRoomAfterText: 0.5, overflowFadeLength: 50, cancelButtonSpacing: 11,
+                cancelButtonTop: 1, cancelButtonHeight: 30, cancelTitleTop: 5.5, cancelTitleHeight: 21,
+                cancelFontSize: 17, tokenInsertionDuration: 0, cancelAnimationDuration: 0.25
+            ),
+        .large:
+            ZTronSearchFieldMetrics(
+                fieldHeight: 36, cornerRadius: 10, glyphLeading: 6, glyphTop: 8.5, glyphWidth: 20.5,
+                glyphHeight: 18.5, glyphScale: .medium, showsGlyphWithContent: true, textLeading: 31.5,
+                contentLeading: 31.5, textTrailing: 7, textTrailingWithClearButton: 35, baseline: 24, fontSize: 17,
+                clearButtonWidth: 20, clearButtonHeight: 19, clearButtonTop: 8.5, clearButtonTrailing: 5.5,
+                clearButtonScale: .medium, tokenHeight: 24.5, tokenTop: 5.686523, tokenCornerRadius: 4,
+                tokenHorizontalPadding: 4, tokenIconSpacing: 4, tokenLabelTop: 2, tokenFontSize: 17, tokenSpacing: 3,
+                tokenLeadingInset: 1.5, tokenTextSpacing: 3, tokenWidthLimitShare: 0, tokenWidthLimitExtra: 157,
+                caretRoomAfterToken: 2, caretRoomAfterText: 0.5, overflowFadeLength: 50, cancelButtonSpacing: 11,
+                cancelButtonTop: 2, cancelButtonHeight: 30, cancelTitleTop: 6.5, cancelTitleHeight: 21,
+                cancelFontSize: 17, tokenInsertionDuration: 0, cancelAnimationDuration: 0.25
+            ),
+        .xLarge:
+            ZTronSearchFieldMetrics(
+                fieldHeight: 39.5, cornerRadius: 10, glyphLeading: 6, glyphTop: 8.5, glyphWidth: 22.5,
+                glyphHeight: 21.5, glyphScale: .medium, showsGlyphWithContent: true, textLeading: 33.5,
+                contentLeading: 33.5, textTrailing: 7, textTrailingWithClearButton: 37, baseline: 26.5, fontSize: 19,
+                clearButtonWidth: 22, clearButtonHeight: 22, clearButtonTop: 8.5, clearButtonTrailing: 5.5,
+                clearButtonScale: .medium, tokenHeight: 27, tokenTop: 6.09082, tokenCornerRadius: 4,
+                tokenHorizontalPadding: 4, tokenIconSpacing: 4, tokenLabelTop: 2, tokenFontSize: 19, tokenSpacing: 3,
+                tokenLeadingInset: 1.5, tokenTextSpacing: 3, tokenWidthLimitShare: 0, tokenWidthLimitExtra: 157,
+                caretRoomAfterToken: 1.5, caretRoomAfterText: 0, overflowFadeLength: 50, cancelButtonSpacing: 11,
+                cancelButtonTop: 4, cancelButtonHeight: 30, cancelTitleTop: 8.5, cancelTitleHeight: 21,
+                cancelFontSize: 17, tokenInsertionDuration: 0, cancelAnimationDuration: 0.25
+            ),
+        .xxLarge:
+            ZTronSearchFieldMetrics(
+                fieldHeight: 42.5, cornerRadius: 10, glyphLeading: 6, glyphTop: 9, glyphWidth: 25.5,
+                glyphHeight: 23.5, glyphScale: .medium, showsGlyphWithContent: true, textLeading: 36.5,
+                contentLeading: 36.5, textTrailing: 7, textTrailingWithClearButton: 40, baseline: 28.5, fontSize: 21,
+                clearButtonWidth: 25, clearButtonHeight: 24, clearButtonTop: 8.5, clearButtonTrailing: 5.5,
+                clearButtonScale: .medium, tokenHeight: 29.5, tokenTop: 6.5, tokenCornerRadius: 4,
+                tokenHorizontalPadding: 4, tokenIconSpacing: 4, tokenLabelTop: 2, tokenFontSize: 21, tokenSpacing: 3,
+                tokenLeadingInset: 1.5, tokenTextSpacing: 3, tokenWidthLimitShare: 0, tokenWidthLimitExtra: 157,
+                caretRoomAfterToken: 2, caretRoomAfterText: 0.5, overflowFadeLength: 50, cancelButtonSpacing: 11,
+                cancelButtonTop: 5, cancelButtonHeight: 30, cancelTitleTop: 9.5, cancelTitleHeight: 21,
+                cancelFontSize: 17, tokenInsertionDuration: 0, cancelAnimationDuration: 0.25
+            ),
+        .xxxLarge:
+            ZTronSearchFieldMetrics(
+                fieldHeight: 47.5, cornerRadius: 10, glyphLeading: 6, glyphTop: 10.5, glyphWidth: 27,
+                glyphHeight: 25.5, glyphScale: .medium, showsGlyphWithContent: true, textLeading: 38,
+                contentLeading: 38, textTrailing: 7, textTrailingWithClearButton: 42, baseline: 32, fontSize: 23,
+                clearButtonWidth: 27, clearButtonHeight: 26, clearButtonTop: 10.5, clearButtonTrailing: 5.5,
+                clearButtonScale: .medium, tokenHeight: 31.5, tokenTop: 8, tokenCornerRadius: 4,
+                tokenHorizontalPadding: 4, tokenIconSpacing: 4, tokenLabelTop: 2, tokenFontSize: 23, tokenSpacing: 3,
+                tokenLeadingInset: 1.5, tokenTextSpacing: 3, tokenWidthLimitShare: 0, tokenWidthLimitExtra: 157,
+                caretRoomAfterToken: 2, caretRoomAfterText: 0.5, overflowFadeLength: 50, cancelButtonSpacing: 11,
+                cancelButtonTop: 8, cancelButtonHeight: 30, cancelTitleTop: 12.5, cancelTitleHeight: 21,
+                cancelFontSize: 17, tokenInsertionDuration: 0, cancelAnimationDuration: 0.25
+            ),
+        .accessibility1:
+            ZTronSearchFieldMetrics(
+                fieldHeight: 55.5, cornerRadius: 10, glyphLeading: 6, glyphTop: 12, glyphWidth: 33, glyphHeight: 31,
+                glyphScale: .medium, showsGlyphWithContent: false, textLeading: 44, contentLeading: 11,
+                textTrailing: 7, textTrailingWithClearButton: 48, baseline: 37.5, fontSize: 28, clearButtonWidth: 33,
+                clearButtonHeight: 32, clearButtonTop: 11.5, clearButtonTrailing: 5.5, clearButtonScale: .medium,
+                tokenHeight: 37.5, tokenTop: 8.660156, tokenCornerRadius: 4, tokenHorizontalPadding: 4,
+                tokenIconSpacing: 4, tokenLabelTop: 2, tokenFontSize: 28, tokenSpacing: 3, tokenLeadingInset: 1.5,
+                tokenTextSpacing: 3, tokenWidthLimitShare: 0, tokenWidthLimitExtra: 157, caretRoomAfterToken: 1.5,
+                caretRoomAfterText: 0, overflowFadeLength: 50, cancelButtonSpacing: 11, cancelButtonTop: 12,
+                cancelButtonHeight: 30, cancelTitleTop: 16.5, cancelTitleHeight: 21, cancelFontSize: 17,
+                tokenInsertionDuration: 0, cancelAnimationDuration: 0.25
+            ),
+        .accessibility2:
+            ZTronSearchFieldMetrics(
+                fieldHeight: 65.5, cornerRadius: 10, glyphLeading: 6, glyphTop: 14, glyphWidth: 38.5,
+                glyphHeight: 37, glyphScale: .medium, showsGlyphWithContent: false, textLeading: 49.5,
+                contentLeading: 11, textTrailing: 7, textTrailingWithClearButton: 54, baseline: 44.5, fontSize: 33,
+                clearButtonWidth: 39, clearButtonHeight: 38, clearButtonTop: 13.5, clearButtonTrailing: 5.5,
+                clearButtonScale: .medium, tokenHeight: 43.5, tokenTop: 11, tokenCornerRadius: 4,
+                tokenHorizontalPadding: 4, tokenIconSpacing: 4, tokenLabelTop: 2, tokenFontSize: 33, tokenSpacing: 3,
+                tokenLeadingInset: 1.5, tokenTextSpacing: 3, tokenWidthLimitShare: 0, tokenWidthLimitExtra: 157,
+                caretRoomAfterToken: 1.5, caretRoomAfterText: 0.5, overflowFadeLength: 50, cancelButtonSpacing: 11,
+                cancelButtonTop: 17, cancelButtonHeight: 30, cancelTitleTop: 21.5, cancelTitleHeight: 21,
+                cancelFontSize: 17, tokenInsertionDuration: 0, cancelAnimationDuration: 0.25
+            ),
+        .accessibility3:
+            ZTronSearchFieldMetrics(
+                fieldHeight: 78.5, cornerRadius: 10, glyphLeading: 6, glyphTop: 21, glyphWidth: 37.5,
+                glyphHeight: 35.5, glyphScale: .small, showsGlyphWithContent: false, textLeading: 48.5,
+                contentLeading: 11, textTrailing: 7, textTrailingWithClearButton: 52, baseline: 53.5, fontSize: 40,
+                clearButtonWidth: 37, clearButtonHeight: 37, clearButtonTop: 20.5, clearButtonTrailing: 5.5,
+                clearButtonScale: .small, tokenHeight: 52, tokenTop: 13.085938, tokenCornerRadius: 4,
+                tokenHorizontalPadding: 4, tokenIconSpacing: 4, tokenLabelTop: 2, tokenFontSize: 40, tokenSpacing: 3,
+                tokenLeadingInset: 1.5, tokenTextSpacing: 3, tokenWidthLimitShare: 0, tokenWidthLimitExtra: 157,
+                caretRoomAfterToken: 2, caretRoomAfterText: 0.5, overflowFadeLength: 50, cancelButtonSpacing: 11,
+                cancelButtonTop: 23, cancelButtonHeight: 30, cancelTitleTop: 27.5, cancelTitleHeight: 21,
+                cancelFontSize: 17, tokenInsertionDuration: 0, cancelAnimationDuration: 0.25
+            ),
+        .accessibility4:
+            ZTronSearchFieldMetrics(
+                fieldHeight: 91.5, cornerRadius: 10, glyphLeading: 6, glyphTop: 24.5, glyphWidth: 43.5,
+                glyphHeight: 42, glyphScale: .small, showsGlyphWithContent: false, textLeading: 54.5,
+                contentLeading: 11, textTrailing: 7, textTrailingWithClearButton: 58.5, baseline: 62.5, fontSize: 47,
+                clearButtonWidth: 43.5, clearButtonHeight: 43.5, clearButtonTop: 23.5, clearButtonTrailing: 5,
+                clearButtonScale: .small, tokenHeight: 60.5, tokenTop: 15.5, tokenCornerRadius: 4,
+                tokenHorizontalPadding: 4, tokenIconSpacing: 4, tokenLabelTop: 2, tokenFontSize: 47, tokenSpacing: 3,
+                tokenLeadingInset: 1.5, tokenTextSpacing: 3, tokenWidthLimitShare: 0, tokenWidthLimitExtra: 157,
+                caretRoomAfterToken: 1.5, caretRoomAfterText: 0, overflowFadeLength: 50, cancelButtonSpacing: 11,
+                cancelButtonTop: 30, cancelButtonHeight: 30, cancelTitleTop: 34.5, cancelTitleHeight: 21,
+                cancelFontSize: 17, tokenInsertionDuration: 0, cancelAnimationDuration: 0.25
+            ),
+        .accessibility5:
+            ZTronSearchFieldMetrics(
+                fieldHeight: 101.5, cornerRadius: 10, glyphLeading: 6, glyphTop: 26.5, glyphWidth: 49,
+                glyphHeight: 47.5, glyphScale: .small, showsGlyphWithContent: false, textLeading: 60,
+                contentLeading: 11, textTrailing: 7, textTrailingWithClearButton: 64, baseline: 69.5, fontSize: 53,
+                clearButtonWidth: 49, clearButtonHeight: 49, clearButtonTop: 25.5, clearButtonTrailing: 5.5,
+                clearButtonScale: .small, tokenHeight: 67.5, tokenTop: 17, tokenCornerRadius: 4,
+                tokenHorizontalPadding: 4, tokenIconSpacing: 4, tokenLabelTop: 2, tokenFontSize: 53, tokenSpacing: 3,
+                tokenLeadingInset: 1.5, tokenTextSpacing: 3, tokenWidthLimitShare: 0, tokenWidthLimitExtra: 157,
+                caretRoomAfterToken: 2, caretRoomAfterText: 0.5, overflowFadeLength: 50, cancelButtonSpacing: 11,
+                cancelButtonTop: 35, cancelButtonHeight: 30, cancelTitleTop: 39.5, cancelTitleHeight: 21,
+                cancelFontSize: 17, tokenInsertionDuration: 0, cancelAnimationDuration: 0.25
+            ),
+    ]
+}
+
+extension ZTronSearchFieldDesign {
+    /// The font weights and background material sampled on each iOS major version.
+    static let sampled: [Int: ZTronSearchFieldDesign] = [
+        17: ZTronSearchFieldDesign(fontWeight: .regular, cancelFontWeight: .regular, material: .fill,
+            cancelIsSymbol: false, rightToLeftContentAlignment: .right,
+            typedParagraphFollowsKeyboard: false, tokenTouchSelectsAnywhere: false,
+            caretAfterOppositeRunAtRowStart: true, idleRowShowsStart: false,
+            clearStripSameInBothDirections: false,
+            lightGlassVibrancy: false, cancelSymbolOffset: 0,
+            rightToLeftRowFloorsToPixels: true, textBaselineFromFontLine: true,
+            tokenIconResampledWithLabel: false),
+        18: ZTronSearchFieldDesign(fontWeight: .regular, cancelFontWeight: .regular, material: .fill,
+            cancelIsSymbol: false, rightToLeftContentAlignment: .right,
+            typedParagraphFollowsKeyboard: true, tokenTouchSelectsAnywhere: false,
+            caretAfterOppositeRunAtRowStart: true, idleRowShowsStart: false,
+            clearStripSameInBothDirections: false,
+            lightGlassVibrancy: false, cancelSymbolOffset: 0,
+            rightToLeftRowFloorsToPixels: true, textBaselineFromFontLine: true,
+            tokenIconResampledWithLabel: true),
+        26: ZTronSearchFieldDesign(fontWeight: .medium, cancelFontWeight: .regular, material: .glass,
+            cancelIsSymbol: true, rightToLeftContentAlignment: .left,
+            typedParagraphFollowsKeyboard: false, tokenTouchSelectsAnywhere: true,
+            caretAfterOppositeRunAtRowStart: false, idleRowShowsStart: true,
+            clearStripSameInBothDirections: true,
+            lightGlassVibrancy: false, cancelSymbolOffset: 0,
+            rightToLeftRowFloorsToPixels: false, textBaselineFromFontLine: false,
+            tokenIconResampledWithLabel: false),
+        27: ZTronSearchFieldDesign(fontWeight: .medium, cancelFontWeight: .regular, material: .glass,
+            cancelIsSymbol: true, rightToLeftContentAlignment: .left,
+            typedParagraphFollowsKeyboard: false, tokenTouchSelectsAnywhere: true,
+            caretAfterOppositeRunAtRowStart: false, idleRowShowsStart: true,
+            clearStripSameInBothDirections: true,
+            lightGlassVibrancy: true, cancelSymbolOffset: -0.3333333333333333,
+            rightToLeftRowFloorsToPixels: false, textBaselineFromFontLine: false,
+            tokenIconResampledWithLabel: false),
     ]
 }
 

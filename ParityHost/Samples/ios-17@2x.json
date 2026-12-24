@@ -1,0 +1,3075 @@
+{
+  "majorVersion": 17,
+  "metricsByContentSize": {
+    "accessibility1": {
+      "barHeight": 75.5,
+      "barLeadingInset": 8,
+      "barTopInset": 10,
+      "baseline": 37.5,
+      "baselineEditing": 37.5,
+      "cancelAnimationDuration": 0.25000000000000006,
+      "cancelButtonHeight": 30,
+      "cancelButtonOverhang": 0,
+      "cancelButtonSpacing": 11,
+      "cancelButtonTop": 12,
+      "cancelButtonWidth": 53,
+      "cancelFontSize": 17,
+      "cancelTitleHeight": 21,
+      "cancelTitleInset": 0,
+      "cancelTitleTop": 16.5,
+      "caretHeight": 35.5,
+      "caretRoomAfterText": 0,
+      "caretRoomAfterToken": 1.5,
+      "caretWidth": 2,
+      "clearButtonBaseline": 37.5,
+      "clearButtonHeight": 32,
+      "clearButtonTop": 11.5,
+      "clearButtonTrailing": 5.5,
+      "clearButtonWidth": 33,
+      "clearImageHeight": 32,
+      "clearImageWidth": 33,
+      "clearInsetBottom": -1,
+      "clearInsetLeft": 0,
+      "clearInsetRight": 0,
+      "clearInsetTop": -0.5,
+      "clearPointSize": 28,
+      "clearScaleIndex": 1,
+      "clearShownPointSize": 28,
+      "clearShownScaleIndex": 1,
+      "contentLeading": 11,
+      "cornerRadius": 10,
+      "fieldHeight": 55.5,
+      "fontSize": 28,
+      "glyphBaseline": 40,
+      "glyphHeight": 31,
+      "glyphImageHeight": 18.5,
+      "glyphImageWidth": 20.5,
+      "glyphInsetBottom": -1,
+      "glyphInsetLeft": 0,
+      "glyphInsetRight": 0,
+      "glyphInsetTop": -0.5,
+      "glyphLeading": 6,
+      "glyphPointSize": 17,
+      "glyphScaleIndex": 1,
+      "glyphShownPointSize": 28,
+      "glyphShownScaleIndex": 1,
+      "glyphShownWithContent": 0,
+      "glyphTop": 12,
+      "glyphWidth": 33,
+      "handlesAfterConversion": 0,
+      "longTokenLabelWidth": 149,
+      "longTokenNaturalLabelWidth": 1226.5,
+      "longTokenTextAreaWidth": 745,
+      "longTokenWidth": 157,
+      "overflowFadeLength": 50,
+      "overflowFadeTrailing": 48,
+      "textLeading": 44,
+      "textTrailing": 7,
+      "textTrailingWithClearButton": 48,
+      "tokenCornerRadius": 4,
+      "tokenFontSize": 28,
+      "tokenHeight": 37.5,
+      "tokenHorizontalPadding": 4,
+      "tokenIconHeight": 25.5,
+      "tokenIconImageHeight": 18.5,
+      "tokenIconImageWidth": 21.5,
+      "tokenIconInsetBottom": -1,
+      "tokenIconInsetLeft": 0,
+      "tokenIconInsetRight": 0,
+      "tokenIconInsetTop": -0.5,
+      "tokenIconPointSize": 17,
+      "tokenIconScale": 1.302325581395349,
+      "tokenIconScaleIndex": 1,
+      "tokenIconShownPointSize": 28,
+      "tokenIconShownScaleIndex": 0,
+      "tokenIconSpacing": 4,
+      "tokenIconTop": 6,
+      "tokenIconWidth": 28,
+      "tokenInsertionDuration": 0,
+      "tokenLabelHeight": 33.5,
+      "tokenLabelTop": 2,
+      "tokenLeadingInset": 1.5,
+      "tokenPlainPadding": 4,
+      "tokenSpacing": 3,
+      "tokenToTextSpacing": 3,
+      "tokenTop": 8.66015625,
+      "tokenTrailingInset": 3,
+      "tokenTrailingPadding": 4,
+      "tokenWidthLimitExtra": 157,
+      "tokenWidthLimitShare": 0
+    },
+    "accessibility2": {
+      "barHeight": 85.5,
+      "barLeadingInset": 8,
+      "barTopInset": 10,
+      "baseline": 44.5,
+      "baselineEditing": 44.5,
+      "cancelAnimationDuration": 0.25000000000000006,
+      "cancelButtonHeight": 30,
+      "cancelButtonOverhang": 0,
+      "cancelButtonSpacing": 11,
+      "cancelButtonTop": 17,
+      "cancelButtonWidth": 53,
+      "cancelFontSize": 17,
+      "cancelTitleHeight": 21,
+      "cancelTitleInset": 0,
+      "cancelTitleTop": 21.5,
+      "caretHeight": 41,
+      "caretRoomAfterText": 0.5,
+      "caretRoomAfterToken": 1.5,
+      "caretWidth": 2,
+      "clearButtonBaseline": 44,
+      "clearButtonHeight": 38,
+      "clearButtonTop": 13.5,
+      "clearButtonTrailing": 5.5,
+      "clearButtonWidth": 39,
+      "clearImageHeight": 38,
+      "clearImageWidth": 39,
+      "clearInsetBottom": -0.5,
+      "clearInsetLeft": 0,
+      "clearInsetRight": 0,
+      "clearInsetTop": -1,
+      "clearPointSize": 33,
+      "clearScaleIndex": 1,
+      "clearShownPointSize": 33,
+      "clearShownScaleIndex": 1,
+      "contentLeading": 11,
+      "cornerRadius": 10,
+      "fieldHeight": 65.5,
+      "fontSize": 33,
+      "glyphBaseline": 48,
+      "glyphHeight": 37,
+      "glyphImageHeight": 18.5,
+      "glyphImageWidth": 20.5,
+      "glyphInsetBottom": -1,
+      "glyphInsetLeft": 0,
+      "glyphInsetRight": 0,
+      "glyphInsetTop": -0.5,
+      "glyphLeading": 6,
+      "glyphPointSize": 17,
+      "glyphScaleIndex": 1,
+      "glyphShownPointSize": 33,
+      "glyphShownScaleIndex": 1,
+      "glyphShownWithContent": 0,
+      "glyphTop": 14,
+      "glyphWidth": 38.5,
+      "handlesAfterConversion": 0,
+      "longTokenLabelWidth": 149,
+      "longTokenNaturalLabelWidth": 1439,
+      "longTokenTextAreaWidth": 739,
+      "longTokenWidth": 157,
+      "overflowFadeLength": 50,
+      "overflowFadeTrailing": 54,
+      "textLeading": 49.5,
+      "textTrailing": 7,
+      "textTrailingWithClearButton": 54,
+      "tokenCornerRadius": 4,
+      "tokenFontSize": 33,
+      "tokenHeight": 43.5,
+      "tokenHorizontalPadding": 4,
+      "tokenIconHeight": 30.5,
+      "tokenIconImageHeight": 18.5,
+      "tokenIconImageWidth": 21.5,
+      "tokenIconInsetBottom": -1,
+      "tokenIconInsetLeft": 0,
+      "tokenIconInsetRight": 0,
+      "tokenIconInsetTop": -0.5,
+      "tokenIconPointSize": 17,
+      "tokenIconScale": 1.5348837209302326,
+      "tokenIconScaleIndex": 1,
+      "tokenIconShownPointSize": 33,
+      "tokenIconShownScaleIndex": 0,
+      "tokenIconSpacing": 4,
+      "tokenIconTop": 6.5,
+      "tokenIconWidth": 33,
+      "tokenInsertionDuration": 0,
+      "tokenLabelHeight": 39.5,
+      "tokenLabelTop": 2,
+      "tokenLeadingInset": 1.5,
+      "tokenPlainPadding": 4,
+      "tokenSpacing": 3,
+      "tokenToTextSpacing": 3,
+      "tokenTop": 11,
+      "tokenTrailingInset": 3,
+      "tokenTrailingPadding": 4,
+      "tokenWidthLimitExtra": 157,
+      "tokenWidthLimitShare": 0
+    },
+    "accessibility3": {
+      "barHeight": 98.5,
+      "barLeadingInset": 8,
+      "barTopInset": 10,
+      "baseline": 53.5,
+      "baselineEditing": 53.5,
+      "cancelAnimationDuration": 0.25000000000000006,
+      "cancelButtonHeight": 30,
+      "cancelButtonOverhang": 0,
+      "cancelButtonSpacing": 11,
+      "cancelButtonTop": 23,
+      "cancelButtonWidth": 53,
+      "cancelFontSize": 17,
+      "cancelTitleHeight": 21,
+      "cancelTitleInset": 0,
+      "cancelTitleTop": 27.5,
+      "caretHeight": 50,
+      "caretRoomAfterText": 0.5,
+      "caretRoomAfterToken": 2,
+      "caretWidth": 2,
+      "clearButtonBaseline": 53,
+      "clearButtonHeight": 37,
+      "clearButtonTop": 20.5,
+      "clearButtonTrailing": 5.5,
+      "clearButtonWidth": 37,
+      "clearImageHeight": 37,
+      "clearImageWidth": 37,
+      "clearInsetBottom": -5,
+      "clearInsetLeft": 0,
+      "clearInsetRight": 0,
+      "clearInsetTop": -5.5,
+      "clearPointSize": 40,
+      "clearScaleIndex": 0,
+      "clearShownPointSize": 40,
+      "clearShownScaleIndex": 0,
+      "contentLeading": 11,
+      "cornerRadius": 10,
+      "fieldHeight": 78.5,
+      "fontSize": 40,
+      "glyphBaseline": 53.5,
+      "glyphHeight": 35.5,
+      "glyphImageHeight": 18.5,
+      "glyphImageWidth": 20.5,
+      "glyphInsetBottom": -1,
+      "glyphInsetLeft": 0,
+      "glyphInsetRight": 0,
+      "glyphInsetTop": -0.5,
+      "glyphLeading": 6,
+      "glyphPointSize": 17,
+      "glyphScaleIndex": 1,
+      "glyphShownPointSize": 40,
+      "glyphShownScaleIndex": 0,
+      "glyphShownWithContent": 0,
+      "glyphTop": 21,
+      "glyphWidth": 37.5,
+      "handlesAfterConversion": 0,
+      "longTokenLabelWidth": 149,
+      "longTokenNaturalLabelWidth": 1734.5,
+      "longTokenTextAreaWidth": 741,
+      "longTokenWidth": 157,
+      "overflowFadeLength": 50,
+      "overflowFadeTrailing": 52,
+      "textLeading": 48.5,
+      "textTrailing": 7,
+      "textTrailingWithClearButton": 52,
+      "tokenCornerRadius": 4,
+      "tokenFontSize": 40,
+      "tokenHeight": 52,
+      "tokenHorizontalPadding": 4,
+      "tokenIconHeight": 36,
+      "tokenIconImageHeight": 18.5,
+      "tokenIconImageWidth": 21.5,
+      "tokenIconInsetBottom": -1,
+      "tokenIconInsetLeft": 0,
+      "tokenIconInsetRight": 0,
+      "tokenIconInsetTop": -0.5,
+      "tokenIconPointSize": 17,
+      "tokenIconScale": 1.8837209302325582,
+      "tokenIconScaleIndex": 1,
+      "tokenIconShownPointSize": 40,
+      "tokenIconShownScaleIndex": 0,
+      "tokenIconSpacing": 4,
+      "tokenIconTop": 8,
+      "tokenIconWidth": 40.5,
+      "tokenInsertionDuration": 0,
+      "tokenLabelHeight": 48,
+      "tokenLabelTop": 2,
+      "tokenLeadingInset": 1.5,
+      "tokenPlainPadding": 4,
+      "tokenSpacing": 3,
+      "tokenToTextSpacing": 3,
+      "tokenTop": 13.0859375,
+      "tokenTrailingInset": 3,
+      "tokenTrailingPadding": 4,
+      "tokenWidthLimitExtra": 157,
+      "tokenWidthLimitShare": 0
+    },
+    "accessibility4": {
+      "barHeight": 111.5,
+      "barLeadingInset": 8,
+      "barTopInset": 10,
+      "baseline": 62.5,
+      "baselineEditing": 62.5,
+      "cancelAnimationDuration": 0.25000000000000006,
+      "cancelButtonHeight": 30,
+      "cancelButtonOverhang": 0,
+      "cancelButtonSpacing": 11,
+      "cancelButtonTop": 30,
+      "cancelButtonWidth": 53,
+      "cancelFontSize": 17,
+      "cancelTitleHeight": 21,
+      "cancelTitleInset": 0,
+      "cancelTitleTop": 34.5,
+      "caretHeight": 58,
+      "caretRoomAfterText": 0,
+      "caretRoomAfterToken": 1.5,
+      "caretWidth": 2,
+      "clearButtonBaseline": 62,
+      "clearButtonHeight": 43.5,
+      "clearButtonTop": 23.5,
+      "clearButtonTrailing": 5,
+      "clearButtonWidth": 43.5,
+      "clearImageHeight": 43.5,
+      "clearImageWidth": 43.5,
+      "clearInsetBottom": -6.5,
+      "clearInsetLeft": 0,
+      "clearInsetRight": 0,
+      "clearInsetTop": -6.5,
+      "clearPointSize": 47,
+      "clearScaleIndex": 0,
+      "clearShownPointSize": 47,
+      "clearShownScaleIndex": 0,
+      "contentLeading": 11,
+      "cornerRadius": 10,
+      "fieldHeight": 91.5,
+      "fontSize": 47,
+      "glyphBaseline": 63.5,
+      "glyphHeight": 42,
+      "glyphImageHeight": 18.5,
+      "glyphImageWidth": 20.5,
+      "glyphInsetBottom": -1,
+      "glyphInsetLeft": 0,
+      "glyphInsetRight": 0,
+      "glyphInsetTop": -0.5,
+      "glyphLeading": 6,
+      "glyphPointSize": 17,
+      "glyphScaleIndex": 1,
+      "glyphShownPointSize": 47,
+      "glyphShownScaleIndex": 0,
+      "glyphShownWithContent": 0,
+      "glyphTop": 24.5,
+      "glyphWidth": 43.5,
+      "handlesAfterConversion": 0,
+      "longTokenLabelWidth": 149,
+      "longTokenNaturalLabelWidth": 2029,
+      "longTokenTextAreaWidth": 734.5,
+      "longTokenWidth": 157,
+      "overflowFadeLength": 50,
+      "overflowFadeTrailing": 58.5,
+      "textLeading": 54.5,
+      "textTrailing": 7,
+      "textTrailingWithClearButton": 58.5,
+      "tokenCornerRadius": 4,
+      "tokenFontSize": 47,
+      "tokenHeight": 60.5,
+      "tokenHorizontalPadding": 4,
+      "tokenIconHeight": 42,
+      "tokenIconImageHeight": 18.5,
+      "tokenIconImageWidth": 21.5,
+      "tokenIconInsetBottom": -1,
+      "tokenIconInsetLeft": 0,
+      "tokenIconInsetRight": 0,
+      "tokenIconInsetTop": -0.5,
+      "tokenIconPointSize": 17,
+      "tokenIconScale": 2.2093023255813953,
+      "tokenIconScaleIndex": 1,
+      "tokenIconShownPointSize": 47,
+      "tokenIconShownScaleIndex": 0,
+      "tokenIconSpacing": 4,
+      "tokenIconTop": 9.5,
+      "tokenIconWidth": 47.5,
+      "tokenInsertionDuration": 0,
+      "tokenLabelHeight": 56.5,
+      "tokenLabelTop": 2,
+      "tokenLeadingInset": 1.5,
+      "tokenPlainPadding": 4,
+      "tokenSpacing": 3,
+      "tokenToTextSpacing": 3,
+      "tokenTop": 15.5,
+      "tokenTrailingInset": 3,
+      "tokenTrailingPadding": 4,
+      "tokenWidthLimitExtra": 157,
+      "tokenWidthLimitShare": 0
+    },
+    "accessibility5": {
+      "barHeight": 121.5,
+      "barLeadingInset": 8,
+      "barTopInset": 10,
+      "baseline": 69.5,
+      "baselineEditing": 69.5,
+      "cancelAnimationDuration": 0.25000000000000006,
+      "cancelButtonHeight": 30,
+      "cancelButtonOverhang": 0,
+      "cancelButtonSpacing": 11,
+      "cancelButtonTop": 35,
+      "cancelButtonWidth": 53,
+      "cancelFontSize": 17,
+      "cancelTitleHeight": 21,
+      "cancelTitleInset": 0,
+      "cancelTitleTop": 39.5,
+      "caretHeight": 65,
+      "caretRoomAfterText": 0.5,
+      "caretRoomAfterToken": 2,
+      "caretWidth": 2,
+      "clearButtonBaseline": 68.5,
+      "clearButtonHeight": 49,
+      "clearButtonTop": 25.5,
+      "clearButtonTrailing": 5.5,
+      "clearButtonWidth": 49,
+      "clearImageHeight": 49,
+      "clearImageWidth": 49,
+      "clearInsetBottom": -7,
+      "clearInsetLeft": 0,
+      "clearInsetRight": 0,
+      "clearInsetTop": -7.5,
+      "clearPointSize": 53,
+      "clearScaleIndex": 0,
+      "clearShownPointSize": 53,
+      "clearShownScaleIndex": 0,
+      "contentLeading": 11,
+      "cornerRadius": 10,
+      "fieldHeight": 101.5,
+      "fontSize": 53,
+      "glyphBaseline": 71,
+      "glyphHeight": 47.5,
+      "glyphImageHeight": 18.5,
+      "glyphImageWidth": 20.5,
+      "glyphInsetBottom": -1,
+      "glyphInsetLeft": 0,
+      "glyphInsetRight": 0,
+      "glyphInsetTop": -0.5,
+      "glyphLeading": 6,
+      "glyphPointSize": 17,
+      "glyphScaleIndex": 1,
+      "glyphShownPointSize": 53,
+      "glyphShownScaleIndex": 0,
+      "glyphShownWithContent": 0,
+      "glyphTop": 26.5,
+      "glyphWidth": 49,
+      "handlesAfterConversion": 0,
+      "longTokenLabelWidth": 149,
+      "longTokenNaturalLabelWidth": 2280,
+      "longTokenTextAreaWidth": 729,
+      "longTokenWidth": 157,
+      "overflowFadeLength": 50,
+      "overflowFadeTrailing": 64,
+      "textLeading": 60,
+      "textTrailing": 7,
+      "textTrailingWithClearButton": 64,
+      "tokenCornerRadius": 4,
+      "tokenFontSize": 53,
+      "tokenHeight": 67.5,
+      "tokenHorizontalPadding": 4,
+      "tokenIconHeight": 47.5,
+      "tokenIconImageHeight": 18.5,
+      "tokenIconImageWidth": 21.5,
+      "tokenIconInsetBottom": -1,
+      "tokenIconInsetLeft": 0,
+      "tokenIconInsetRight": 0,
+      "tokenIconInsetTop": -0.5,
+      "tokenIconPointSize": 17,
+      "tokenIconScale": 2.488372093023256,
+      "tokenIconScaleIndex": 1,
+      "tokenIconShownPointSize": 53,
+      "tokenIconShownScaleIndex": 0,
+      "tokenIconSpacing": 4,
+      "tokenIconTop": 10,
+      "tokenIconWidth": 53.5,
+      "tokenInsertionDuration": 0,
+      "tokenLabelHeight": 63.5,
+      "tokenLabelTop": 2,
+      "tokenLeadingInset": 1.5,
+      "tokenPlainPadding": 4,
+      "tokenSpacing": 3,
+      "tokenToTextSpacing": 3,
+      "tokenTop": 17,
+      "tokenTrailingInset": 3,
+      "tokenTrailingPadding": 4,
+      "tokenWidthLimitExtra": 157,
+      "tokenWidthLimitShare": 0
+    },
+    "large": {
+      "barHeight": 56,
+      "barLeadingInset": 8,
+      "barTopInset": 10,
+      "baseline": 24,
+      "baselineEditing": 24,
+      "cancelAnimationDuration": 0.25000000000000006,
+      "cancelButtonHeight": 30,
+      "cancelButtonOverhang": 0,
+      "cancelButtonSpacing": 11,
+      "cancelButtonTop": 2,
+      "cancelButtonWidth": 53,
+      "cancelFontSize": 17,
+      "cancelTitleHeight": 21,
+      "cancelTitleInset": 0,
+      "cancelTitleTop": 6.5,
+      "caretHeight": 22.5,
+      "caretRoomAfterText": 0.5,
+      "caretRoomAfterToken": 2,
+      "caretWidth": 2,
+      "clearButtonBaseline": 24,
+      "clearButtonHeight": 19,
+      "clearButtonTop": 8.5,
+      "clearButtonTrailing": 5.5,
+      "clearButtonWidth": 20,
+      "clearImageHeight": 19,
+      "clearImageWidth": 20,
+      "clearInsetBottom": -0.5,
+      "clearInsetLeft": 0,
+      "clearInsetRight": 0,
+      "clearInsetTop": -0.5,
+      "clearPointSize": 17,
+      "clearScaleIndex": 1,
+      "clearShownPointSize": 17,
+      "clearShownScaleIndex": 1,
+      "contentLeading": 31.5,
+      "cornerRadius": 10,
+      "fieldHeight": 36,
+      "fontSize": 17,
+      "glyphBaseline": 24,
+      "glyphHeight": 18.5,
+      "glyphImageHeight": 18.5,
+      "glyphImageWidth": 20.5,
+      "glyphInsetBottom": -1,
+      "glyphInsetLeft": 0,
+      "glyphInsetRight": 0,
+      "glyphInsetTop": -0.5,
+      "glyphLeading": 6,
+      "glyphPointSize": 17,
+      "glyphScaleIndex": 1,
+      "glyphShownPointSize": 17,
+      "glyphShownScaleIndex": 1,
+      "glyphShownWithContent": 1,
+      "glyphTop": 8.5,
+      "glyphWidth": 20.5,
+      "handlesAfterConversion": 0,
+      "longTokenLabelWidth": 149,
+      "longTokenNaturalLabelWidth": 779,
+      "longTokenTextAreaWidth": 737.5,
+      "longTokenWidth": 157,
+      "overflowFadeLength": 50,
+      "overflowFadeTrailing": 35,
+      "textLeading": 31.5,
+      "textTrailing": 7,
+      "textTrailingWithClearButton": 35,
+      "tokenCornerRadius": 4,
+      "tokenFontSize": 17,
+      "tokenHeight": 24.5,
+      "tokenHorizontalPadding": 4,
+      "tokenIconHeight": 15,
+      "tokenIconImageHeight": 18.5,
+      "tokenIconImageWidth": 21.5,
+      "tokenIconInsetBottom": -1,
+      "tokenIconInsetLeft": 0,
+      "tokenIconInsetRight": 0,
+      "tokenIconInsetTop": -0.5,
+      "tokenIconPointSize": 17,
+      "tokenIconScale": 0.7906976744186046,
+      "tokenIconScaleIndex": 1,
+      "tokenIconShownPointSize": 17,
+      "tokenIconShownScaleIndex": 0,
+      "tokenIconSpacing": 4,
+      "tokenIconTop": 4.5,
+      "tokenIconWidth": 17,
+      "tokenInsertionDuration": 0,
+      "tokenLabelHeight": 20.5,
+      "tokenLabelTop": 2,
+      "tokenLeadingInset": 1.5,
+      "tokenPlainPadding": 4,
+      "tokenSpacing": 3,
+      "tokenToTextSpacing": 3,
+      "tokenTop": 5.6865234375,
+      "tokenTrailingInset": 3,
+      "tokenTrailingPadding": 4,
+      "tokenWidthLimitExtra": 157,
+      "tokenWidthLimitShare": 0
+    },
+    "medium": {
+      "barHeight": 54.5,
+      "barLeadingInset": 8,
+      "barTopInset": 10,
+      "baseline": 22.5,
+      "baselineEditing": 22.5,
+      "cancelAnimationDuration": 0.25000000000000006,
+      "cancelButtonHeight": 30,
+      "cancelButtonOverhang": 0,
+      "cancelButtonSpacing": 11,
+      "cancelButtonTop": 1,
+      "cancelButtonWidth": 53,
+      "cancelFontSize": 17,
+      "cancelTitleHeight": 21,
+      "cancelTitleInset": 0,
+      "cancelTitleTop": 5.5,
+      "caretHeight": 21.5,
+      "caretRoomAfterText": 0.5,
+      "caretRoomAfterToken": 2,
+      "caretWidth": 2,
+      "clearButtonBaseline": 22,
+      "clearButtonHeight": 18,
+      "clearButtonTop": 7.5,
+      "clearButtonTrailing": 5.5,
+      "clearButtonWidth": 19,
+      "clearImageHeight": 18,
+      "clearImageWidth": 19,
+      "clearInsetBottom": -0.5,
+      "clearInsetLeft": 0,
+      "clearInsetRight": 0,
+      "clearInsetTop": -0.5,
+      "clearPointSize": 16,
+      "clearScaleIndex": 1,
+      "clearShownPointSize": 16,
+      "clearShownScaleIndex": 1,
+      "contentLeading": 30.5,
+      "cornerRadius": 10,
+      "fieldHeight": 34.5,
+      "fontSize": 16,
+      "glyphBaseline": 22.5,
+      "glyphHeight": 17.5,
+      "glyphImageHeight": 18.5,
+      "glyphImageWidth": 20.5,
+      "glyphInsetBottom": -1,
+      "glyphInsetLeft": 0,
+      "glyphInsetRight": 0,
+      "glyphInsetTop": -0.5,
+      "glyphLeading": 6,
+      "glyphPointSize": 17,
+      "glyphScaleIndex": 1,
+      "glyphShownPointSize": 16,
+      "glyphShownScaleIndex": 1,
+      "glyphShownWithContent": 1,
+      "glyphTop": 8,
+      "glyphWidth": 19.5,
+      "handlesAfterConversion": 0,
+      "longTokenLabelWidth": 149,
+      "longTokenNaturalLabelWidth": 742.5,
+      "longTokenTextAreaWidth": 739.5,
+      "longTokenWidth": 157,
+      "overflowFadeLength": 50,
+      "overflowFadeTrailing": 34,
+      "textLeading": 30.5,
+      "textTrailing": 7,
+      "textTrailingWithClearButton": 34,
+      "tokenCornerRadius": 4,
+      "tokenFontSize": 16,
+      "tokenHeight": 23.5,
+      "tokenHorizontalPadding": 4,
+      "tokenIconHeight": 14.5,
+      "tokenIconImageHeight": 18.5,
+      "tokenIconImageWidth": 21.5,
+      "tokenIconInsetBottom": -1,
+      "tokenIconInsetLeft": 0,
+      "tokenIconInsetRight": 0,
+      "tokenIconInsetTop": -0.5,
+      "tokenIconPointSize": 17,
+      "tokenIconScale": 0.7441860465116279,
+      "tokenIconScaleIndex": 1,
+      "tokenIconShownPointSize": 16,
+      "tokenIconShownScaleIndex": 0,
+      "tokenIconSpacing": 4,
+      "tokenIconTop": 4,
+      "tokenIconWidth": 16,
+      "tokenInsertionDuration": 0,
+      "tokenLabelHeight": 19.5,
+      "tokenLabelTop": 2,
+      "tokenLeadingInset": 1.5,
+      "tokenPlainPadding": 4,
+      "tokenSpacing": 3,
+      "tokenToTextSpacing": 3,
+      "tokenTop": 5.234375,
+      "tokenTrailingInset": 3,
+      "tokenTrailingPadding": 4,
+      "tokenWidthLimitExtra": 157,
+      "tokenWidthLimitShare": 0
+    },
+    "small": {
+      "barHeight": 52.5,
+      "barLeadingInset": 8,
+      "barTopInset": 10,
+      "baseline": 22,
+      "baselineEditing": 22,
+      "cancelAnimationDuration": 0.25000000000000006,
+      "cancelButtonHeight": 30,
+      "cancelButtonOverhang": 0,
+      "cancelButtonSpacing": 11,
+      "cancelButtonTop": 0,
+      "cancelButtonWidth": 53,
+      "cancelFontSize": 17,
+      "cancelTitleHeight": 21,
+      "cancelTitleInset": 0,
+      "cancelTitleTop": 4.5,
+      "caretHeight": 20,
+      "caretRoomAfterText": 0.5,
+      "caretRoomAfterToken": 1.5,
+      "caretWidth": 2,
+      "clearButtonBaseline": 21.5,
+      "clearButtonHeight": 17,
+      "clearButtonTop": 7.5,
+      "clearButtonTrailing": 5.5,
+      "clearButtonWidth": 18,
+      "clearImageHeight": 17,
+      "clearImageWidth": 18,
+      "clearInsetBottom": -0.5,
+      "clearInsetLeft": 0,
+      "clearInsetRight": 0,
+      "clearInsetTop": -0.5,
+      "clearPointSize": 15,
+      "clearScaleIndex": 1,
+      "clearShownPointSize": 15,
+      "clearShownScaleIndex": 1,
+      "contentLeading": 28.5,
+      "cornerRadius": 10,
+      "fieldHeight": 32.5,
+      "fontSize": 15,
+      "glyphBaseline": 21,
+      "glyphHeight": 16.5,
+      "glyphImageHeight": 18.5,
+      "glyphImageWidth": 20.5,
+      "glyphInsetBottom": -1,
+      "glyphInsetLeft": 0,
+      "glyphInsetRight": 0,
+      "glyphInsetTop": -0.5,
+      "glyphLeading": 6,
+      "glyphPointSize": 17,
+      "glyphScaleIndex": 1,
+      "glyphShownPointSize": 15,
+      "glyphShownScaleIndex": 1,
+      "glyphShownWithContent": 1,
+      "glyphTop": 7.5,
+      "glyphWidth": 17.5,
+      "handlesAfterConversion": 0,
+      "longTokenLabelWidth": 149,
+      "longTokenNaturalLabelWidth": 702,
+      "longTokenTextAreaWidth": 742.5,
+      "longTokenWidth": 157,
+      "overflowFadeLength": 50,
+      "overflowFadeTrailing": 33,
+      "textLeading": 28.5,
+      "textTrailing": 7,
+      "textTrailingWithClearButton": 33,
+      "tokenCornerRadius": 4,
+      "tokenFontSize": 15,
+      "tokenHeight": 22,
+      "tokenHorizontalPadding": 4,
+      "tokenIconHeight": 13.5,
+      "tokenIconImageHeight": 18.5,
+      "tokenIconImageWidth": 21.5,
+      "tokenIconInsetBottom": -1,
+      "tokenIconInsetLeft": 0,
+      "tokenIconInsetRight": 0,
+      "tokenIconInsetTop": -0.5,
+      "tokenIconPointSize": 17,
+      "tokenIconScale": 0.7209302325581395,
+      "tokenIconScaleIndex": 1,
+      "tokenIconShownPointSize": 15,
+      "tokenIconShownScaleIndex": 0,
+      "tokenIconSpacing": 4,
+      "tokenIconTop": 4.5,
+      "tokenIconWidth": 15.5,
+      "tokenInsertionDuration": 0,
+      "tokenLabelHeight": 18,
+      "tokenLabelTop": 2,
+      "tokenLeadingInset": 1.5,
+      "tokenPlainPadding": 4,
+      "tokenSpacing": 3,
+      "tokenToTextSpacing": 3,
+      "tokenTop": 5.5,
+      "tokenTrailingInset": 3,
+      "tokenTrailingPadding": 4,
+      "tokenWidthLimitExtra": 157,
+      "tokenWidthLimitShare": 0
+    },
+    "xLarge": {
+      "barHeight": 59.5,
+      "barLeadingInset": 8,
+      "barTopInset": 10,
+      "baseline": 26.5,
+      "baselineEditing": 26.5,
+      "cancelAnimationDuration": 0.25000000000000006,
+      "cancelButtonHeight": 30,
+      "cancelButtonOverhang": 0,
+      "cancelButtonSpacing": 11,
+      "cancelButtonTop": 4,
+      "cancelButtonWidth": 53,
+      "cancelFontSize": 17,
+      "cancelTitleHeight": 21,
+      "cancelTitleInset": 0,
+      "cancelTitleTop": 8.5,
+      "caretHeight": 25,
+      "caretRoomAfterText": 0,
+      "caretRoomAfterToken": 1.5,
+      "caretWidth": 2,
+      "clearButtonBaseline": 26,
+      "clearButtonHeight": 22,
+      "clearButtonTop": 8.5,
+      "clearButtonTrailing": 5.5,
+      "clearButtonWidth": 22,
+      "clearImageHeight": 22,
+      "clearImageWidth": 22,
+      "clearInsetBottom": 0,
+      "clearInsetLeft": 0,
+      "clearInsetRight": 0,
+      "clearInsetTop": -0.5,
+      "clearPointSize": 19,
+      "clearScaleIndex": 1,
+      "clearShownPointSize": 19,
+      "clearShownScaleIndex": 1,
+      "contentLeading": 33.5,
+      "cornerRadius": 10,
+      "fieldHeight": 39.5,
+      "fontSize": 19,
+      "glyphBaseline": 27,
+      "glyphHeight": 21.5,
+      "glyphImageHeight": 18.5,
+      "glyphImageWidth": 20.5,
+      "glyphInsetBottom": -1,
+      "glyphInsetLeft": 0,
+      "glyphInsetRight": 0,
+      "glyphInsetTop": -0.5,
+      "glyphLeading": 6,
+      "glyphPointSize": 17,
+      "glyphScaleIndex": 1,
+      "glyphShownPointSize": 19,
+      "glyphShownScaleIndex": 1,
+      "glyphShownWithContent": 1,
+      "glyphTop": 8.5,
+      "glyphWidth": 22.5,
+      "handlesAfterConversion": 0,
+      "longTokenLabelWidth": 149,
+      "longTokenNaturalLabelWidth": 864,
+      "longTokenTextAreaWidth": 733.5,
+      "longTokenWidth": 157,
+      "overflowFadeLength": 50,
+      "overflowFadeTrailing": 37,
+      "textLeading": 33.5,
+      "textTrailing": 7,
+      "textTrailingWithClearButton": 37,
+      "tokenCornerRadius": 4,
+      "tokenFontSize": 19,
+      "tokenHeight": 27,
+      "tokenHorizontalPadding": 4,
+      "tokenIconHeight": 17.5,
+      "tokenIconImageHeight": 18.5,
+      "tokenIconImageWidth": 21.5,
+      "tokenIconInsetBottom": -1,
+      "tokenIconInsetLeft": 0,
+      "tokenIconInsetRight": 0,
+      "tokenIconInsetTop": -0.5,
+      "tokenIconPointSize": 17,
+      "tokenIconScale": 0.9069767441860465,
+      "tokenIconScaleIndex": 1,
+      "tokenIconShownPointSize": 19,
+      "tokenIconShownScaleIndex": 0,
+      "tokenIconSpacing": 4,
+      "tokenIconTop": 4.5,
+      "tokenIconWidth": 19.5,
+      "tokenInsertionDuration": 0,
+      "tokenLabelHeight": 23,
+      "tokenLabelTop": 2,
+      "tokenLeadingInset": 1.5,
+      "tokenPlainPadding": 4,
+      "tokenSpacing": 3,
+      "tokenToTextSpacing": 3,
+      "tokenTop": 6.0908203125,
+      "tokenTrailingInset": 3,
+      "tokenTrailingPadding": 4,
+      "tokenWidthLimitExtra": 157,
+      "tokenWidthLimitShare": 0
+    },
+    "xSmall": {
+      "barHeight": 51,
+      "barLeadingInset": 8,
+      "barTopInset": 10,
+      "baseline": 20.5,
+      "baselineEditing": 20.5,
+      "cancelAnimationDuration": 0.25000000000000006,
+      "cancelButtonHeight": 30,
+      "cancelButtonOverhang": 0,
+      "cancelButtonSpacing": 11,
+      "cancelButtonTop": 0,
+      "cancelButtonWidth": 53,
+      "cancelFontSize": 17,
+      "cancelTitleHeight": 21,
+      "cancelTitleInset": 0,
+      "cancelTitleTop": 4.5,
+      "caretHeight": 18.5,
+      "caretRoomAfterText": 0.5,
+      "caretRoomAfterToken": 2,
+      "caretWidth": 2,
+      "clearButtonBaseline": 20.5,
+      "clearButtonHeight": 16,
+      "clearButtonTop": 7.5,
+      "clearButtonTrailing": 5.5,
+      "clearButtonWidth": 16,
+      "clearImageHeight": 16,
+      "clearImageWidth": 16,
+      "clearInsetBottom": -0.5,
+      "clearInsetLeft": 0,
+      "clearInsetRight": 0,
+      "clearInsetTop": -0.5,
+      "clearPointSize": 14,
+      "clearScaleIndex": 1,
+      "clearShownPointSize": 14,
+      "clearShownScaleIndex": 1,
+      "contentLeading": 27.5,
+      "cornerRadius": 10,
+      "fieldHeight": 31,
+      "fontSize": 14,
+      "glyphBaseline": 20,
+      "glyphHeight": 15.5,
+      "glyphImageHeight": 18.5,
+      "glyphImageWidth": 20.5,
+      "glyphInsetBottom": -1,
+      "glyphInsetLeft": 0,
+      "glyphInsetRight": 0,
+      "glyphInsetTop": -0.5,
+      "glyphLeading": 6,
+      "glyphPointSize": 17,
+      "glyphScaleIndex": 1,
+      "glyphShownPointSize": 14,
+      "glyphShownScaleIndex": 1,
+      "glyphShownWithContent": 1,
+      "glyphTop": 7.5,
+      "glyphWidth": 16.5,
+      "handlesAfterConversion": 0,
+      "longTokenLabelWidth": 149,
+      "longTokenNaturalLabelWidth": 662,
+      "longTokenTextAreaWidth": 745.5,
+      "longTokenWidth": 157,
+      "overflowFadeLength": 50,
+      "overflowFadeTrailing": 31,
+      "textLeading": 27.5,
+      "textTrailing": 7,
+      "textTrailingWithClearButton": 31,
+      "tokenCornerRadius": 4,
+      "tokenFontSize": 14,
+      "tokenHeight": 21,
+      "tokenHorizontalPadding": 4,
+      "tokenIconHeight": 13,
+      "tokenIconImageHeight": 18.5,
+      "tokenIconImageWidth": 21.5,
+      "tokenIconInsetBottom": -1,
+      "tokenIconInsetLeft": 0,
+      "tokenIconInsetRight": 0,
+      "tokenIconInsetTop": -0.5,
+      "tokenIconPointSize": 17,
+      "tokenIconScale": 0.6744186046511628,
+      "tokenIconScaleIndex": 1,
+      "tokenIconShownPointSize": 14,
+      "tokenIconShownScaleIndex": 0,
+      "tokenIconSpacing": 4,
+      "tokenIconTop": 4,
+      "tokenIconWidth": 14.5,
+      "tokenInsertionDuration": 0,
+      "tokenLabelHeight": 17,
+      "tokenLabelTop": 2,
+      "tokenLeadingInset": 1.5,
+      "tokenPlainPadding": 4,
+      "tokenSpacing": 3,
+      "tokenToTextSpacing": 3,
+      "tokenTop": 5,
+      "tokenTrailingInset": 3,
+      "tokenTrailingPadding": 4,
+      "tokenWidthLimitExtra": 157,
+      "tokenWidthLimitShare": 0
+    },
+    "xxLarge": {
+      "barHeight": 62.5,
+      "barLeadingInset": 8,
+      "barTopInset": 10,
+      "baseline": 28.5,
+      "baselineEditing": 28.5,
+      "cancelAnimationDuration": 0.25000000000000006,
+      "cancelButtonHeight": 30,
+      "cancelButtonOverhang": 0,
+      "cancelButtonSpacing": 11,
+      "cancelButtonTop": 5,
+      "cancelButtonWidth": 53,
+      "cancelFontSize": 17,
+      "cancelTitleHeight": 21,
+      "cancelTitleInset": 0,
+      "cancelTitleTop": 9.5,
+      "caretHeight": 27,
+      "caretRoomAfterText": 0.5,
+      "caretRoomAfterToken": 2,
+      "caretWidth": 2,
+      "clearButtonBaseline": 28,
+      "clearButtonHeight": 24,
+      "clearButtonTop": 8.5,
+      "clearButtonTrailing": 5.5,
+      "clearButtonWidth": 25,
+      "clearImageHeight": 24,
+      "clearImageWidth": 25,
+      "clearInsetBottom": -0.5,
+      "clearInsetLeft": 0,
+      "clearInsetRight": 0,
+      "clearInsetTop": -0.5,
+      "clearPointSize": 21,
+      "clearScaleIndex": 1,
+      "clearShownPointSize": 21,
+      "clearShownScaleIndex": 1,
+      "contentLeading": 36.5,
+      "cornerRadius": 10,
+      "fieldHeight": 42.5,
+      "fontSize": 21,
+      "glyphBaseline": 29.5,
+      "glyphHeight": 23.5,
+      "glyphImageHeight": 18.5,
+      "glyphImageWidth": 20.5,
+      "glyphInsetBottom": -1,
+      "glyphInsetLeft": 0,
+      "glyphInsetRight": 0,
+      "glyphInsetTop": -0.5,
+      "glyphLeading": 6,
+      "glyphPointSize": 17,
+      "glyphScaleIndex": 1,
+      "glyphShownPointSize": 21,
+      "glyphShownScaleIndex": 1,
+      "glyphShownWithContent": 1,
+      "glyphTop": 9,
+      "glyphWidth": 25.5,
+      "handlesAfterConversion": 0,
+      "longTokenLabelWidth": 149,
+      "longTokenNaturalLabelWidth": 932,
+      "longTokenTextAreaWidth": 727.5,
+      "longTokenWidth": 157,
+      "overflowFadeLength": 50,
+      "overflowFadeTrailing": 40,
+      "textLeading": 36.5,
+      "textTrailing": 7,
+      "textTrailingWithClearButton": 40,
+      "tokenCornerRadius": 4,
+      "tokenFontSize": 21,
+      "tokenHeight": 29.5,
+      "tokenHorizontalPadding": 4,
+      "tokenIconHeight": 19.5,
+      "tokenIconImageHeight": 18.5,
+      "tokenIconImageWidth": 21.5,
+      "tokenIconInsetBottom": -1,
+      "tokenIconInsetLeft": 0,
+      "tokenIconInsetRight": 0,
+      "tokenIconInsetTop": -0.5,
+      "tokenIconPointSize": 17,
+      "tokenIconScale": 1,
+      "tokenIconScaleIndex": 1,
+      "tokenIconShownPointSize": 21,
+      "tokenIconShownScaleIndex": 0,
+      "tokenIconSpacing": 4,
+      "tokenIconTop": 4.5,
+      "tokenIconWidth": 21.5,
+      "tokenInsertionDuration": 0,
+      "tokenLabelHeight": 25.5,
+      "tokenLabelTop": 2,
+      "tokenLeadingInset": 1.5,
+      "tokenPlainPadding": 4,
+      "tokenSpacing": 3,
+      "tokenToTextSpacing": 3,
+      "tokenTop": 6.5,
+      "tokenTrailingInset": 3,
+      "tokenTrailingPadding": 4,
+      "tokenWidthLimitExtra": 157,
+      "tokenWidthLimitShare": 0
+    },
+    "xxxLarge": {
+      "barHeight": 67.5,
+      "barLeadingInset": 8,
+      "barTopInset": 10,
+      "baseline": 32,
+      "baselineEditing": 32,
+      "cancelAnimationDuration": 0.25000000000000006,
+      "cancelButtonHeight": 30,
+      "cancelButtonOverhang": 0,
+      "cancelButtonSpacing": 11,
+      "cancelButtonTop": 8,
+      "cancelButtonWidth": 53,
+      "cancelFontSize": 17,
+      "cancelTitleHeight": 21,
+      "cancelTitleInset": 0,
+      "cancelTitleTop": 12.5,
+      "caretHeight": 29.5,
+      "caretRoomAfterText": 0.5,
+      "caretRoomAfterToken": 2,
+      "caretWidth": 2,
+      "clearButtonBaseline": 31.5,
+      "clearButtonHeight": 26,
+      "clearButtonTop": 10.5,
+      "clearButtonTrailing": 5.5,
+      "clearButtonWidth": 27,
+      "clearImageHeight": 26,
+      "clearImageWidth": 27,
+      "clearInsetBottom": -0.5,
+      "clearInsetLeft": 0,
+      "clearInsetRight": 0,
+      "clearInsetTop": -1,
+      "clearPointSize": 23,
+      "clearScaleIndex": 1,
+      "clearShownPointSize": 23,
+      "clearShownScaleIndex": 1,
+      "contentLeading": 38,
+      "cornerRadius": 10,
+      "fieldHeight": 47.5,
+      "fontSize": 23,
+      "glyphBaseline": 33,
+      "glyphHeight": 25.5,
+      "glyphImageHeight": 18.5,
+      "glyphImageWidth": 20.5,
+      "glyphInsetBottom": -1,
+      "glyphInsetLeft": 0,
+      "glyphInsetRight": 0,
+      "glyphInsetTop": -0.5,
+      "glyphLeading": 6,
+      "glyphPointSize": 17,
+      "glyphScaleIndex": 1,
+      "glyphShownPointSize": 23,
+      "glyphShownScaleIndex": 1,
+      "glyphShownWithContent": 1,
+      "glyphTop": 10.5,
+      "glyphWidth": 27,
+      "handlesAfterConversion": 0,
+      "longTokenLabelWidth": 149,
+      "longTokenNaturalLabelWidth": 1010.5,
+      "longTokenTextAreaWidth": 724,
+      "longTokenWidth": 157,
+      "overflowFadeLength": 50,
+      "overflowFadeTrailing": 42,
+      "textLeading": 38,
+      "textTrailing": 7,
+      "textTrailingWithClearButton": 42,
+      "tokenCornerRadius": 4,
+      "tokenFontSize": 23,
+      "tokenHeight": 31.5,
+      "tokenHorizontalPadding": 4,
+      "tokenIconHeight": 21,
+      "tokenIconImageHeight": 18.5,
+      "tokenIconImageWidth": 21.5,
+      "tokenIconInsetBottom": -1,
+      "tokenIconInsetLeft": 0,
+      "tokenIconInsetRight": 0,
+      "tokenIconInsetTop": -0.5,
+      "tokenIconPointSize": 17,
+      "tokenIconScale": 1.069767441860465,
+      "tokenIconScaleIndex": 1,
+      "tokenIconShownPointSize": 23,
+      "tokenIconShownScaleIndex": 0,
+      "tokenIconSpacing": 4,
+      "tokenIconTop": 5,
+      "tokenIconWidth": 23,
+      "tokenInsertionDuration": 0,
+      "tokenLabelHeight": 27.5,
+      "tokenLabelTop": 2,
+      "tokenLeadingInset": 1.5,
+      "tokenPlainPadding": 4,
+      "tokenSpacing": 3,
+      "tokenToTextSpacing": 3,
+      "tokenTop": 8,
+      "tokenTrailingInset": 3,
+      "tokenTrailingPadding": 4,
+      "tokenWidthLimitExtra": 157,
+      "tokenWidthLimitShare": 0
+    }
+  },
+  "notes": [],
+  "rectsByContentSize": {
+    "accessibility1": {
+      "background": {
+        "height": 55.5,
+        "width": 804,
+        "x": 0,
+        "y": 0
+      },
+      "bar": {
+        "height": 75.5,
+        "width": 820,
+        "x": 0,
+        "y": 0
+      },
+      "cancelButton": {
+        "height": 30,
+        "width": 53,
+        "x": 759,
+        "y": 22
+      },
+      "cancelTitle": {
+        "height": 21,
+        "width": 53,
+        "x": 759,
+        "y": 26.5
+      },
+      "caret": {
+        "height": 35.5,
+        "width": 2,
+        "x": 263,
+        "y": 10
+      },
+      "clearButton": {
+        "height": 32,
+        "width": 33,
+        "x": 765.5,
+        "y": 11.5
+      },
+      "clearButtonEditing": {
+        "height": 32,
+        "width": 33,
+        "x": 765.5,
+        "y": 11.5
+      },
+      "clearButtonRect": {
+        "height": 32,
+        "width": 33,
+        "x": 765.5,
+        "y": 11.5
+      },
+      "editingRect": {
+        "height": 51.5,
+        "width": 753,
+        "x": 44,
+        "y": 2
+      },
+      "editingRectWithClear": {
+        "height": 51.5,
+        "width": 745,
+        "x": 11,
+        "y": 2
+      },
+      "editingText": {
+        "height": 35,
+        "width": 79,
+        "x": 185,
+        "y": 10
+      },
+      "fieldInBar": {
+        "height": 55.5,
+        "width": 804,
+        "x": 8,
+        "y": 10
+      },
+      "fieldWithCancel": {
+        "height": 55.5,
+        "width": 740,
+        "x": 8,
+        "y": 10
+      },
+      "glyph": {
+        "height": 31,
+        "width": 33,
+        "x": 6,
+        "y": 12
+      },
+      "glyphWithContent": {
+        "height": 31,
+        "width": 33,
+        "x": 6,
+        "y": 12
+      },
+      "leftViewRect": {
+        "height": 31,
+        "width": 33,
+        "x": 6,
+        "y": 12
+      },
+      "longToken": {
+        "height": 37.5,
+        "width": 157,
+        "x": 12.5,
+        "y": 8.66015625
+      },
+      "placeholderLabel": {
+        "height": 33.5,
+        "width": 84.5,
+        "x": 44,
+        "y": 11
+      },
+      "placeholderRect": {
+        "height": 33.5,
+        "width": 84.5,
+        "x": 44,
+        "y": 11
+      },
+      "textRect": {
+        "height": 51.5,
+        "width": 753,
+        "x": 44,
+        "y": 2
+      },
+      "token0": {
+        "height": 37.5,
+        "width": 107,
+        "x": 12.5,
+        "y": 8.66015625
+      },
+      "token1": {
+        "height": 37.5,
+        "width": 59.5,
+        "x": 122.5,
+        "y": 8.66015625
+      },
+      "tokenIcon": {
+        "height": 25.5,
+        "width": 28,
+        "x": 4,
+        "y": 6
+      },
+      "tokenLabel": {
+        "height": 33.5,
+        "width": 67,
+        "x": 36,
+        "y": 2
+      },
+      "tokenLayout0": {
+        "height": 33.5,
+        "width": 110,
+        "x": 11,
+        "y": 10.66015625
+      },
+      "tokenLayout1": {
+        "height": 33.5,
+        "width": 64,
+        "x": 121,
+        "y": 10.66015625
+      }
+    },
+    "accessibility2": {
+      "background": {
+        "height": 65.5,
+        "width": 804,
+        "x": 0,
+        "y": 0
+      },
+      "bar": {
+        "height": 85.5,
+        "width": 820,
+        "x": 0,
+        "y": 0
+      },
+      "cancelButton": {
+        "height": 30,
+        "width": 53,
+        "x": 759,
+        "y": 27
+      },
+      "cancelTitle": {
+        "height": 21,
+        "width": 53,
+        "x": 759,
+        "y": 31.5
+      },
+      "caret": {
+        "height": 41,
+        "width": 2,
+        "x": 303,
+        "y": 12
+      },
+      "clearButton": {
+        "height": 38,
+        "width": 39,
+        "x": 759.5,
+        "y": 13.5
+      },
+      "clearButtonEditing": {
+        "height": 38,
+        "width": 39,
+        "x": 759.5,
+        "y": 13.5
+      },
+      "clearButtonRect": {
+        "height": 38,
+        "width": 39,
+        "x": 759.5,
+        "y": 13.5
+      },
+      "editingRect": {
+        "height": 61.5,
+        "width": 747.5,
+        "x": 49.5,
+        "y": 2
+      },
+      "editingRectWithClear": {
+        "height": 61.5,
+        "width": 739,
+        "x": 11,
+        "y": 2
+      },
+      "editingText": {
+        "height": 41,
+        "width": 93,
+        "x": 211,
+        "y": 12
+      },
+      "fieldInBar": {
+        "height": 65.5,
+        "width": 804,
+        "x": 8,
+        "y": 10
+      },
+      "fieldWithCancel": {
+        "height": 65.5,
+        "width": 740,
+        "x": 8,
+        "y": 10
+      },
+      "glyph": {
+        "height": 37,
+        "width": 38.5,
+        "x": 6,
+        "y": 14
+      },
+      "glyphWithContent": {
+        "height": 37,
+        "width": 38.5,
+        "x": 6,
+        "y": 14
+      },
+      "leftViewRect": {
+        "height": 37,
+        "width": 38.5,
+        "x": 6,
+        "y": 14
+      },
+      "longToken": {
+        "height": 43.5,
+        "width": 157,
+        "x": 12.5,
+        "y": 11
+      },
+      "placeholderLabel": {
+        "height": 39.5,
+        "width": 99.5,
+        "x": 49.5,
+        "y": 13
+      },
+      "placeholderRect": {
+        "height": 39.5,
+        "width": 99.5,
+        "x": 49.5,
+        "y": 13
+      },
+      "textRect": {
+        "height": 61.5,
+        "width": 747.5,
+        "x": 49.5,
+        "y": 2
+      },
+      "token0": {
+        "height": 43.5,
+        "width": 124,
+        "x": 12.5,
+        "y": 11
+      },
+      "token1": {
+        "height": 43.5,
+        "width": 68.5,
+        "x": 139.5,
+        "y": 11
+      },
+      "tokenIcon": {
+        "height": 30.5,
+        "width": 33,
+        "x": 4,
+        "y": 6.5
+      },
+      "tokenLabel": {
+        "height": 39.5,
+        "width": 79,
+        "x": 41,
+        "y": 2
+      },
+      "tokenLayout0": {
+        "height": 39.5,
+        "width": 127,
+        "x": 11,
+        "y": 13
+      },
+      "tokenLayout1": {
+        "height": 39.5,
+        "width": 73,
+        "x": 138,
+        "y": 13
+      }
+    },
+    "accessibility3": {
+      "background": {
+        "height": 78.5,
+        "width": 804,
+        "x": 0,
+        "y": 0
+      },
+      "bar": {
+        "height": 98.5,
+        "width": 820,
+        "x": 0,
+        "y": 0
+      },
+      "cancelButton": {
+        "height": 30,
+        "width": 53,
+        "x": 759,
+        "y": 33
+      },
+      "cancelTitle": {
+        "height": 21,
+        "width": 53,
+        "x": 759,
+        "y": 37.5
+      },
+      "caret": {
+        "height": 50,
+        "width": 2,
+        "x": 358,
+        "y": 14.5
+      },
+      "clearButton": {
+        "height": 37,
+        "width": 37,
+        "x": 761.5,
+        "y": 20.5
+      },
+      "clearButtonEditing": {
+        "height": 37,
+        "width": 37,
+        "x": 761.5,
+        "y": 20.5
+      },
+      "clearButtonRect": {
+        "height": 37,
+        "width": 37,
+        "x": 761.5,
+        "y": 20.5
+      },
+      "editingRect": {
+        "height": 74.5,
+        "width": 748.5,
+        "x": 48.5,
+        "y": 2
+      },
+      "editingRectWithClear": {
+        "height": 74.5,
+        "width": 741,
+        "x": 11,
+        "y": 2
+      },
+      "editingText": {
+        "height": 49.5,
+        "width": 112,
+        "x": 247,
+        "y": 14.5
+      },
+      "fieldInBar": {
+        "height": 78.5,
+        "width": 804,
+        "x": 8,
+        "y": 10
+      },
+      "fieldWithCancel": {
+        "height": 78.5,
+        "width": 740,
+        "x": 8,
+        "y": 10
+      },
+      "glyph": {
+        "height": 35.5,
+        "width": 37.5,
+        "x": 6,
+        "y": 21
+      },
+      "glyphWithContent": {
+        "height": 35.5,
+        "width": 37.5,
+        "x": 6,
+        "y": 21
+      },
+      "leftViewRect": {
+        "height": 35.5,
+        "width": 37.5,
+        "x": 6,
+        "y": 21
+      },
+      "longToken": {
+        "height": 52,
+        "width": 157,
+        "x": 12.5,
+        "y": 13.0859375
+      },
+      "placeholderLabel": {
+        "height": 48,
+        "width": 119.5,
+        "x": 48.5,
+        "y": 15.5
+      },
+      "placeholderRect": {
+        "height": 48,
+        "width": 119.5,
+        "x": 48.5,
+        "y": 15.5
+      },
+      "textRect": {
+        "height": 74.5,
+        "width": 748.5,
+        "x": 48.5,
+        "y": 2
+      },
+      "token0": {
+        "height": 52,
+        "width": 147.5,
+        "x": 12.5,
+        "y": 13.0859375
+      },
+      "token1": {
+        "height": 52,
+        "width": 81,
+        "x": 163,
+        "y": 13.0859375
+      },
+      "tokenIcon": {
+        "height": 36,
+        "width": 40.5,
+        "x": 4,
+        "y": 8
+      },
+      "tokenLabel": {
+        "height": 48,
+        "width": 95,
+        "x": 48.5,
+        "y": 2
+      },
+      "tokenLayout0": {
+        "height": 48,
+        "width": 150.5,
+        "x": 11,
+        "y": 15.0859375
+      },
+      "tokenLayout1": {
+        "height": 48,
+        "width": 85.5,
+        "x": 161.5,
+        "y": 15.0859375
+      }
+    },
+    "accessibility4": {
+      "background": {
+        "height": 91.5,
+        "width": 804,
+        "x": 0,
+        "y": 0
+      },
+      "bar": {
+        "height": 111.5,
+        "width": 820,
+        "x": 0,
+        "y": 0
+      },
+      "cancelButton": {
+        "height": 30,
+        "width": 53,
+        "x": 759,
+        "y": 40
+      },
+      "cancelTitle": {
+        "height": 21,
+        "width": 53,
+        "x": 759,
+        "y": 44.5
+      },
+      "caret": {
+        "height": 58,
+        "width": 2,
+        "x": 398.5,
+        "y": 16.5
+      },
+      "clearButton": {
+        "height": 43.5,
+        "width": 43.5,
+        "x": 755.5,
+        "y": 23.5
+      },
+      "clearButtonEditing": {
+        "height": 43.5,
+        "width": 43.5,
+        "x": 755.5,
+        "y": 23.5
+      },
+      "clearButtonRect": {
+        "height": 43.5,
+        "width": 43.5,
+        "x": 755.5,
+        "y": 23.5
+      },
+      "editingRect": {
+        "height": 87.5,
+        "width": 742.5,
+        "x": 54.5,
+        "y": 2
+      },
+      "editingRectWithClear": {
+        "height": 87.5,
+        "width": 734.5,
+        "x": 11,
+        "y": 2
+      },
+      "editingText": {
+        "height": 58,
+        "width": 131,
+        "x": 268.5,
+        "y": 16.5
+      },
+      "fieldInBar": {
+        "height": 91.5,
+        "width": 804,
+        "x": 8,
+        "y": 10
+      },
+      "fieldWithCancel": {
+        "height": 91.5,
+        "width": 740,
+        "x": 8,
+        "y": 10
+      },
+      "glyph": {
+        "height": 42,
+        "width": 43.5,
+        "x": 6,
+        "y": 24.5
+      },
+      "glyphWithContent": {
+        "height": 42,
+        "width": 43.5,
+        "x": 6,
+        "y": 24.5
+      },
+      "leftViewRect": {
+        "height": 42,
+        "width": 43.5,
+        "x": 6,
+        "y": 24.5
+      },
+      "longToken": {
+        "height": 60.5,
+        "width": 157,
+        "x": 12.5,
+        "y": 15.5
+      },
+      "placeholderLabel": {
+        "height": 56.5,
+        "width": 140,
+        "x": 54.5,
+        "y": 17.5
+      },
+      "placeholderRect": {
+        "height": 56.5,
+        "width": 140,
+        "x": 54.5,
+        "y": 17.5
+      },
+      "textRect": {
+        "height": 87.5,
+        "width": 742.5,
+        "x": 54.5,
+        "y": 2
+      },
+      "token0": {
+        "height": 60.5,
+        "width": 157,
+        "x": 12.5,
+        "y": 15.5
+      },
+      "token1": {
+        "height": 60.5,
+        "width": 93,
+        "x": 172.5,
+        "y": 15.5
+      },
+      "tokenIcon": {
+        "height": 42,
+        "width": 47.5,
+        "x": 4,
+        "y": 9.5
+      },
+      "tokenLabel": {
+        "height": 56.5,
+        "width": 97.5,
+        "x": 55.5,
+        "y": 2
+      },
+      "tokenLayout0": {
+        "height": 56.5,
+        "width": 160,
+        "x": 11,
+        "y": 17.5
+      },
+      "tokenLayout1": {
+        "height": 56.5,
+        "width": 97.5,
+        "x": 171,
+        "y": 17.5
+      }
+    },
+    "accessibility5": {
+      "background": {
+        "height": 101.5,
+        "width": 804,
+        "x": 0,
+        "y": 0
+      },
+      "bar": {
+        "height": 121.5,
+        "width": 820,
+        "x": 0,
+        "y": 0
+      },
+      "cancelButton": {
+        "height": 30,
+        "width": 53,
+        "x": 759,
+        "y": 45
+      },
+      "cancelTitle": {
+        "height": 21,
+        "width": 53,
+        "x": 759,
+        "y": 49.5
+      },
+      "caret": {
+        "height": 65,
+        "width": 2,
+        "x": 425,
+        "y": 18
+      },
+      "clearButton": {
+        "height": 49,
+        "width": 49,
+        "x": 749.5,
+        "y": 25.5
+      },
+      "clearButtonEditing": {
+        "height": 49,
+        "width": 49,
+        "x": 749.5,
+        "y": 25.5
+      },
+      "clearButtonRect": {
+        "height": 49,
+        "width": 49,
+        "x": 749.5,
+        "y": 25.5
+      },
+      "editingRect": {
+        "height": 97.5,
+        "width": 737,
+        "x": 60,
+        "y": 2
+      },
+      "editingRectWithClear": {
+        "height": 97.5,
+        "width": 729,
+        "x": 11,
+        "y": 2
+      },
+      "editingText": {
+        "height": 65,
+        "width": 147,
+        "x": 279,
+        "y": 18
+      },
+      "fieldInBar": {
+        "height": 101.5,
+        "width": 804,
+        "x": 8,
+        "y": 10
+      },
+      "fieldWithCancel": {
+        "height": 101.5,
+        "width": 740,
+        "x": 8,
+        "y": 10
+      },
+      "glyph": {
+        "height": 47.5,
+        "width": 49,
+        "x": 6,
+        "y": 26.5
+      },
+      "glyphWithContent": {
+        "height": 47.5,
+        "width": 49,
+        "x": 6,
+        "y": 26.5
+      },
+      "leftViewRect": {
+        "height": 47.5,
+        "width": 49,
+        "x": 6,
+        "y": 26.5
+      },
+      "longToken": {
+        "height": 67.5,
+        "width": 157,
+        "x": 12.5,
+        "y": 17
+      },
+      "placeholderLabel": {
+        "height": 63.5,
+        "width": 157.5,
+        "x": 60,
+        "y": 19
+      },
+      "placeholderRect": {
+        "height": 63.5,
+        "width": 157.5,
+        "x": 60,
+        "y": 19
+      },
+      "textRect": {
+        "height": 97.5,
+        "width": 737,
+        "x": 60,
+        "y": 2
+      },
+      "token0": {
+        "height": 67.5,
+        "width": 157,
+        "x": 12.5,
+        "y": 17
+      },
+      "token1": {
+        "height": 67.5,
+        "width": 103.5,
+        "x": 172.5,
+        "y": 17
+      },
+      "tokenIcon": {
+        "height": 47.5,
+        "width": 53.5,
+        "x": 4,
+        "y": 10
+      },
+      "tokenLabel": {
+        "height": 63.5,
+        "width": 91.5,
+        "x": 61.5,
+        "y": 2
+      },
+      "tokenLayout0": {
+        "height": 63.5,
+        "width": 160,
+        "x": 11,
+        "y": 19
+      },
+      "tokenLayout1": {
+        "height": 63.5,
+        "width": 108,
+        "x": 171,
+        "y": 19
+      }
+    },
+    "large": {
+      "background": {
+        "height": 36,
+        "width": 804,
+        "x": 0,
+        "y": 0
+      },
+      "bar": {
+        "height": 56,
+        "width": 820,
+        "x": 0,
+        "y": 0
+      },
+      "cancelButton": {
+        "height": 30,
+        "width": 53,
+        "x": 759,
+        "y": 12
+      },
+      "cancelTitle": {
+        "height": 21,
+        "width": 53,
+        "x": 759,
+        "y": 16.5
+      },
+      "caret": {
+        "height": 22.5,
+        "width": 2,
+        "x": 199.5,
+        "y": 7
+      },
+      "clearButton": {
+        "height": 19,
+        "width": 20,
+        "x": 778.5,
+        "y": 8.5
+      },
+      "clearButtonEditing": {
+        "height": 19,
+        "width": 20,
+        "x": 778.5,
+        "y": 8.5
+      },
+      "clearButtonRect": {
+        "height": 19,
+        "width": 20,
+        "x": 778.5,
+        "y": 8.5
+      },
+      "editingRect": {
+        "height": 32,
+        "width": 765.5,
+        "x": 31.5,
+        "y": 2
+      },
+      "editingRectWithClear": {
+        "height": 32,
+        "width": 737.5,
+        "x": 31.5,
+        "y": 2
+      },
+      "editingText": {
+        "height": 22,
+        "width": 50,
+        "x": 150.5,
+        "y": 7
+      },
+      "fieldInBar": {
+        "height": 36,
+        "width": 804,
+        "x": 8,
+        "y": 10
+      },
+      "fieldWithCancel": {
+        "height": 36,
+        "width": 740,
+        "x": 8,
+        "y": 10
+      },
+      "glyph": {
+        "height": 18.5,
+        "width": 20.5,
+        "x": 6,
+        "y": 8.5
+      },
+      "glyphWithContent": {
+        "height": 18.5,
+        "width": 20.5,
+        "x": 6,
+        "y": 8.5
+      },
+      "leftViewRect": {
+        "height": 18.5,
+        "width": 20.5,
+        "x": 6,
+        "y": 8.5
+      },
+      "longToken": {
+        "height": 24.5,
+        "width": 157,
+        "x": 33,
+        "y": 5.6865234375
+      },
+      "placeholderLabel": {
+        "height": 20.5,
+        "width": 53.5,
+        "x": 31.5,
+        "y": 8
+      },
+      "placeholderRect": {
+        "height": 20.5,
+        "width": 53.5,
+        "x": 31.5,
+        "y": 8
+      },
+      "textRect": {
+        "height": 32,
+        "width": 765.5,
+        "x": 31.5,
+        "y": 2
+      },
+      "token0": {
+        "height": 24.5,
+        "width": 71,
+        "x": 33,
+        "y": 5.6865234375
+      },
+      "token1": {
+        "height": 24.5,
+        "width": 40.5,
+        "x": 107,
+        "y": 5.6865234375
+      },
+      "tokenIcon": {
+        "height": 15,
+        "width": 17,
+        "x": 4,
+        "y": 4.5
+      },
+      "tokenLabel": {
+        "height": 20.5,
+        "width": 42,
+        "x": 25,
+        "y": 2
+      },
+      "tokenLayout0": {
+        "height": 20.5,
+        "width": 74,
+        "x": 31.5,
+        "y": 7.6865234375
+      },
+      "tokenLayout1": {
+        "height": 20.5,
+        "width": 45,
+        "x": 105.5,
+        "y": 7.6865234375
+      }
+    },
+    "medium": {
+      "background": {
+        "height": 34.5,
+        "width": 804,
+        "x": 0,
+        "y": 0
+      },
+      "bar": {
+        "height": 54.5,
+        "width": 820,
+        "x": 0,
+        "y": 0
+      },
+      "cancelButton": {
+        "height": 30,
+        "width": 53,
+        "x": 759,
+        "y": 11
+      },
+      "cancelTitle": {
+        "height": 21,
+        "width": 53,
+        "x": 759,
+        "y": 15.5
+      },
+      "caret": {
+        "height": 21.5,
+        "width": 2,
+        "x": 192,
+        "y": 6.5
+      },
+      "clearButton": {
+        "height": 18,
+        "width": 19,
+        "x": 779.5,
+        "y": 7.5
+      },
+      "clearButtonEditing": {
+        "height": 18,
+        "width": 19,
+        "x": 779.5,
+        "y": 7.5
+      },
+      "clearButtonRect": {
+        "height": 18,
+        "width": 19,
+        "x": 779.5,
+        "y": 7.5
+      },
+      "editingRect": {
+        "height": 30.5,
+        "width": 766.5,
+        "x": 30.5,
+        "y": 2
+      },
+      "editingRectWithClear": {
+        "height": 30.5,
+        "width": 739.5,
+        "x": 30.5,
+        "y": 2
+      },
+      "editingText": {
+        "height": 21,
+        "width": 48,
+        "x": 145,
+        "y": 6.5
+      },
+      "fieldInBar": {
+        "height": 34.5,
+        "width": 804,
+        "x": 8,
+        "y": 10
+      },
+      "fieldWithCancel": {
+        "height": 34.5,
+        "width": 740,
+        "x": 8,
+        "y": 10
+      },
+      "glyph": {
+        "height": 17.5,
+        "width": 19.5,
+        "x": 6,
+        "y": 8
+      },
+      "glyphWithContent": {
+        "height": 17.5,
+        "width": 19.5,
+        "x": 6,
+        "y": 8
+      },
+      "leftViewRect": {
+        "height": 17.5,
+        "width": 19.5,
+        "x": 6,
+        "y": 8
+      },
+      "longToken": {
+        "height": 23.5,
+        "width": 157,
+        "x": 32,
+        "y": 5.234375
+      },
+      "placeholderLabel": {
+        "height": 19.5,
+        "width": 51,
+        "x": 30.5,
+        "y": 7.5
+      },
+      "placeholderRect": {
+        "height": 19.5,
+        "width": 51,
+        "x": 30.5,
+        "y": 7.5
+      },
+      "textRect": {
+        "height": 30.5,
+        "width": 766.5,
+        "x": 30.5,
+        "y": 2
+      },
+      "token0": {
+        "height": 23.5,
+        "width": 68,
+        "x": 32,
+        "y": 5.234375
+      },
+      "token1": {
+        "height": 23.5,
+        "width": 39,
+        "x": 103,
+        "y": 5.234375
+      },
+      "tokenIcon": {
+        "height": 14.5,
+        "width": 16,
+        "x": 4,
+        "y": 4
+      },
+      "tokenLabel": {
+        "height": 19.5,
+        "width": 40,
+        "x": 24,
+        "y": 2
+      },
+      "tokenLayout0": {
+        "height": 19.5,
+        "width": 71,
+        "x": 30.5,
+        "y": 7.234375
+      },
+      "tokenLayout1": {
+        "height": 19.5,
+        "width": 43.5,
+        "x": 101.5,
+        "y": 7.234375
+      }
+    },
+    "small": {
+      "background": {
+        "height": 32.5,
+        "width": 804,
+        "x": 0,
+        "y": 0
+      },
+      "bar": {
+        "height": 52.5,
+        "width": 820,
+        "x": 0,
+        "y": 0
+      },
+      "cancelButton": {
+        "height": 30,
+        "width": 53,
+        "x": 759,
+        "y": 10
+      },
+      "cancelTitle": {
+        "height": 21,
+        "width": 53,
+        "x": 759,
+        "y": 14.5
+      },
+      "caret": {
+        "height": 20,
+        "width": 2,
+        "x": 182.5,
+        "y": 6.5
+      },
+      "clearButton": {
+        "height": 17,
+        "width": 18,
+        "x": 780.5,
+        "y": 7.5
+      },
+      "clearButtonEditing": {
+        "height": 17,
+        "width": 18,
+        "x": 780.5,
+        "y": 7.5
+      },
+      "clearButtonRect": {
+        "height": 17,
+        "width": 18,
+        "x": 780.5,
+        "y": 7.5
+      },
+      "editingRect": {
+        "height": 28.5,
+        "width": 768.5,
+        "x": 28.5,
+        "y": 2
+      },
+      "editingRectWithClear": {
+        "height": 28.5,
+        "width": 742.5,
+        "x": 28.5,
+        "y": 2
+      },
+      "editingText": {
+        "height": 19.5,
+        "width": 45,
+        "x": 138.5,
+        "y": 6.5
+      },
+      "fieldInBar": {
+        "height": 32.5,
+        "width": 804,
+        "x": 8,
+        "y": 10
+      },
+      "fieldWithCancel": {
+        "height": 32.5,
+        "width": 740,
+        "x": 8,
+        "y": 10
+      },
+      "glyph": {
+        "height": 16.5,
+        "width": 17.5,
+        "x": 6,
+        "y": 7.5
+      },
+      "glyphWithContent": {
+        "height": 16.5,
+        "width": 17.5,
+        "x": 6,
+        "y": 7.5
+      },
+      "leftViewRect": {
+        "height": 16.5,
+        "width": 17.5,
+        "x": 6,
+        "y": 7.5
+      },
+      "longToken": {
+        "height": 22,
+        "width": 157,
+        "x": 30,
+        "y": 5.5
+      },
+      "placeholderLabel": {
+        "height": 18,
+        "width": 48,
+        "x": 28.5,
+        "y": 7.5
+      },
+      "placeholderRect": {
+        "height": 18,
+        "width": 48,
+        "x": 28.5,
+        "y": 7.5
+      },
+      "textRect": {
+        "height": 28.5,
+        "width": 768.5,
+        "x": 28.5,
+        "y": 2
+      },
+      "token0": {
+        "height": 22,
+        "width": 65,
+        "x": 30,
+        "y": 5.5
+      },
+      "token1": {
+        "height": 22,
+        "width": 37.5,
+        "x": 98,
+        "y": 5.5
+      },
+      "tokenIcon": {
+        "height": 13.5,
+        "width": 15.5,
+        "x": 4,
+        "y": 4.5
+      },
+      "tokenLabel": {
+        "height": 18,
+        "width": 37.5,
+        "x": 23.5,
+        "y": 2
+      },
+      "tokenLayout0": {
+        "height": 18,
+        "width": 68,
+        "x": 28.5,
+        "y": 7.5
+      },
+      "tokenLayout1": {
+        "height": 18,
+        "width": 42,
+        "x": 96.5,
+        "y": 7.5
+      }
+    },
+    "xLarge": {
+      "background": {
+        "height": 39.5,
+        "width": 804,
+        "x": 0,
+        "y": 0
+      },
+      "bar": {
+        "height": 59.5,
+        "width": 820,
+        "x": 0,
+        "y": 0
+      },
+      "cancelButton": {
+        "height": 30,
+        "width": 53,
+        "x": 759,
+        "y": 14
+      },
+      "cancelTitle": {
+        "height": 21,
+        "width": 53,
+        "x": 759,
+        "y": 18.5
+      },
+      "caret": {
+        "height": 25,
+        "width": 2,
+        "x": 217.5,
+        "y": 7.5
+      },
+      "clearButton": {
+        "height": 22,
+        "width": 22,
+        "x": 776.5,
+        "y": 8.5
+      },
+      "clearButtonEditing": {
+        "height": 22,
+        "width": 22,
+        "x": 776.5,
+        "y": 8.5
+      },
+      "clearButtonRect": {
+        "height": 22,
+        "width": 22,
+        "x": 776.5,
+        "y": 8.5
+      },
+      "editingRect": {
+        "height": 35.5,
+        "width": 763.5,
+        "x": 33.5,
+        "y": 2
+      },
+      "editingRectWithClear": {
+        "height": 35.5,
+        "width": 733.5,
+        "x": 33.5,
+        "y": 2
+      },
+      "editingText": {
+        "height": 24.5,
+        "width": 55.5,
+        "x": 163,
+        "y": 7.5
+      },
+      "fieldInBar": {
+        "height": 39.5,
+        "width": 804,
+        "x": 8,
+        "y": 10
+      },
+      "fieldWithCancel": {
+        "height": 39.5,
+        "width": 740,
+        "x": 8,
+        "y": 10
+      },
+      "glyph": {
+        "height": 21.5,
+        "width": 22.5,
+        "x": 6,
+        "y": 8.5
+      },
+      "glyphWithContent": {
+        "height": 21.5,
+        "width": 22.5,
+        "x": 6,
+        "y": 8.5
+      },
+      "leftViewRect": {
+        "height": 21.5,
+        "width": 22.5,
+        "x": 6,
+        "y": 8.5
+      },
+      "longToken": {
+        "height": 27,
+        "width": 157,
+        "x": 35,
+        "y": 6.0908203125
+      },
+      "placeholderLabel": {
+        "height": 23,
+        "width": 59,
+        "x": 33.5,
+        "y": 8.5
+      },
+      "placeholderRect": {
+        "height": 23,
+        "width": 59,
+        "x": 33.5,
+        "y": 8.5
+      },
+      "textRect": {
+        "height": 35.5,
+        "width": 763.5,
+        "x": 33.5,
+        "y": 2
+      },
+      "token0": {
+        "height": 27,
+        "width": 78,
+        "x": 35,
+        "y": 6.0908203125
+      },
+      "token1": {
+        "height": 27,
+        "width": 44,
+        "x": 116,
+        "y": 6.0908203125
+      },
+      "tokenIcon": {
+        "height": 17.5,
+        "width": 19.5,
+        "x": 4,
+        "y": 4.5
+      },
+      "tokenLabel": {
+        "height": 23,
+        "width": 46.5,
+        "x": 27.5,
+        "y": 2
+      },
+      "tokenLayout0": {
+        "height": 23,
+        "width": 81,
+        "x": 33.5,
+        "y": 8.0908203125
+      },
+      "tokenLayout1": {
+        "height": 23,
+        "width": 48.5,
+        "x": 114.5,
+        "y": 8.0908203125
+      }
+    },
+    "xSmall": {
+      "background": {
+        "height": 31,
+        "width": 804,
+        "x": 0,
+        "y": 0
+      },
+      "bar": {
+        "height": 51,
+        "width": 820,
+        "x": 0,
+        "y": 0
+      },
+      "cancelButton": {
+        "height": 30,
+        "width": 53,
+        "x": 759,
+        "y": 10
+      },
+      "cancelTitle": {
+        "height": 21,
+        "width": 53,
+        "x": 759,
+        "y": 14.5
+      },
+      "caret": {
+        "height": 18.5,
+        "width": 2,
+        "x": 174,
+        "y": 6
+      },
+      "clearButton": {
+        "height": 16,
+        "width": 16,
+        "x": 782.5,
+        "y": 7.5
+      },
+      "clearButtonEditing": {
+        "height": 16,
+        "width": 16,
+        "x": 782.5,
+        "y": 7.5
+      },
+      "clearButtonRect": {
+        "height": 16,
+        "width": 16,
+        "x": 782.5,
+        "y": 7.5
+      },
+      "editingRect": {
+        "height": 27,
+        "width": 769.5,
+        "x": 27.5,
+        "y": 2
+      },
+      "editingRectWithClear": {
+        "height": 27,
+        "width": 745.5,
+        "x": 27.5,
+        "y": 2
+      },
+      "editingText": {
+        "height": 18.5,
+        "width": 42.5,
+        "x": 132.5,
+        "y": 6
+      },
+      "fieldInBar": {
+        "height": 31,
+        "width": 804,
+        "x": 8,
+        "y": 10
+      },
+      "fieldWithCancel": {
+        "height": 31,
+        "width": 740,
+        "x": 8,
+        "y": 10
+      },
+      "glyph": {
+        "height": 15.5,
+        "width": 16.5,
+        "x": 6,
+        "y": 7.5
+      },
+      "glyphWithContent": {
+        "height": 15.5,
+        "width": 16.5,
+        "x": 6,
+        "y": 7.5
+      },
+      "leftViewRect": {
+        "height": 15.5,
+        "width": 16.5,
+        "x": 6,
+        "y": 7.5
+      },
+      "longToken": {
+        "height": 21,
+        "width": 157,
+        "x": 29,
+        "y": 5
+      },
+      "placeholderLabel": {
+        "height": 17,
+        "width": 45,
+        "x": 27.5,
+        "y": 7
+      },
+      "placeholderRect": {
+        "height": 17,
+        "width": 45,
+        "x": 27.5,
+        "y": 7
+      },
+      "textRect": {
+        "height": 27,
+        "width": 769.5,
+        "x": 27.5,
+        "y": 2
+      },
+      "token0": {
+        "height": 21,
+        "width": 62,
+        "x": 29,
+        "y": 5
+      },
+      "token1": {
+        "height": 21,
+        "width": 35.5,
+        "x": 94,
+        "y": 5
+      },
+      "tokenIcon": {
+        "height": 13,
+        "width": 14.5,
+        "x": 4,
+        "y": 4
+      },
+      "tokenLabel": {
+        "height": 17,
+        "width": 35.5,
+        "x": 22.5,
+        "y": 2
+      },
+      "tokenLayout0": {
+        "height": 17,
+        "width": 65,
+        "x": 27.5,
+        "y": 7
+      },
+      "tokenLayout1": {
+        "height": 17,
+        "width": 40,
+        "x": 92.5,
+        "y": 7
+      }
+    },
+    "xxLarge": {
+      "background": {
+        "height": 42.5,
+        "width": 804,
+        "x": 0,
+        "y": 0
+      },
+      "bar": {
+        "height": 62.5,
+        "width": 820,
+        "x": 0,
+        "y": 0
+      },
+      "cancelButton": {
+        "height": 30,
+        "width": 53,
+        "x": 759,
+        "y": 15
+      },
+      "cancelTitle": {
+        "height": 21,
+        "width": 53,
+        "x": 759,
+        "y": 19.5
+      },
+      "caret": {
+        "height": 27,
+        "width": 2,
+        "x": 234,
+        "y": 7.5
+      },
+      "clearButton": {
+        "height": 24,
+        "width": 25,
+        "x": 773.5,
+        "y": 8.5
+      },
+      "clearButtonEditing": {
+        "height": 24,
+        "width": 25,
+        "x": 773.5,
+        "y": 8.5
+      },
+      "clearButtonRect": {
+        "height": 24,
+        "width": 25,
+        "x": 773.5,
+        "y": 8.5
+      },
+      "editingRect": {
+        "height": 38.5,
+        "width": 760.5,
+        "x": 36.5,
+        "y": 2
+      },
+      "editingRectWithClear": {
+        "height": 38.5,
+        "width": 727.5,
+        "x": 36.5,
+        "y": 2
+      },
+      "editingText": {
+        "height": 27,
+        "width": 60,
+        "x": 175,
+        "y": 7.5
+      },
+      "fieldInBar": {
+        "height": 42.5,
+        "width": 804,
+        "x": 8,
+        "y": 10
+      },
+      "fieldWithCancel": {
+        "height": 42.5,
+        "width": 740,
+        "x": 8,
+        "y": 10
+      },
+      "glyph": {
+        "height": 23.5,
+        "width": 25.5,
+        "x": 6,
+        "y": 9
+      },
+      "glyphWithContent": {
+        "height": 23.5,
+        "width": 25.5,
+        "x": 6,
+        "y": 9
+      },
+      "leftViewRect": {
+        "height": 23.5,
+        "width": 25.5,
+        "x": 6,
+        "y": 9
+      },
+      "longToken": {
+        "height": 29.5,
+        "width": 157,
+        "x": 38,
+        "y": 6.5
+      },
+      "placeholderLabel": {
+        "height": 25.5,
+        "width": 64,
+        "x": 36.5,
+        "y": 8.5
+      },
+      "placeholderRect": {
+        "height": 25.5,
+        "width": 64,
+        "x": 36.5,
+        "y": 8.5
+      },
+      "textRect": {
+        "height": 38.5,
+        "width": 760.5,
+        "x": 36.5,
+        "y": 2
+      },
+      "token0": {
+        "height": 29.5,
+        "width": 84,
+        "x": 38,
+        "y": 6.5
+      },
+      "token1": {
+        "height": 29.5,
+        "width": 47,
+        "x": 125,
+        "y": 6.5
+      },
+      "tokenIcon": {
+        "height": 19.5,
+        "width": 21.5,
+        "x": 4,
+        "y": 4.5
+      },
+      "tokenLabel": {
+        "height": 25.5,
+        "width": 50.5,
+        "x": 29.5,
+        "y": 2
+      },
+      "tokenLayout0": {
+        "height": 25.5,
+        "width": 87,
+        "x": 36.5,
+        "y": 8.5
+      },
+      "tokenLayout1": {
+        "height": 25.5,
+        "width": 51.5,
+        "x": 123.5,
+        "y": 8.5
+      }
+    },
+    "xxxLarge": {
+      "background": {
+        "height": 47.5,
+        "width": 804,
+        "x": 0,
+        "y": 0
+      },
+      "bar": {
+        "height": 67.5,
+        "width": 820,
+        "x": 0,
+        "y": 0
+      },
+      "cancelButton": {
+        "height": 30,
+        "width": 53,
+        "x": 759,
+        "y": 18
+      },
+      "cancelTitle": {
+        "height": 21,
+        "width": 53,
+        "x": 759,
+        "y": 22.5
+      },
+      "caret": {
+        "height": 29.5,
+        "width": 2,
+        "x": 250,
+        "y": 9
+      },
+      "clearButton": {
+        "height": 26,
+        "width": 27,
+        "x": 771.5,
+        "y": 10.5
+      },
+      "clearButtonEditing": {
+        "height": 26,
+        "width": 27,
+        "x": 771.5,
+        "y": 10.5
+      },
+      "clearButtonRect": {
+        "height": 26,
+        "width": 27,
+        "x": 771.5,
+        "y": 10.5
+      },
+      "editingRect": {
+        "height": 43.5,
+        "width": 759,
+        "x": 38,
+        "y": 2
+      },
+      "editingRectWithClear": {
+        "height": 43.5,
+        "width": 724,
+        "x": 38,
+        "y": 2
+      },
+      "editingText": {
+        "height": 29,
+        "width": 65,
+        "x": 186,
+        "y": 9
+      },
+      "fieldInBar": {
+        "height": 47.5,
+        "width": 804,
+        "x": 8,
+        "y": 10
+      },
+      "fieldWithCancel": {
+        "height": 47.5,
+        "width": 740,
+        "x": 8,
+        "y": 10
+      },
+      "glyph": {
+        "height": 25.5,
+        "width": 27,
+        "x": 6,
+        "y": 10.5
+      },
+      "glyphWithContent": {
+        "height": 25.5,
+        "width": 27,
+        "x": 6,
+        "y": 10.5
+      },
+      "leftViewRect": {
+        "height": 25.5,
+        "width": 27,
+        "x": 6,
+        "y": 10.5
+      },
+      "longToken": {
+        "height": 31.5,
+        "width": 157,
+        "x": 39.5,
+        "y": 8
+      },
+      "placeholderLabel": {
+        "height": 27.5,
+        "width": 69.5,
+        "x": 38,
+        "y": 10
+      },
+      "placeholderRect": {
+        "height": 27.5,
+        "width": 69.5,
+        "x": 38,
+        "y": 10
+      },
+      "textRect": {
+        "height": 43.5,
+        "width": 759,
+        "x": 38,
+        "y": 2
+      },
+      "token0": {
+        "height": 31.5,
+        "width": 90,
+        "x": 39.5,
+        "y": 8
+      },
+      "token1": {
+        "height": 31.5,
+        "width": 50.5,
+        "x": 132.5,
+        "y": 8
+      },
+      "tokenIcon": {
+        "height": 21,
+        "width": 23,
+        "x": 4,
+        "y": 5
+      },
+      "tokenLabel": {
+        "height": 27.5,
+        "width": 55,
+        "x": 31,
+        "y": 2
+      },
+      "tokenLayout0": {
+        "height": 27.5,
+        "width": 93,
+        "x": 38,
+        "y": 10
+      },
+      "tokenLayout1": {
+        "height": 27.5,
+        "width": 55,
+        "x": 131,
+        "y": 10
+      }
+    }
+  },
+  "sampledOn": {
+    "date": "2026-12-23",
+    "device": "iPad (10th generation)",
+    "modelIdentifier": "iPad13,18",
+    "osVersion": "17.5",
+    "scale": 2
+  }
+}

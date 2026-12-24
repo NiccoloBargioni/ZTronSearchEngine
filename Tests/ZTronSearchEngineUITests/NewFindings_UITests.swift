@@ -408,9 +408,9 @@ final class NewFindings_UITests: XCTestCase {
     /// an accessibility element, as the reference's; whether the trees then match is a device
     /// question. The decision is pinned here.
     func test_D66_theGlyphIsHiddenNotRemovedAtTheAccessibilitySizesWithContent() {
-        XCTAssertTrue(Field.glyphIsVisible(showsGlyphWithContent: true, hasContent: true))
-        XCTAssertTrue(Field.glyphIsVisible(showsGlyphWithContent: false, hasContent: false))
-        XCTAssertFalse(Field.glyphIsVisible(showsGlyphWithContent: false, hasContent: true))
+        XCTAssertTrue(Field.glyphIsVisible(showsGlyphWithContent: true, hasContent: true, isEditing: false))
+        XCTAssertTrue(Field.glyphIsVisible(showsGlyphWithContent: false, hasContent: false, isEditing: false))
+        XCTAssertFalse(Field.glyphIsVisible(showsGlyphWithContent: false, hasContent: true, isEditing: false))
         let ax5 = ZTronSearchFieldMetrics.metrics(forMajorVersion: 18, contentSize: .accessibility5)
         XCTAssertFalse(ax5.showsGlyphWithContent, "the sample: UIKit hides the glyph at AX5 once there is content")
         XCTAssertTrue(ZTronSearchFieldMetrics.metrics(forMajorVersion: 18, contentSize: .large).showsGlyphWithContent)
