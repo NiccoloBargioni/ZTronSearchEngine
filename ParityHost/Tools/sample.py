@@ -8,7 +8,13 @@ measures a real UISearchTextField inside a real UISearchBar. It then merges what
 into one file per iOS major version, in the schema Scripts/generate_ui_assets.py reads.
 
 Usage: Tools/sample.sh [--os 17.5,18.6,26.5,27.0] [--device "iPhone 15"] [--skip-build]
-                       [--keep-booted]
+                       [--keep-booted] [--metrics-only] [--resume]
+
+With --metrics-only it samples the metrics of the twelve content sizes and nothing else, and
+writes them to ParityHost/Samples/ios-<major>@<scale>x.json: the lengths UIKit uses on a
+screen of another scale than the one the full sample was taken on (the colors, the behavior
+and the design of a major do not depend on the screen). For a 2x screen:
+    Tools/sample.sh --os 17.5,18.6 --device "iPhone SE (3rd generation)" --metrics-only
 
 After sampling, regenerate the product's assets:  python3 Scripts/generate_ui_assets.py
 """
@@ -37,8 +43,22 @@ APPEARANCES = [("light", "light"), ("dark", "dark"), ("increased-contrast", "lig
 CATALOG_COLORS = ["searchFieldFill", "tokenFill", "tokenText", "tokenSelectedFill", "tokenSelectedText", "placeholderText", "clearGlyph"]
 
 
-def run_sampler(udid, xctestrun, work, test, output):
-    """Runs one sampler test of the UI test bundle; returns the JSON it wrote, or None."""
+def run_sampler(udid, xctestrun, work, test, output, attempts=3):
+    """Runs one sampler test of the UI test bundle; returns the JSON it wrote, or None.
+
+    On a loaded machine a run now and then never reaches the host app ("The test runner hung
+    before establishing connection"): a run that wrote nothing is tried again, `attempts`
+    times in all."""
+    for attempt in range(attempts):
+        sample = run_sampler_once(udid, xctestrun, work, test, output)
+        if sample is not None:
+            return sample
+        if attempt + 1 < attempts:
+            matrix.log(f"the sampler wrote nothing ({output.name}, attempt {attempt + 1} of {attempts}); trying again")
+    return None
+
+
+def run_sampler_once(udid, xctestrun, work, test, output):
     work.mkdir(parents=True, exist_ok=True)
     if output.exists():
         output.unlink()
@@ -70,11 +90,24 @@ def sample_version(version, runtime, types, options, xctestrun):
         if not options.keep_booted:
             matrix.simctl("shutdown", udid, check=False)
         sys.exit(message)
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(parents=True)
+    if not options.resume:
+        shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True, exist_ok=True)
 
     by_size = {}
     for name, simctl_name in CONTENT_SIZES:
+        kept = work / f"light-{name}.json"
+        if options.resume and kept.exists():
+            try:
+                by_size[name] = json.loads(kept.read_text())
+            except ValueError:
+                pass
+            else:
+                matrix.log(f"iOS {version}: kept content size {name} of the stopped run: field height {by_size[name]['metrics'].get('fieldHeight')}")
+                continue
+        # A long run can find its simulator shut down under it (2026-12-23, the 18.6 iPad after
+        # eight content sizes, on a Mac shared with other simulators): boot it again.
+        matrix.boot(udid)
         matrix.configure(udid, "light", "L")
         matrix.simctl("ui", udid, "content_size", simctl_name)
         sample = run_sampler(udid, xctestrun, work, "testSampleAppearance", work / f"light-{name}.json")
@@ -82,6 +115,12 @@ def sample_version(version, runtime, types, options, xctestrun):
             fail(f"iOS {version}: the sampler wrote nothing at content size {name}, see {work}/light-{name}.log")
         by_size[name] = sample
         matrix.log(f"iOS {version}: sampled content size {name}: field height {sample['metrics'].get('fieldHeight')}")
+
+    if options.metrics_only:
+        if not options.keep_booted:
+            matrix.simctl("shutdown", udid, check=False)
+        write_metrics_only(version, device, by_size)
+        return
 
     by_appearance = {"light": by_size["large"]}
     for appearance, key in APPEARANCES[1:]:
@@ -173,12 +212,49 @@ def sample_version(version, runtime, types, options, xctestrun):
         matrix.log(f"iOS {version}: note: {note}")
 
 
+def write_metrics_only(version, device, by_size):
+    """Writes Samples/ios-<major>@<scale>x.json: the metrics of every content size on a screen
+    of the device's scale, with the rectangles they were read from."""
+    base = by_size["large"]
+    scale = base["scale"]
+    if scale != int(scale):
+        sys.exit(f"iOS {version}: the screen's scale is {scale}, not a whole number")
+    # A resumed run keeps files of an earlier one: they must be of the same screen and system.
+    for name, sample in by_size.items():
+        for key in ("osVersion", "modelIdentifier", "scale"):
+            if sample[key] != base[key]:
+                sys.exit(f"iOS {version}: content size {name} was sampled with {key} {sample[key]}, the large size with {base[key]}")
+    notes = []
+    for sample in by_size.values():
+        for note in sample.get("notes", []):
+            if note not in notes:
+                notes.append(note)
+    merged = {
+        "majorVersion": int(version.split(".")[0]),
+        "sampledOn": {
+            "osVersion": base["osVersion"], "device": device, "modelIdentifier": base["modelIdentifier"],
+            "scale": scale, "date": datetime.date.today().isoformat(),
+        },
+        "metricsByContentSize": {name: by_size[name]["metrics"] for name, _ in CONTENT_SIZES},
+        "rectsByContentSize": {name: by_size[name]["rects"] for name, _ in CONTENT_SIZES},
+        "notes": notes,
+    }
+    path = matrix.HOST / "Samples" / f"ios-{merged['majorVersion']}@{int(scale)}x.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(merged, indent=2, sort_keys=True) + "\n")
+    matrix.log(f"iOS {version}: wrote {path}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--os", default="17.5,18.6,26.5,27.0", help="iOS versions (major.minor), one per major version")
     parser.add_argument("--device", default="iPhone 15")
     parser.add_argument("--skip-build", action="store_true")
     parser.add_argument("--keep-booted", action="store_true")
+    parser.add_argument("--resume", action="store_true",
+                        help="keep the content sizes a stopped run of the same --os and --device already sampled")
+    parser.add_argument("--metrics-only", action="store_true",
+                        help="sample the content sizes' metrics alone, into Samples/ios-<major>@<scale>x.json")
     options = parser.parse_args()
 
     installed = matrix.runtimes()

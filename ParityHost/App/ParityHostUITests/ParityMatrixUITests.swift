@@ -19,9 +19,19 @@ final class ParityMatrixUITests: XCTestCase {
     /// of its home screen that XCUITest trips over. `Tools/run-matrix.sh` runs this once per
     /// simulator before the matrix so that the announcement is over by then. The first key is
     /// expected to fail the first time, and only then.
+    ///
+    /// The key must be typed in the boot the cells run in (a simulator that saw a hardware
+    /// keyboard last boots with the on-screen keyboard put away). Where a test run's end takes
+    /// the simulator down (the 18.6 and 27.0 simulators on 2026-12-24), the matrix's own run
+    /// starts with the same key instead: `ZTRON_PARITY_PREPARE_KEYBOARD=1`.
     @MainActor
     func testPrepareHardwareKeyboard() {
         continueAfterFailure = true
+        prepareHardwareKeyboard()
+    }
+
+    @MainActor
+    private func prepareHardwareKeyboard() {
         let app = XCUIApplication()
         app.launch()
         let options = XCTExpectedFailure.Options()
@@ -48,6 +58,7 @@ final class ParityMatrixUITests: XCTestCase {
         // on-screen keyboard away.
         let inputs: [ParityInput] = list("ZTRON_PARITY_INPUTS", default: [.software, .hardware])
         let scripts: [ParityScript] = list("ZTRON_PARITY_SCRIPTS", default: ParityScript.allCases)
+        if environment["ZTRON_PARITY_PREPARE_KEYBOARD"] == "1" { prepareHardwareKeyboard() }
         let resultsDirectory = URL(fileURLWithPath: results)
         var failed: [String] = []
         var ran = 0

@@ -107,11 +107,21 @@ public struct PixelRect: Codable, Hashable, Sendable {
     }
 
     /// The pixels a rectangle in points touches at a scale, grown by `margin` pixels.
+    ///
+    /// An edge a rounding error away from a whole pixel is on that pixel. The clone's slot
+    /// stands a whole number of pixels below the reference's, a sum of thirds of a point at
+    /// 3x, and its top came out as 504.99999999999994 px at XS on the 17.5 iPhone 15: rounded
+    /// down, a snapshot one row taller than the reference's (94 px against 93) that no cell
+    /// could pass.
     public init(_ rect: CGRect, scale: CGFloat, margin: Int = 0) {
-        let x0 = Int((rect.minX * scale).rounded(.down)) - margin
-        let y0 = Int((rect.minY * scale).rounded(.down)) - margin
-        let x1 = Int((rect.maxX * scale).rounded(.up)) + margin
-        let y1 = Int((rect.maxY * scale).rounded(.up)) + margin
+        func whole(_ value: CGFloat, _ rule: FloatingPointRoundingRule) -> Int {
+            let nearest = value.rounded()
+            return Int(abs(value - nearest) < 1e-6 ? nearest : value.rounded(rule))
+        }
+        let x0 = whole(rect.minX * scale, .down) - margin
+        let y0 = whole(rect.minY * scale, .down) - margin
+        let x1 = whole(rect.maxX * scale, .up) + margin
+        let y1 = whole(rect.maxY * scale, .up) + margin
         self.init(x: x0, y: y0, width: max(0, x1 - x0), height: max(0, y1 - y0))
     }
 

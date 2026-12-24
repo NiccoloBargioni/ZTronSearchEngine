@@ -133,6 +133,10 @@ public struct FieldGeometry: Codable, Sendable {
     public var isRightToLeft: Bool
     /// The accessibility identifier of the view that holds the field.
     public var containerIdentifier: String
+    /// What reached the app lately (`ParityWindow.inputTrace`), for a key that went nowhere.
+    public var inputTrace: [String]? = nil
+    /// How many key presses the app's window has seen (`ParityWindow.keyPressCount`).
+    public var keyPresses: Int? = nil
 }
 
 public struct ParityResponse: Codable, Sendable {

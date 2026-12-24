@@ -13,7 +13,7 @@ import UIKit
 /// callback and a `tokensChanged` entry is logged at the first callback that sees a change.
 @MainActor
 public final class ReferenceField: NSObject, UITextFieldDelegate, UISearchBarDelegate {
-    public let searchBar = UISearchBar()
+    public let searchBar: UISearchBar = ReferenceSearchBar()
     public var textField: UISearchTextField { searchBar.searchTextField }
     public private(set) var setup: FieldSetup
 
@@ -59,6 +59,11 @@ public final class ReferenceField: NSObject, UITextFieldDelegate, UISearchBarDel
         field.delegate = self
         field.addTarget(self, action: #selector(editingChanged), for: .editingChanged)
         field.addTarget(self, action: #selector(editingDidEndOnExit), for: .editingDidEndOnExit)
+    }
+
+    /// Hides the bar's background view (see `ReferenceSearchBar`).
+    public func hideBarBackground() {
+        (searchBar as? ReferenceSearchBar)?.hideBackground()
     }
 
     static func token(_ spec: ParityTokenSpec) -> UISearchToken {
@@ -252,5 +257,40 @@ public final class ReferenceField: NSObject, UITextFieldDelegate, UISearchBarDel
         noteTokens()
         searchBar.resignFirstResponder()
         onCancel()
+    }
+}
+
+/// The reference's search bar, without its background view.
+///
+/// `backgroundImage = UIImage()` keeps the background from drawing, but the bar still holds it,
+/// an image view as wide as the bar, and the accessibility runtime lists it as an unlabelled
+/// `Image` in front of the field: a node of the bar, not of the field, which the clone (a field
+/// without a bar) has no counterpart of, and which made every cell fail the accessibility
+/// comparator once unlabelled leaves were compared (D146). Hidden, it leaves the tree and still
+/// draws nothing. The bar builds the view when it first lays out and on iOS 18 shows it again
+/// in later layout passes, so it is hidden after every one.
+final class ReferenceSearchBar: UISearchBar {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        hideBackground()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        hideBackground()
+    }
+
+    func hideBackground() {
+        let field = searchTextField
+        func visit(_ view: UIView) {
+            for subview in view.subviews where subview !== field {
+                if subview is UIImageView, NSStringFromClass(type(of: subview)).contains("Background") {
+                    if !subview.isHidden { subview.isHidden = true }
+                } else {
+                    visit(subview)
+                }
+            }
+        }
+        visit(self)
     }
 }

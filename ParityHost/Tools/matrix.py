@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 
 HOST = pathlib.Path(__file__).resolve().parent.parent
 PROJECT = HOST / "App" / "ParityHost.xcodeproj"
@@ -62,7 +63,9 @@ def run(arguments, check=True, capture=True, env=None, timeout=None):
     return subprocess.run(arguments, check=check, capture_output=capture, text=True, env=env, timeout=timeout)
 
 
-def simctl(*arguments, check=True, timeout=180):
+def simctl(*arguments, check=True, timeout=600):
+    # On a loaded machine the simulator service takes minutes to answer even a listing
+    # (4 min 36 s for `list devices booted` on 2026-12-23, load above 600).
     return run(["xcrun", "simctl", *arguments], check=check, timeout=timeout)
 
 
@@ -97,12 +100,48 @@ def simulator(version, device, runtime, types):
     return simctl("create", name, types[device], runtime["identifier"]).stdout.strip()
 
 
-def boot(udid):
-    state = json.loads(simctl("list", "devices", "-j").stdout)
-    booted = any(entry["udid"] == udid and entry["state"] == "Booted" for entries in state["devices"].values() for entry in entries)
-    if not booted:
-        simctl("boot", udid, check=False)
-    simctl("bootstatus", udid, "-b", timeout=600)
+def device_state(udid):
+    listed = json.loads(simctl("list", "devices", "-j").stdout)
+    for entries in listed["devices"].values():
+        for entry in entries:
+            if entry["udid"] == udid:
+                return entry["state"]
+    return None
+
+
+def settled_state(udid, wait=120, read=device_state, sleep=time.sleep):
+    """The simulator's state once it is neither starting nor shutting down ("Booted" or
+    "Shutdown"), or what it still is after `wait` seconds."""
+    waited = 0
+    while True:
+        state = read(udid)
+        if state in ("Booted", "Shutdown") or waited >= wait:
+            return state
+        sleep(2)
+        waited += 2
+
+
+def boot(udid, attempts=3, wait=300):
+    """Boots a simulator and waits until it is ready.
+
+    A boot can hang with the system app never coming up ("Waiting on System App" for a quarter
+    of an hour on a loaded Mac, 2026-12-23, SpringBoard blocked in its launch): one that is not
+    ready after `wait` seconds is shut down and booted again, `attempts` times in all."""
+    for attempt in range(attempts):
+        # A simulator that is shutting down can be neither booted nor asked anything.
+        if settled_state(udid) != "Booted":
+            simctl("boot", udid, check=False)
+        try:
+            simctl("bootstatus", udid, "-b", timeout=wait)
+            return
+        except subprocess.TimeoutExpired:
+            log(f"simulator {udid} was not ready after {wait} s (attempt {attempt + 1} of {attempts}); shutting it down")
+            simctl("shutdown", udid, check=False)
+    sys.exit(
+        f"simulator {udid} did not boot in {attempts} attempts. If `xcrun simctl bootstatus {udid}` stays at "
+        "\"Waiting on System App\" and ~/Library/Logs/DiagnosticReports fills with containermanagerd reports, the "
+        f"device's data is damaged (its container database does not open): `xcrun simctl erase {udid}` and run again."
+    )
 
 
 def configure(udid, appearance, size):
@@ -112,6 +151,14 @@ def configure(udid, appearance, size):
     simctl("ui", udid, "appearance", "dark" if dark else "light")
     simctl("ui", udid, "increase_contrast", "enabled" if contrast else "disabled")
     simctl("ui", udid, "content_size", SIMCTL_SIZE[size])
+    # The scripts type Latin text under every interface language. With no keyboard list of
+    # its own a simulator gives an app the keyboard of the app's language and no other, so
+    # under the Arabic interface of the right-to-left column the on-screen keyboard had no
+    # Latin key and every typing script was not runnable. The device gets the US keyboard
+    # first and the Arabic one after it: what a user of an Arabic interface who types a Latin
+    # query has. (A launch argument does not reach the keyboard; the device's preference does.)
+    simctl("spawn", udid, "defaults", "write", "-g", "AppleKeyboards", "-array", "en_US@sw=QWERTY;hw=Automatic", "ar@sw=Arabic;hw=Automatic")
+    simctl("spawn", udid, "defaults", "write", "-g", "AppleKeyboardsExpanded", "-int", "1")
     # Reduce Transparency and Bold Text have no simctl switch: they are accessibility
     # preferences of the simulated device, read by every process when it starts.
     def preference(key, enabled):
@@ -163,12 +210,26 @@ def cell_paths(results, version, device, appearance, size, options):
 def written_since(path, moment):
     """Whether a result file was written by a run that started at `moment` or later."""
     try:
-        date = datetime.datetime.fromisoformat(json.loads(path.read_text()).get("date", ""))
+        text = json.loads(path.read_text()).get("date", "")
+        # The host writes "2026-11-22T02:58:14Z" (ISO8601DateFormatter); before Python 3.11
+        # `fromisoformat` refuses the "Z", and every result a run had compared before it was
+        # cut short was then overwritten as not runnable.
+        if isinstance(text, str) and text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        date = datetime.datetime.fromisoformat(text)
     except (OSError, ValueError, TypeError, AttributeError):
         return False
     if date.tzinfo is None:
         date = date.replace(tzinfo=datetime.timezone.utc)
     return date >= moment
+
+
+LAUNCH_ATTEMPTS = 3
+
+
+def runner_was_refused(log_text):
+    """Whether an xcodebuild log shows a test runner that was never launched: no test ran."""
+    return "Failed to install or launch the test runner" in log_text and "ZTRON_PARITY:" not in log_text
 
 
 def write_not_runnable(results, version, device, appearance, size, options, reason, keep_from=None):
@@ -205,17 +266,31 @@ def run_device(version, device, runtime, types, options, results, scratch, xctes
                 write_not_runnable(results, version, device, appearance, size, options, reason)
         return
     work = scratch / f"{version}-{slug(device)}"
-    if "hardware" in options.inputs:
-        # The first hardware key on a simulator raises a system alert that fails the test that
-        # typed it. Get it over with before the cells that count.
-        work.mkdir(parents=True, exist_ok=True)
-        with open(work / "prepare-hardware-keyboard.log", "w") as output:
-            subprocess.run(
-                ["xcodebuild", "test-without-building", "-xctestrun", str(xctestrun), "-destination", f"id={udid}",
-                 "-only-testing:ParityHostUITests/ParityMatrixUITests/testPrepareHardwareKeyboard",
-                 "-derivedDataPath", str(work / "derived"), "-collect-test-diagnostics", "never"],
-                stdout=output, stderr=subprocess.STDOUT,
-            )
+    # The first hardware key on a simulator raises a system alert that fails the test that
+    # typed it. Get it over with before the cells that count. A run of on-screen cells alone
+    # needs the key as well: a simulator that saw a hardware keyboard last (any earlier run
+    # with hardware cells; `HardwareKeyboardLastSeen` in its keyboard preferences) boots
+    # with the on-screen keyboard put away, below the screen, and typing a hardware key is
+    # what brings it back for the cells after it (2026-12-23, 17.5 iPhone 15: a fresh boot
+    # and `--inputs software` found every key 291 pt below its place and typed nothing).
+    work.mkdir(parents=True, exist_ok=True)
+    with open(work / "prepare-hardware-keyboard.log", "w") as output:
+        subprocess.run(
+            ["xcodebuild", "test-without-building", "-xctestrun", str(xctestrun), "-destination", f"id={udid}",
+             "-only-testing:ParityHostUITests/ParityMatrixUITests/testPrepareHardwareKeyboard",
+             "-derivedDataPath", str(work / "derived"), "-collect-test-diagnostics", "never"],
+            stdout=output, stderr=subprocess.STDOUT,
+        )
+    # On some runtimes the end of a test run takes the simulator down: its `backboardd` traps
+    # in SimFramebuffer as xcodebuild leaves and the device is "Shutting Down" within the
+    # second (the 18.6 and 27.0 simulators on 2026-12-24, where `simctl ui … appearance` then
+    # failed with 149 and every cell was not runnable; the 17.5 ones stay up). The key typed
+    # above is lost with that boot, so each configuration then boots the simulator again and
+    # its own run starts with the key.
+    time.sleep(5)
+    goes_down = settled_state(udid) != "Booted"
+    if goes_down:
+        log(f"{label}: the simulator went down when the test run ended; every configuration boots it again and types the hardware key in its own run")
     for appearance in options.appearances:
         for size in options.sizes:
             started = datetime.datetime.now()
@@ -226,6 +301,8 @@ def run_device(version, device, runtime, types, options, results, scratch, xctes
             for path in cell_paths(results, version, device, appearance, size, options):
                 path.unlink(missing_ok=True)
             try:
+                if goes_down:
+                    boot(udid)
                 configure(udid, appearance, size)
             except subprocess.SubprocessError as error:
                 write_not_runnable(results, version, device, appearance, size, options, f"the simulator refused the configuration: {error}")
@@ -246,27 +323,40 @@ def run_device(version, device, runtime, types, options, results, scratch, xctes
                 "TEST_RUNNER_ZTRON_PARITY_INPUTS": ",".join(options.inputs),
                 "TEST_RUNNER_ZTRON_PARITY_SCRIPTS": ",".join(options.scripts),
             })
+            if goes_down:
+                environment["TEST_RUNNER_ZTRON_PARITY_PREPARE_KEYBOARD"] = "1"
             if options.snapshots == "all":
                 environment["TEST_RUNNER_ZTRON_PARITY_SNAPSHOTS"] = "all"
             if options.record_reference:
                 environment["TEST_RUNNER_ZTRON_PARITY_REFERENCE_SNAPSHOTS"] = str(HOST / "ReferenceSnapshots")
-            with open(run_directory / "xcodebuild.log", "w") as output:
-                process = subprocess.Popen(
-                    ["xcodebuild", "test-without-building", "-xctestrun", str(xctestrun), "-destination", f"id={udid}",
-                     "-only-testing:ParityHostUITests/ParityMatrixUITests/testMatrix", "-resultBundlePath", str(run_directory / "result.xcresult"),
-                     "-derivedDataPath", str(work / "derived"),
-                     # A failing cell is a result, not a crash: no diagnostics to gather.
-                     "-collect-test-diagnostics", "never"],
-                    stdout=output, stderr=subprocess.STDOUT, env=environment,
-                )
-                try:
-                    process.wait(timeout=options.timeout * 60)
-                except subprocess.TimeoutExpired:
-                    # Now and then the app stops reporting itself idle and XCUITest waits a
-                    # minute before every event. What was compared until then is kept.
-                    process.terminate()
-                    process.wait()
-                result = process
+            # On a loaded machine the test runner is sometimes refused at launch ("Busy": it is
+            # still being installed) and no test code runs. Nothing was compared, so the
+            # configuration is run again, `LAUNCH_ATTEMPTS` times in all.
+            for attempt in range(LAUNCH_ATTEMPTS):
+                if attempt:
+                    shutil.rmtree(run_directory, ignore_errors=True)
+                    run_directory.mkdir(parents=True)
+                    boot(udid)
+                with open(run_directory / "xcodebuild.log", "w") as output:
+                    process = subprocess.Popen(
+                        ["xcodebuild", "test-without-building", "-xctestrun", str(xctestrun), "-destination", f"id={udid}",
+                         "-only-testing:ParityHostUITests/ParityMatrixUITests/testMatrix", "-resultBundlePath", str(run_directory / "result.xcresult"),
+                         "-derivedDataPath", str(work / "derived"),
+                         # A failing cell is a result, not a crash: no diagnostics to gather.
+                         "-collect-test-diagnostics", "never"],
+                        stdout=output, stderr=subprocess.STDOUT, env=environment,
+                    )
+                    try:
+                        process.wait(timeout=options.timeout * 60)
+                    except subprocess.TimeoutExpired:
+                        # Now and then the app stops reporting itself idle and XCUITest waits a
+                        # minute before every event. What was compared until then is kept.
+                        process.terminate()
+                        process.wait()
+                    result = process
+                if not runner_was_refused((run_directory / "xcodebuild.log").read_text(errors="replace")):
+                    break
+                log(f"{configuration}: the test runner was not launched (attempt {attempt + 1} of {LAUNCH_ATTEMPTS})")
             seconds = (datetime.datetime.now() - started).total_seconds()
             summary = "no cell ran"
             for line in (run_directory / "xcodebuild.log").read_text(errors="replace").splitlines():

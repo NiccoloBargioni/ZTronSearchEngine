@@ -71,8 +71,24 @@ final class ParityRemote {
         timed { app.typeKey(key, modifierFlags: []) }
     }
 
+    /// The same key, sent as typed text: XCUITest turns it into the HID usage of the key
+    /// (`typeKey` with the delete key's name delivers nothing to an iOS simulator).
+    private func typeKeyAsText(_ key: String) {
+        timed { app.typeText(key) }
+    }
+
     /// Whether `absorbHardwareKeyboardAnnouncement` has run for this app process.
     private(set) var hardwareKeyboardAnnounced = false
+
+    /// `ZTRON_PARITY_KEY_DELAY` (seconds, none by default): a wait before the first hardware
+    /// key of a typing step, for experiments on the keys that reach no field (X22).
+    private static let hardwareKeyDelay = ProcessInfo.processInfo.environment["ZTRON_PARITY_KEY_DELAY"].flatMap { TimeInterval($0) } ?? 0
+
+    /// `ZTRON_PARITY_KEY_RETRY=1` (off by default): a typing step's first hardware key is
+    /// typed alone, and once more if the app saw its press and no field took it; the run's log
+    /// names every key typed again. An experiment on X22 too: a cell that needed it is not one
+    /// the matrix as it stands would have passed.
+    private static let retypesLostFirstKey = ProcessInfo.processInfo.environment["ZTRON_PARITY_KEY_RETRY"] == "1"
 
     /// Types one hardware key into a focused field of a throwaway setup and expects nothing
     /// of it. `ParityMatrixUITests.testPrepareHardwareKeyboard` provokes the simulator's
@@ -132,10 +148,13 @@ final class ParityRemote {
     /// which makes the cell not runnable: it must never count as a pass that neither field
     /// was given the key.
     private func pressHardwareKey(_ name: String, _ candidates: [String], on side: FieldSide, logged: Int) throws {
-        for key in hardwareKeys[name].map({ [$0] }) ?? candidates {
-            pressKey(key)
+        let attempts = hardwareKeys[name].map { [$0] }
+            ?? candidates.map { "key:" + $0 } + candidates.map { "text:" + $0 }
+        for attempt in attempts {
+            let key = String(attempt.drop { $0 != ":" }.dropFirst())
+            if attempt.hasPrefix("text:") { typeKeyAsText(key) } else { pressKey(key) }
             if try geometry(side).events.count > logged {
-                hardwareKeys[name] = key
+                hardwareKeys[name] = attempt
                 return
             }
         }
@@ -165,9 +184,34 @@ final class ParityRemote {
         guard key.exists else {
             throw Failure(description: "\(ParitySession.missingKeyMarker) \"\(name)\" key")
         }
-        let frame = RectValue(key.frame)
+        let frame = RectValue(try onScreenFrame(of: key, named: name))
         keyFrames[name] = frame
         tap(frame)
+    }
+
+    /// A key's frame, once the key is on the screen. The keyboard of a simulator that saw a
+    /// hardware keyboard last (`HardwareKeyboardLastSeen` in its keyboard preferences) exists
+    /// after a boot but stays below the screen's bottom edge, until a hardware key has been
+    /// typed in that boot: a touch at the key's frame reaches nothing, and the script failed
+    /// with "the software keyboard delivered nothing" (17.5 iPhone 15: "m" at y 990 on a screen
+    /// 852 pt tall for the six seconds it was watched, 699 where the keyboard is up). Such a
+    /// key is reported as one the keyboard does not show, which makes the cell not runnable;
+    /// `matrix.py` types a hardware key before the cells of every run.
+    private func onScreenFrame(of key: XCUIElement, named name: String) throws -> CGRect {
+        let screen = app.frame
+        var frame = key.frame
+        func isOnScreen() -> Bool { screen.isEmpty || screen.contains(CGPoint(x: frame.midX, y: frame.midY)) }
+        // The keyboard may still be sliding in.
+        let deadline = Date().addingTimeInterval(4)
+        while !isOnScreen(), Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.2)
+            frame = key.frame
+        }
+        guard isOnScreen() else {
+            throw Failure(description: "\(ParitySession.missingKeyMarker) \(name == "\n" ? "return" : "\"\(name)\"") key on the screen: "
+                + "it is at y \(Int(frame.midY.rounded())) and the screen is \(Int(screen.height.rounded())) pt tall, the keyboard is put away")
+        }
+        return frame
     }
 
     /// Touches the return key. The field asks for a search key, so that is what the key is
@@ -188,7 +232,7 @@ final class ParityRemote {
             key = buttons[name]
             break
         }
-        let frame = RectValue(key.frame)
+        let frame = RectValue(try onScreenFrame(of: key, named: "\n"))
         keyFrames["\n"] = frame
         tap(frame)
     }
@@ -228,16 +272,57 @@ final class ParityRemote {
             tap(cancel)
         case .type(let text):
             let logged = try requireFocus(side, for: step)
-            for character in text {
+            if input == .hardware, Self.hardwareKeyDelay > 0 { Thread.sleep(forTimeInterval: Self.hardwareKeyDelay) }
+            var rest = Substring(text)
+            if input == .hardware, Self.retypesLostFirstKey, let first = rest.popFirst() {
+                // The experiment of X22: the first key alone, and once more if it is lost. Lost
+                // is: the app's window has seen the press and the field has logged nothing 0.3 s
+                // later (a key that arrives changes the text within 30 ms of its press). The
+                // second press goes out while the keyboard the first one announced is still
+                // there; it is gone about a second after a key.
+                let seen = try geometry(side).keyPresses ?? 0
+                pressKey(String(first))
+                var reached = false
+                var pressedAt: Date?
+                let deadline = Date().addingTimeInterval(2)
+                while Date() < deadline {
+                    let state = try geometry(side)
+                    if state.events.count > logged {
+                        reached = true
+                        break
+                    }
+                    if pressedAt == nil, (state.keyPresses ?? 0) > seen { pressedAt = Date() }
+                    if let pressedAt, Date().timeIntervalSince(pressedAt) > 0.3 { break }
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
+                if !reached {
+                    pressKey(String(first))
+                    let when = pressedAt == nil ? "the app saw no press of it" : "the app saw its press"
+                    print("ZTRON_PARITY_KEY_RETRY: \(side.rawValue): the first key of \(step) reached nothing (\(when)) and was typed again")
+                }
+            }
+            for character in rest {
                 switch input {
                 case .hardware: pressKey(String(character))
                 case .software: try tapSoftwareKey(character == " " ? "space" : String(character))
                 }
             }
             // A typed character always shows in the log; if nothing did, the keys went nowhere.
-            guard try geometry(side).events.count > logged else {
+            // A key's event can reach the app after the request for the log does, which a
+            // script of one key shows (`type("x")`): the log is read again for two seconds
+            // before the keys count as lost.
+            var arrived = try geometry(side).events.count > logged
+            let deadline = Date().addingTimeInterval(2)
+            while !arrived, Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.2)
+                arrived = try geometry(side).events.count > logged
+            }
+            guard arrived else {
                 keyFrames.removeAll()
-                throw Failure(description: "the \(input.rawValue) keyboard delivered nothing to the \(side.rawValue) for \(step)")
+                // What did reach the app, for the report (X22).
+                let trace = (try? geometry(side).inputTrace ?? []) ?? []
+                let seen = trace.isEmpty ? "" : "; the app saw: " + trace.suffix(22).joined(separator: " | ")
+                throw Failure(description: "the \(input.rawValue) keyboard delivered nothing to the \(side.rawValue) for \(step)\(seen)")
             }
         case .backspace:
             let state = try requireFocus(side, for: step)

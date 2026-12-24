@@ -66,7 +66,10 @@ public final class ParitySession {
             finishRecording()
             try await rebuild(setup)
         case .geometry(let side):
-            response.geometry = stage.geometry(side)
+            var geometry = stage.geometry(side)
+            geometry.inputTrace = ParityWindow.inputTrace()
+            geometry.keyPresses = ParityWindow.keyPressCount
+            response.geometry = geometry
         case .perform(let side, let step):
             try await perform(step, on: side)
         case .capture(let side, let checkpoint, let nodes):
@@ -420,6 +423,41 @@ public final class ParitySession {
 
     // MARK: Diagnosis
 
+    /// The views `hitTest(_:with:)` finds along three rows of the reference's field and down
+    /// the clear button's middle column, as runs: where one view's touches end and the next
+    /// one's begin, to a quarter of a point, without a touch being made.
+    private static func hitRuns(of bar: UIView, field: UIView, clearButton: UIView?, in stage: UIView) -> [String] {
+        let frame = field.convert(field.bounds, to: stage)
+        let whole = bar.convert(bar.bounds, to: stage)
+        func name(at point: CGPoint) -> String {
+            guard let view = bar.hitTest(stage.convert(point, to: bar), with: nil) else { return "nil" }
+            var text = String(describing: type(of: view))
+            if let superview = view.superview, !(view is UITextField) { text += " in \(type(of: superview))" }
+            return text
+        }
+        func runs(from start: CGFloat, to end: CGFloat, _ point: (CGFloat) -> CGPoint) -> [String] {
+            var found: [(from: CGFloat, to: CGFloat, what: String)] = []
+            var value = start
+            while value <= end {
+                let what = name(at: point(value))
+                if let last = found.last, last.what == what { found[found.count - 1].to = value } else { found.append((value, value, what)) }
+                value += 0.25
+            }
+            return found.map { String(format: "    %.2f to %.2f: %@", $0.from, $0.to, $0.what) }
+        }
+        var lines = ["  field \(precise(frame)), bar \(precise(whole))"]
+        for (label, y) in [("2 pt below the field's top", frame.minY + 2), ("the field's middle", frame.midY), ("2 pt above the field's bottom", frame.maxY - 2)] {
+            lines.append(String(format: "  along y %.2f (%@), by x:", y, label))
+            lines += runs(from: whole.minX, to: whole.maxX) { CGPoint(x: $0, y: y) }
+        }
+        if let clearButton, !clearButton.isHidden, clearButton.window != nil {
+            let button = clearButton.convert(clearButton.bounds, to: stage)
+            lines.append(String(format: "  down x %.2f (the clear button's middle), by y:", button.midX))
+            lines += runs(from: whole.minY, to: whole.maxY) { CGPoint(x: button.midX, y: $0) }
+        }
+        return lines
+    }
+
     private func dump(named name: String) throws {
         let reference = stage.reference
         let clone = stage.clone
@@ -440,6 +478,22 @@ public final class ParitySession {
             for (key, value) in metrics.frames.sorted(by: { $0.key < $1.key }) { lines.append("  \(key) = \(value)") }
             for (key, value) in metrics.lengths.sorted(by: { $0.key < $1.key }) { lines.append("  \(key) = \(String(format: "%.2f", value))") }
         }
+        // Where the driver would touch each field to give it the focus, and what each text
+        // input says about its own scrolling: figures no frame in the hierarchies below shows.
+        lines.append("== touches (stage coordinates)")
+        for side in FieldSide.allCases {
+            let state = stage.geometry(side)
+            let tokens = state.tokens.sorted { $0.key < $1.key }.map { "\($0.key)=\(Self.precise($0.value.cgRect))" }.joined(separator: " ")
+            lines.append("  \(side.rawValue): textPoint=\(Self.precise(state.textPoint.cgRect)) textRun=\(state.textRun.map { Self.precise($0.cgRect) } ?? "nil") clear=\(state.clearButton.map { Self.precise($0.cgRect) } ?? "nil") tokens: \(tokens)")
+        }
+        lines.append("== reference text input (stage coordinates)")
+        lines += Self.scrolling(of: reference.textField, in: stage.view)
+        lines.append("  textRect=\(Self.precise(reference.textField.convert(reference.textField.textRect(forBounds: reference.textField.bounds), to: stage.view))) editingRect=\(Self.precise(reference.textField.convert(reference.textField.editingRect(forBounds: reference.textField.bounds), to: stage.view)))")
+        lines.append("== clone text input (stage coordinates)")
+        if let input = clone.innerTextField { lines += Self.scrolling(of: input, in: stage.view) }
+        lines.append("  field=\(clone.fieldFrame.map { Self.precise(clone.view.convert($0, to: stage.view)) } ?? "nil")")
+        lines.append("== reference hit test (stage coordinates: the view UIKit's hit test finds at each place)")
+        lines += Self.hitRuns(of: reference.searchBar, field: reference.textField, clearButton: reference.clearButton, in: stage.view)
         lines.append("== reference hierarchy (stage coordinates)")
         lines += ViewDump.lines(of: reference.searchBar, relativeTo: stage.view)
         lines.append("== clone hierarchy (stage coordinates)")
@@ -456,6 +510,41 @@ public final class ParitySession {
         }
         try image.pngData()?.write(to: channel.directory.appendingPathComponent("\(name).png"))
     }
+
+    /// A rectangle to a ten-thousandth of a point: a third of a pixel at 3x is 0.1111 pt.
+    private static func precise(_ rect: CGRect) -> String {
+        String(format: "(%.4f, %.4f, %.4f, %.4f)", rect.minX, rect.minY, rect.width, rect.height)
+    }
+
+    /// What a text input says about where its text is: its own frame, the rectangles of its
+    /// whole text and of the caret at its end, and every scroll view in it with its offset.
+    private static func scrolling(of input: UITextField, in root: UIView) -> [String] {
+        var lines = ["  \(type(of: input)) frame=\(precise(input.convert(input.bounds, to: root))) editing=\(input.isEditing) font=\(input.font?.pointSize ?? 0)"]
+        let drawn = input.textInputView
+        if let whole = input.textRange(from: input.beginningOfDocument, to: input.endOfDocument) {
+            let rect = input.firstRect(for: whole)
+            if !rect.isNull, !rect.isInfinite { lines.append("  firstRect(whole)=\(precise(drawn.convert(rect, to: root)))") }
+        }
+        let caret = input.caretRect(for: input.endOfDocument)
+        if !caret.isNull, !caret.isInfinite { lines.append("  caretRect(end)=\(precise(drawn.convert(caret, to: root)))") }
+        if let selected = input.selectedTextRange {
+            let caret = input.caretRect(for: selected.end)
+            if !caret.isNull, !caret.isInfinite { lines.append("  caretRect(selection end)=\(precise(drawn.convert(caret, to: root)))") }
+        }
+        lines.append("  textInputView \(type(of: drawn)) frame=\(precise(drawn.convert(drawn.bounds, to: root)))")
+        for scroll in ParityStageController.descendants(of: input, ofType: UIScrollView.self) {
+            lines.append(String(
+                format: "  %@ frame=%@ contentOffset=(%.4f, %.4f) contentSize=(%.4f, %.4f) inset=(%.4f, %.4f)",
+                "\(type(of: scroll))", precise(scroll.convert(scroll.bounds, to: root).offsetBy(dx: -scroll.bounds.minX, dy: -scroll.bounds.minY)),
+                scroll.contentOffset.x, scroll.contentOffset.y, scroll.contentSize.width, scroll.contentSize.height,
+                scroll.adjustedContentInset.left, scroll.adjustedContentInset.right
+            ))
+            for child in scroll.subviews where child.bounds.width > 0 {
+                lines.append("    \(type(of: child)) frame=\(precise(child.convert(child.bounds, to: root))) in the scroll view \(precise(child.frame))")
+            }
+        }
+        return lines
+    }
 }
 
 extension ParityStageController {
@@ -469,10 +558,51 @@ extension ParityStageController {
             RectValue(view.convert(rect, to: nil))
         }
         let rightToLeft = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
-        /// A small rectangle halfway between the end of the content and the far end of the
-        /// text area: on no token and on no button, so a tap there puts the caret at the end.
-        func textPoint(contentEnd: CGFloat, farEnd: CGFloat, midY: CGFloat) -> CGRect {
-            CGRect(x: (contentEnd + farEnd) / 2 - 1, y: midY - 1, width: 2, height: 2)
+        /// A small rectangle on no token, no text and no button (4 pt clear of the clear
+        /// button), on the side where the paragraph ends, so that a tap there puts the caret at
+        /// the end: the middle of the widest free stretch past the content's end (left of it
+        /// in a right-to-left paragraph, right of it in a left-to-right one), or of the widest
+        /// free stretch anywhere when that side has less than a point. On 17 and 18 that is halfway between
+        /// the content's end and the clear button, as before; on 26 and 27, whose content
+        /// stands at the left under right to left, a touch right of a right-to-left paragraph
+        /// would put the caret at its start (27.0: `didChangeSelection(0+0)`).
+        func textPoint(from minX: CGFloat, to maxX: CGFloat, occupied: [CGRect], clear: CGRect?, paragraphRightToLeft: Bool, midY: CGFloat) -> CGRect {
+            var taken = occupied.map { ($0.minX, $0.maxX) }
+            if let clear { taken.append((clear.minX - 4, clear.maxX + 4)) }
+            taken.sort { $0.0 < $1.0 }
+            var gaps: [(CGFloat, CGFloat)] = [], start = minX
+            for (low, high) in taken {
+                if min(low, maxX) > start { gaps.append((start, min(low, maxX))) }
+                start = max(start, high)
+            }
+            if maxX > start { gaps.append((start, maxX)) }
+            let widest = { (candidates: [(CGFloat, CGFloat)]) in candidates.max { $0.1 - $0.0 < $1.1 - $1.0 } }
+            var chosen = widest(gaps) ?? (minX, minX)
+            if let contentMin = occupied.map(\.minX).min(), let contentMax = occupied.map(\.maxX).max(),
+               // A sliver under a point (text ending flush with the area) is not room.
+               let past = widest(gaps.filter { (paragraphRightToLeft ? $0.1 <= contentMin : $0.0 >= contentMax) && $0.1 - $0.0 >= 1 }) {
+                chosen = past
+            }
+            return CGRect(x: (chosen.0 + chosen.1) / 2 - 1, y: midY - 1, width: 2, height: 2)
+        }
+        /// The direction of the paragraph a field holds: its text's first strong character's,
+        /// the interface's where the text has none (rules P2 and P3).
+        func paragraphIsRightToLeft(_ text: String) -> Bool {
+            for scalar in text.unicodeScalars where scalar.properties.isAlphabetic {
+                switch scalar.value {
+                case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF: return true
+                default: return false
+                }
+            }
+            return rightToLeft
+        }
+        /// Where a text input lays its text out, if it says.
+        func laidOut(_ input: UITextField, in target: UIView, textual: UITextRange?) -> CGRect? {
+            guard let range = textual ?? input.textRange(from: input.beginningOfDocument, to: input.endOfDocument) else { return nil }
+            let rect = input.firstRect(for: range)
+            guard !rect.isNull, !rect.isInfinite, rect.width > 0 else { return nil }
+            // A text input's geometry is in the coordinates of the view that draws its text.
+            return input.textInputView.convert(rect, to: target)
         }
         func width(of text: String, in field: UITextField) -> CGFloat {
             guard let font = field.font, !text.isEmpty else { return 0 }
@@ -488,17 +618,14 @@ extension ParityStageController {
             for rect in tokenRects.values { contentEnd = rightToLeft ? min(contentEnd, rect.minX) : max(contentEnd, rect.maxX) }
             let typed = width(of: field.text ?? "", in: field)
             let textRun = typed > 0 ? CGRect(x: rightToLeft ? contentEnd - typed : contentEnd, y: textRect.minY, width: typed, height: textRect.height) : nil
-            contentEnd += (rightToLeft ? -1 : 1) * typed
-            let farEnd: CGFloat
-            if rightToLeft {
-                farEnd = max(textRect.minX, clear.map { $0.maxX + 4 } ?? textRect.minX)
-            } else {
-                farEnd = min(textRect.maxX, clear.map { $0.minX - 4 } ?? textRect.maxX)
-            }
+            let typedRect = typed > 0 ? (laidOut(field, in: field, textual: field.textualRange) ?? textRun) : nil
+            let point = textPoint(from: textRect.minX, to: textRect.maxX, occupied: Array(tokenRects.values) + [typedRect].compactMap { $0 }, clear: clear, paragraphRightToLeft: paragraphIsRightToLeft(field.text ?? ""), midY: field.bounds.midY)
             reference.noteTokens()
+            // The driver reads the accessibility tree after it asks for the geometry.
+            reference.hideBarBackground()
             return FieldGeometry(
                 slot: onScreen(slot, from: view),
-                textPoint: onScreen(textPoint(contentEnd: contentEnd, farEnd: farEnd, midY: field.bounds.midY), from: field),
+                textPoint: onScreen(point, from: field),
                 textRun: textRun.map { onScreen($0, from: field) },
                 tokens: tokenRects.mapValues { onScreen($0, from: field) },
                 clearButton: clear.map { onScreen($0, from: field) },
@@ -516,22 +643,20 @@ extension ParityStageController {
             let isEditing = clone.innerTextField?.isFirstResponder ?? false
             let area = isEditing ? model.editingRect(forBounds: model.bounds) : model.textRect(forBounds: model.bounds)
             let left = field.minX + area.minX, right = field.maxX - (model.bounds.maxX - area.maxX)
-            var contentEnd = rightToLeft ? right : left
-            for rect in clone.tokenFrames.values { contentEnd = rightToLeft ? min(contentEnd, rect.minX) : max(contentEnd, rect.maxX) }
             var textRun: CGRect?
             if let input = clone.innerTextField {
                 let frame = input.convert(input.bounds, to: host)
                 let typed = width(of: clone.text, in: input)
                 if typed > 0 {
                     textRun = CGRect(x: rightToLeft ? frame.maxX - typed : frame.minX, y: frame.minY, width: typed, height: frame.height)
-                    contentEnd = rightToLeft ? min(contentEnd, frame.maxX - typed) : max(contentEnd, frame.minX + typed)
                 }
             }
             let clear = clone.clearButtonFrame
-            let farEnd = rightToLeft ? max(left, clear.map { $0.maxX + 4 } ?? left) : min(right, clear.map { $0.minX - 4 } ?? right)
+            let typedRect = textRun.flatMap { run in clone.innerTextField.flatMap { laidOut($0, in: host, textual: nil) } ?? run }
+            let point = textPoint(from: left, to: right, occupied: Array(clone.tokenFrames.values) + [typedRect].compactMap { $0 }, clear: clear, paragraphRightToLeft: paragraphIsRightToLeft(clone.text), midY: field.midY)
             return FieldGeometry(
                 slot: onScreen(slot, from: view),
-                textPoint: onScreen(textPoint(contentEnd: contentEnd, farEnd: farEnd, midY: field.midY), from: host),
+                textPoint: onScreen(point, from: host),
                 textRun: textRun.map { onScreen($0, from: host) },
                 tokens: clone.tokenFrames.mapValues { onScreen($0, from: host) },
                 clearButton: clone.clearButtonFrame.map { onScreen($0, from: host) },

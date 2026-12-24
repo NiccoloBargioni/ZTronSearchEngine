@@ -158,25 +158,37 @@ extension ParityStageController {
         return RectValue(field.textInputView.convert(rect, to: stage).offsetBy(dx: -slot.minX, dy: -slot.minY))
     }
 
-    /// The first baseline of a view's text, in the stage's coordinates, as Auto Layout sees it.
+    /// The first baseline of a view's text, in the stage's coordinates: where the view stands
+    /// on the screen, plus the baseline's distance from the view's top as Auto Layout gives
+    /// it (two probes, one at the view's first baseline and one at its top).
+    ///
+    /// One probe at the baseline, read in the stage, is the same thing wherever Auto Layout
+    /// takes the view to stand where it does. It does not for a text field SwiftUI hosts out
+    /// of hit testing (`allowsHitTesting(false)`, 17.5): the field's frame on the screen is
+    /// the one it has in hit testing, and the probe stood 7 pt higher, the field's distance
+    /// from its hosting view's top (MEASUREMENTS 14.6, cause 16).
     static func firstBaseline(of view: UIView, in stage: UIView) -> CGFloat? {
         guard view.window != nil else { return nil }
-        let probe = UIView()
-        probe.isHidden = true
-        probe.translatesAutoresizingMaskIntoConstraints = false
-        stage.addSubview(probe)
-        let constraints = [
-            probe.topAnchor.constraint(equalTo: view.firstBaselineAnchor),
-            probe.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
-            probe.widthAnchor.constraint(equalToConstant: 1),
-            probe.heightAnchor.constraint(equalToConstant: 1),
-        ]
+        let baseline = UIView(), top = UIView()
+        var constraints: [NSLayoutConstraint] = []
+        for (probe, anchor) in [(baseline, view.firstBaselineAnchor), (top, view.topAnchor)] {
+            probe.isHidden = true
+            probe.translatesAutoresizingMaskIntoConstraints = false
+            stage.addSubview(probe)
+            constraints += [
+                probe.topAnchor.constraint(equalTo: anchor),
+                probe.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
+                probe.widthAnchor.constraint(equalToConstant: 1),
+                probe.heightAnchor.constraint(equalToConstant: 1),
+            ]
+        }
         NSLayoutConstraint.activate(constraints)
         stage.layoutIfNeeded()
-        let baseline = probe.frame.minY
+        let offset = baseline.frame.minY - top.frame.minY
         NSLayoutConstraint.deactivate(constraints)
-        probe.removeFromSuperview()
-        return baseline
+        baseline.removeFromSuperview()
+        top.removeFromSuperview()
+        return view.convert(view.bounds, to: stage).minY + offset
     }
 }
 

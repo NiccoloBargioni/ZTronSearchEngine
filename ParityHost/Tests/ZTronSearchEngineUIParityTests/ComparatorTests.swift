@@ -121,6 +121,11 @@ final class ComparatorTests: XCTestCase {
         XCTAssertEqual(masked.comparedPixels, 970)
         // A rectangle in points covers every pixel it touches.
         XCTAssertEqual(PixelRect(CGRect(x: 10.4, y: 2, width: 2, height: 5.2), scale: 3, margin: 1), PixelRect(x: 30, y: 5, width: 9, height: 18))
+        // An edge a rounding error away from a whole pixel is on it: 93 + 75⅓ pt is
+        // 504.99999999999994 px at 3x, and a 31 pt field from there is 93 px tall, not 94.
+        let top: CGFloat = 93 + 226.0 / 3
+        XCTAssertLessThan(top * 3, 505)
+        XCTAssertEqual(PixelRect(CGRect(x: 0, y: top, width: 10, height: 31), scale: 3), PixelRect(x: 0, y: 505, width: 30, height: 93))
     }
 
     func testSnapshotsOfDifferentSizesDoNotCompare() {

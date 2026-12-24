@@ -49,7 +49,10 @@ private struct ResolvedPartsKey: PreferenceKey {
     }
 }
 
-/// The clone as a host would write it (specification section 12.2, "Minimal host").
+/// The clone as a host would write it (specification section 12.2, "Minimal host"), but for the
+/// prompt, a `String` where the specification passes a `Text`: on iOS 17 a `Text` prompt is not the
+/// accessibility placeholder (`ZTronSearchField`'s init), so the matrix compares the placeholder of
+/// a `String` prompt there and does not cover the `Text` form.
 struct CloneScreen: View {
     @ObservedObject var model: CloneModel
     @FocusState private var focused: Bool
@@ -57,7 +60,7 @@ struct CloneScreen: View {
     var body: some View {
         let setup = model.setup
         ZTronSearchField<ParitySchema>(
-            text: $model.text, tokens: $model.tokens, prompt: Text(verbatim: setup.prompt), tokenSelection: $model.selection
+            text: $model.text, tokens: $model.tokens, prompt: setup.prompt, tokenSelection: $model.selection
         )
         .focused($focused)
         .searchCancelButton(setup.cancelButton ? .automatic : .never)

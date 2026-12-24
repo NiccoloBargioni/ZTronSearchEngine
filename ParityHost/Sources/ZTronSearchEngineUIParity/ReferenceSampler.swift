@@ -59,6 +59,14 @@ struct ReferenceSampler {
 
     /// The first view that rounds its corners among the owners of the layers under `layer`,
     /// other than `excluded`: how a background that is not a subview is found.
+    private static func hasGlass(under layer: CALayer) -> Bool {
+        for sublayer in layer.sublayers ?? [] {
+            if let owner = sublayer.delegate, NSStringFromClass(type(of: owner)).contains("Glass") { return true }
+            if hasGlass(under: sublayer) { return true }
+        }
+        return false
+    }
+
     private static func roundedLayerOwner(under layer: CALayer, excluding excluded: UIView) -> UIView? {
         for sublayer in layer.sublayers ?? [] {
             if let owner = sublayer.delegate as? UIView, owner !== excluded, cornerRadius(of: owner) > 0 { return owner }
@@ -113,6 +121,9 @@ struct ReferenceSampler {
         }
         sample.metrics["cornerRadius"] = Double(Self.cornerRadius(of: background))
         sample.defaults["cornerCurve"] = background.layer.cornerCurve.rawValue
+        // What the background is made of: Liquid Glass from iOS 26 (a glass group view in the
+        // field's layer tree, over a backdrop layer), a plain fill before.
+        sample.defaults["backgroundMaterial"] = Self.hasGlass(under: field.layer) ? "glass" : "fill"
         sample.rects["background"] = RectValue(background.layer.convert(background.layer.bounds, to: field.layer))
         if background.layer.cornerRadius == 0 {
             sample.notes.append("the field's background (\(type(of: background))) rounds its corners through its corner configuration, "

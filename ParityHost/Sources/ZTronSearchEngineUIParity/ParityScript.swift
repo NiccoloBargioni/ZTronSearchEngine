@@ -31,7 +31,7 @@ public enum ParityScript: String, Codable, CaseIterable, Sendable {
     static let maps = ParityTokenSpec("Maps", symbol: "map")
     static let tips = ParityTokenSpec("Tips")
     /// More tokens than any phone-sized field shows at once.
-    static let many: [ParityTokenSpec] = [
+    public static let many: [ParityTokenSpec] = [
         ParityTokenSpec("Maps", symbol: "map"), ParityTokenSpec("Tips"), ParityTokenSpec("Tools", symbol: "wrench"),
         ParityTokenSpec("Guides"), ParityTokenSpec("Calculators", symbol: "function"), ParityTokenSpec("Trackers"),
         ParityTokenSpec("Galleries", symbol: "photo"), ParityTokenSpec("Harbor"), ParityTokenSpec("Outbreak", symbol: "flame"),
