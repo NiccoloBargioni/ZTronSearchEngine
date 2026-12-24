@@ -72,7 +72,21 @@ right-to-left software input and run with hardware input. The two backspace scri
 
 A simulator announces a hardware keyboard the first time one types on it, in an alert of its
 home screen that fails the test that typed. `run-matrix.sh` therefore runs
-`ParityMatrixUITests/testPrepareHardwareKeyboard` once per simulator before the cells.
+`ParityMatrixUITests/testPrepareHardwareKeyboard` once per simulator before the cells. On a
+runtime whose simulator goes down when a test run ends (18.6 and 27.0 on 2026-12-24) the
+matrix boots it again for every configuration, and the cells' own run types that key first
+(`TEST_RUNNER_ZTRON_PARITY_PREPARE_KEYBOARD=1`).
+
+A hardware key that reaches no field is reported with what did reach the app: the last
+touches that ended, text fields that began or ended editing or changed, the on-screen
+keyboard's notifications, and key presses with the first responder each found and whether
+the system knew of a hardware keyboard then (`ParityWindow.inputTrace`). Two variables are
+for experiments on such keys and are off in a run of the matrix:
+`TEST_RUNNER_ZTRON_PARITY_KEY_DELAY=<seconds>` waits before a typing step's first hardware
+key, and `TEST_RUNNER_ZTRON_PARITY_KEY_RETRY=1` types that key alone and once more if the
+app's window saw its press and no field had logged it 0.3 s later, naming every such key in
+the run's log (`ZTRON_PARITY_KEY_RETRY:`). MEASUREMENTS.md 14.7 has what they showed: the key
+is lost to the driver's keyboard, which comes and goes with every key, on either field.
 
 Now and then an app process stops reporting itself idle, and XCUITest then waits a minute
 before every event it sends. The cause is not known. The driver notices an event that took
@@ -123,7 +137,21 @@ the two disagree the note says so and the drawn color wins), the durations, and 
 five flags and the log and final state of 32 elementary actions (`BehaviorProfile.swift`),
 recorded with real touches and keys from the reference and, next to it, from the clone.
 
-It writes `Samples/ios-<major>.json`. Then:
+It writes `Samples/ios-<major>.json`. A sampler run that writes nothing (a test runner that
+never reaches the host app on a loaded machine) is tried again, three times in all.
+
+UIKit lays the field out on the screen's pixels, so some lengths differ between a 3x and a 2x
+screen by a fraction of a point (MEASUREMENTS.md 14.3). The full samples were taken at 3x; for
+a screen of another scale, sample the lengths alone:
+
+    Tools/sample.sh --os 17.5,18.6 --device "iPad (10th generation)" --metrics-only
+
+It runs the twelve content sizes (no appearances, no behavior) and writes
+`Samples/ios-<major>@<scale>x.json`, from which the generator writes a second table for that
+major, used on screens of that scale. Its lengths are that file's; its durations, which are
+times and not lengths, stay the full sample's. A run that stopped part of the way (a simulator
+that shut down under it) is taken up again with `--resume`, which keeps the content sizes already
+sampled on that simulator. Then:
 
     python3 Scripts/generate_ui_assets.py           # regenerate the metrics and the color catalog
     python3 Scripts/generate_ui_assets.py --check   # exit 1 when the generated files drift from the samples
@@ -188,10 +216,36 @@ both layouts, both view and layer hierarchies and a picture of the stage:
       xcodebuild test-without-building -xctestrun <file> -destination id=<udid> \
         -only-testing:ParityHostUITests/DiagnosticsUITests -collect-test-diagnostics never
 
+`<file>` is the test-run file of the build: `Tools/matrix.py` builds into `.derived/app`, and the
+file is `.derived/app/Build/Products/ParityHost_iphonesimulator<SDK>-arm64-x86_64.xctestrun`. A
+matrix run copies those products when it starts, so a dump or a map that runs beside one should
+use a copy too.
+
 `TEST_RUNNER_ZTRON_PARITY_ACTIONS=blur-with-selected-token,...` does the same for elementary
 actions of the behavior profile, and `TEST_RUNNER_ZTRON_PARITY_SYMBOLS=map,...` shows how the
 reference draws a token icon. A variable reaches the test runner without its `TEST_RUNNER_`
 prefix.
+
+A checkpoint's dump also lists the view UIKit's hit test finds at every quarter point along
+the reference's field ("reference hit test"). No script taps beside a token or beside the clear
+button, so three more variables map what one real touch does there, each touch on a fresh
+field, one line a touch for each side (`touchmap-`, `edgemap-` and
+`clearmap-<script>-<side>.txt` in the dump's folder):
+
+- `TEST_RUNNER_ZTRON_PARITY_TOUCHMAP=tap-select,clear`: sixteen touches across the first token
+  and its margins, at rest and editing.
+- `TEST_RUNNER_ZTRON_PARITY_EDGEMAP=tap-select,clear`: 22 touches from the bar's leading edge
+  inward, 3 pt apart, at rest and editing.
+- `TEST_RUNNER_ZTRON_PARITY_CLEARMAP=clear,token-overflow`: 28 touches along the clear
+  button's middle line and 18 up its middle column, on a field that is editing, or at rest
+  with `TEST_RUNNER_ZTRON_PARITY_CLEARMAP_STATE=rest`.
+
+`TEST_RUNNER_ZTRON_PARITY_ROWPROBE=5` dumps the scrolled row of every run of five or more of
+the twelve tokens of `token-overflow`, focused in code, on both fields
+(`row-<first>-<count>-<side>.txt`): the editor's content against the tokens' width.
+
+A map, a probe or a dump does not check the content size the simulator stands at, as a cell of
+the matrix does: set it (`xcrun simctl ui <udid> content_size large`) and read it back first.
 
 ## Notes
 
