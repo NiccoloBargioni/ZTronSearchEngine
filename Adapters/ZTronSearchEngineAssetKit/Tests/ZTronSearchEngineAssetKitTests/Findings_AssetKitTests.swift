@@ -485,6 +485,49 @@ final class Findings_AssetKitTests: XCTestCase {
             XCTAssertEqual(storage.pinnedBytes, 0, "the pins are removed too")
         }
     }
+
+    // MARK: ZTronAssetKit B-7 (ADR-059): a store that could not be opened is tried again
+
+    /// ZTronAssetKit's item B-7 (`docs/design/searchengine-boundary-items.md` section 7.5, there):
+    /// a client whose store could not be opened once kept that failure until the app was
+    /// relaunched, so every model stayed `.failed(.diskFull)` after the cause was gone. The bridge
+    /// calls `start()` on every request, and since ADR-059 that call opens the store again.
+    ///
+    /// The cause here is a real one, a `.custom` base directory that does not exist yet. The test
+    /// fails with ZTronAssetKit `5f5c96c`, the commit before the fix, and passes with `91d8668`.
+    func test_startRecoversAfterTheStoreBecomesOpenable() async throws {
+        let model = ModelFixture.standard()
+        let host = try await RealHost(for: self, publishing: [model])
+        // The client opens nothing before its first `start()`, so the base can still go away.
+        try FileManager.default.removeItem(at: host.storeRoot)
+
+        try await withTimeLimit(60) {
+            do {
+                try await host.client.start()
+                XCTFail("the store opened without its base directory")
+            } catch {
+                XCTAssertEqual(error as? AssetError, .storageUnavailable(.ioFailure))
+            }
+            // While the cause lasts, the bridge reports it, on both of its calls.
+            let whileMissing = await host.provider.availability(of: model.asset)
+            XCTAssertEqual(whileMissing, .failed(.diskFull))
+            let refused = await collect(host.provider.fetch(model.asset, policy: .allowCellular))
+            XCTAssertEqual(refused.modelError, .diskFull)
+            let requestsWhileMissing = await host.origin.requests
+            XCTAssertTrue(requestsWhileMissing.isEmpty, "a client without a store requested model files")
+
+            try FileManager.default.createDirectory(at: host.storeRoot, withIntermediateDirectories: true)
+
+            // The same client and the same provider, with no relaunch.
+            let recovered = await host.provider.availability(of: model.asset)
+            XCTAssertEqual(recovered, .missing, "the next request opens the store")
+            let record = await collect(host.provider.fetch(model.asset, policy: .allowCellular))
+            let directory = try XCTUnwrap(record.directory, "the stream ended with \(String(describing: record.error))")
+            XCTAssertEqual(try files(in: directory), ["config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json"])
+            let after = await host.provider.availability(of: model.asset)
+            XCTAssertEqual(after, .available(directory))
+        }
+    }
 }
 
 /// A `ModelAssetClient` whose `purge` blocks until the test releases it, so the provider can be
